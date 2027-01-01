@@ -1,5 +1,5 @@
 /* The page about the engine. It sits on the tutorial's styles and theme.css. */
-main > section > p + p, main > section > :is(.source, .both, .scroll, .paths, .timed, .race) + p, .note + p { margin-top: 14px; }
+main > section > :is(.controls, .dish, .lanes) + p:not(.note), main > section > p + p, main > section > :is(.source, .both, .scroll, .paths, .timed, .race) + p, .note + p { margin-top: 14px; }
 main > section > h3 { margin-top: 36px; }
 main > section > :is(.both, .paths, .race, .timed) { max-width: 1180px; }
 main > section > .scroll { max-width: 60rem; }
@@ -21,9 +21,6 @@ main > section > .scroll { max-width: 60rem; }
 .scroll + .note { margin-top: 12px; }
 #nudge b { color: var(--fg); }
 
-.sliders { display: grid; grid-template-columns: 11.5rem minmax(0, 22rem); align-items: center; gap: 12px 20px; margin-top: 24px; font-size: 13.5px; }
-.sliders output { float: right; font-variant-numeric: tabular-nums; }
-.sliders input { width: 100%; height: 28px; margin: 0; }
 
 /* The same sums, two ways. */
 .timed, .race { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px 40px; margin-top: 28px; padding: 0; list-style: none; }
@@ -44,15 +41,45 @@ main > section > .scroll { max-width: 60rem; }
 .paths { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px 36px; margin-top: 28px; }
 .paths figure { min-width: 0; }
 .paths figcaption { margin-bottom: 8px; font-weight: 600; }
-.paths svg { display: block; width: 100%; background: var(--field); }
+.arena { position: relative; }
+.arena svg { display: block; width: 100%; background: var(--field); overflow: hidden; }
+.dish { max-width: 42rem; margin-top: 24px; }
+.dish .note { min-height: 42px; margin-top: 10px; }
+.dish + .sliders { margin-top: 12px; }
+.push { fill: none; stroke: var(--fg); stroke-width: 1.5; stroke-dasharray: 4 4; }
+.ball { fill: var(--fg); }
+/* The part to hold is a fingertip wide. The ring drawn in it is not. */
+.tip { position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px; padding: 0; border: 0; border-radius: 50%; background: none; cursor: grab; touch-action: none; }
+.tip::before { content: ""; position: absolute; inset: 14px; border: 2px solid var(--fg); border-radius: 50%; background: var(--bg); }
+.tip:hover::before { background: var(--accent); }
+.tip:active { cursor: grabbing; }
+figure:has([data-rolling]) .note { opacity: 0.35; }
+figure .note { transition: opacity 200ms ease-out; }
+
+/* Being read, step by step. */
+#list-model span { display: inline-block; min-width: 100%; }
+:is(#list-model span, #steps-list tr)[data-on] { background: var(--tint); }
+#steps-list tr[data-need] { background: var(--raise); }
+#steps-list tr { transition: background-color 120ms ease-out, opacity 200ms ease-out; }
+[data-reading="hide"] tr:not([data-read]) { opacity: 0.12; }
+#slopes td { transition: opacity 200ms ease-out; }
+#slopes[data-walk="hide"] td:nth-child(n + 3):not([data-read]) { opacity: 0; }
+#slopes td[data-on] { background: var(--tint); }
+#walk-now { color: var(--fg-2); font-size: 13.5px; }
+
+.lanes { margin-top: 24px; }
+.lanes div { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr) 4.5rem; align-items: center; gap: 14px; margin-top: 10px; font-size: 13.5px; }
+.lanes p { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+.lanes i { height: 26px; border: 1px solid var(--edge); background: var(--stamp); transition: background-color 120ms ease-out; }
+.lanes i[data-wait] { background: var(--field); }
+.lanes output { color: var(--fg-2); text-align: right; white-space: nowrap; }
+.lanes figcaption { margin-top: 12px; }
 .paths .note { min-height: 62px; margin-top: 10px; }
 .level { fill: var(--gold); fill-opacity: 0.07; stroke: var(--gold); stroke-opacity: 0.45; stroke-width: 1; }
 .way { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; }
 .small, .large, .begin { fill: none; stroke: var(--accent); stroke-width: 5; stroke-linecap: round; }
 .large { stroke-width: 10; }
 .begin { stroke: var(--fg); stroke-width: 11; }
-.note b.bad { color: var(--bad); }
-.note b.good { color: var(--ok); }
 .key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 14px; color: var(--fg-2); font-size: 13px; }
 .key i { width: 11px; height: 11px; border-radius: 50%; background: var(--accent); }
 .key i:not(:first-child) { margin-left: 12px; }
@@ -71,20 +98,67 @@ main > section > .scroll { max-width: 60rem; }
 .race dd { text-align: right; }
 .race dd:first-of-type { color: var(--fg); font-weight: 600; }
 
+/* The other shortcuts. */
+.maths { max-width: 42rem; margin-top: 18px; padding: 2px 0 2px 18px; border: 0; color: var(--fg); font: 400 13.5px/23px var(--mono); overflow-x: auto; }
+main > section > :is(.maths, .jump, .forms, .key) + p:not(.note) { margin-top: 16px; }
+#more > .sliders + p { margin-top: 24px; }
+.forms + .note { margin-top: 18px; }
+#forms-now:empty { display: none; }
+.jump { display: flex; flex-wrap: wrap; gap: 10px 26px; margin-top: 20px; padding: 0; list-style: none; }
+.jump a { display: flex; align-items: center; gap: 9px; min-height: 32px; }
+.jump .icon { margin: 0; }
+#more > h3 { margin-top: 64px; scroll-margin-top: 84px; font-size: 21px; line-height: 28px; }
+.small-tape { max-width: 42rem; margin-top: 18px; }
+.tape.small-tape th { white-space: normal; }
+.small-tape td { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dish > div > svg, .paths figure > div > svg { display: block; width: 100%; background: var(--field); overflow: hidden; }
+.forms { display: grid; gap: 16px; max-width: 42rem; margin-top: 24px; padding: 0; list-style: none; }
+.forms li { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 4px 14px; align-items: center; }
+.forms p { margin: 0; font-size: 13.5px; line-height: 20px; }
+.forms dl { display: grid; grid-template-columns: 6.6rem minmax(0, 1fr); gap: 4px 10px; font-size: 13px; }
+.forms dt { color: var(--fg-2); }
+.forms dd { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.forms i { height: 12px; transition: width 320ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.forms .slow { background: var(--edge); }
+.forms .fast { background: var(--stamp); }
+#forms-now { color: var(--fg-2); font-size: 13.5px; }
+.drop { fill: none; stroke: var(--fg); stroke-width: 4; stroke-linecap: round; }
+.uphill { fill: none; stroke: var(--fg-2); stroke-width: 1; }
+.alone { fill: none; stroke: var(--fg-2); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.learned { fill: none; stroke: var(--accent); stroke-width: 2; }
+.climb { fill: none; stroke: var(--fg); stroke-width: 1.5; stroke-linejoin: round; }
+#look-picture .drop { stroke: var(--fg-2); stroke-width: 2.5; }
+#look-picture .large { stroke: var(--fg); stroke-width: 6; }
+.counts { fill: var(--edge); }
+.rates { fill: none; stroke: var(--fg); stroke-width: 2; }
+#sum-picture .bars { fill: var(--stamp); }
+.known { fill: var(--stamp); fill-opacity: 0.55; }
+.bell { fill: none; stroke: var(--fg); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.paths .ends { display: flex; justify-content: space-between; margin-top: 4px; color: var(--fg-2); font-size: 12.5px; }
+.key .k-counts { border-radius: 0; background: var(--edge); }
+.key .k-truth-ring { border: 1.5px solid var(--gold); background: none; }
+.key :is(.k-alone, .k-dashed, .k-learned) { width: 18px; height: 0; border-radius: 0; border-top: 2px dashed var(--fg-2); background: none; }
+.key .k-dashed { border-top-color: var(--fg); }
+.key .k-learned { border-top: 2px solid var(--accent); }
+
 .plain { margin-top: 14px; padding-left: 20px; }
 .plain li + li { margin-top: 8px; }
 .why { margin-top: 24px; }
 .ends .back { margin-left: 20px; font-size: 14.5px; }
 
 @media (max-width: 699px) {
+  .lanes div { grid-template-columns: minmax(0, 1fr) auto; }
+  .lanes p { grid-column: 1 / -1; grid-row: 2; }
   /* Everything a table says has to fit: the slopes give up their recipes, and the list may wrap. */
   .tape { font-size: 12.5px; }
+  .forms li { grid-template-columns: minmax(0, 1fr); }
+  .maths { padding-left: 0; font-size: 12.5px; white-space: pre-wrap; }
   .tape code { white-space: normal; }
   .tape :is(th, td) { padding-right: 10px; }
   #slopes :is(td, th) { min-width: 0; }
   .tape:has(#slopes) :is(td, th):nth-child(2) { display: none; }
   .tape:has(#slopes) :is(td, th) { white-space: normal; }
 }
-@media (max-width: 699px) { .sliders { grid-template-columns: minmax(0, 1fr); gap: 4px; } .sliders label:not(:first-child) { margin-top: 10px; } .ends .back { display: block; margin: 16px 0 0; } }
+@media (max-width: 699px) { .ends .back { display: block; margin: 16px 0 0; } }
 @media (min-width: 700px) { .paths { grid-template-columns: repeat(2, minmax(0, 1fr)); } .timed, .race { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (min-width: 1250px) { .both { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }

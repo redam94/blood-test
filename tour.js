@@ -1,9 +1,10 @@
 // The browser half of the tutorial. The lessons, the fits and the pictures come from lab/lab.wasm, which is written
 // in Blood. This file forwards what the visitor does, runs the chains and hands the drawing to WebGL.
+import { grains, morph, once, play, still } from "./motion.js";
+
 const $ = s => document.querySelector(s);
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
-const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const CHAINS = 4;
 let wasm;
 let tour;
@@ -34,7 +35,8 @@ function apply([op, target, value]) {
   } else if (op === "html") {
     // A button that was just pressed is written again with its neighbours.
     const held = el.contains(document.activeElement) ? document.activeElement.dataset.try : undefined;
-    el.innerHTML = value;
+    if (target.startsWith("#out")) morph(el, () => (el.innerHTML = value));
+    else el.innerHTML = value;
     if (held !== undefined) (el.querySelector(`[data-try="${held}"]`) ?? el.querySelector("button"))?.focus({ preventScroll: true });
   } else if (op === "text") el.textContent = value;
   else if (op === "value") {
@@ -114,11 +116,47 @@ function grow(box) {
   box.style.height = `${(box.value.trimEnd().split("\n").length + 1) * 23 + 32}px`;
 }
 
+/** Have Blood read a lesson's model as it stands. Returns whether it can be fitted. */
+function look(i) {
+  const ready = lend([encoder.encode($("#model" + i).value)], (ptr, n) => call("lab_tour_edit", tour, ptr, n, i));
+  for (const dial of document.querySelectorAll(`[data-lesson="${i}"] [data-line]`)) {
+    const held = number(dial);
+    dial.disabled = !held;
+    if (held) dial.value = held.value;
+    $(`#${dial.id}-now`).textContent = held ? held.value : "not in this model";
+  }
+  return ready;
+}
+
+/** The number in a model that a slider stands for, and where it is written. */
+function number(dial) {
+  const text = $("#model" + dial.closest("[data-lesson]").dataset.lesson).value;
+  const line = new RegExp(`^(${dial.dataset.line} *~ *\\w+\\()([^()]*)\\)`, "m").exec(text);
+  const parts = line?.[2].split(",") ?? [];
+  const mine = parts[dial.dataset.arg];
+  if (!mine?.trim() || !Number.isFinite(Number(mine))) return;
+  const from = line.index + line[1].length + parts.slice(0, dial.dataset.arg).join(",").length + (dial.dataset.arg > 0 ? 1 : 0) + (mine.length - mine.trimStart().length);
+  return { value: Number(mine), from, to: from + mine.trim().length };
+}
+
+/** Write a slider's number into its model. The fit under way is let finish, so the picture keeps up with the hand. */
+function steer(dial) {
+  const held = number(dial);
+  if (!held || held.value === Number(dial.value)) return;
+  const i = Number(dial.closest("[data-lesson]").dataset.lesson);
+  clearTimeout(pauses[i]);
+  $("#model" + i).setRangeText(dial.value, held.from, held.to);
+  if (!look(i)) return;
+  $("#out" + i).dataset.stale = true;
+  queue.add(i);
+  next();
+}
+
 /** Read a lesson's model, and fit it if it can be. */
 function settle(i) {
   clearTimeout(pauses[i]);
   grow($("#model" + i));
-  const ready = lend([encoder.encode($("#model" + i).value)], (ptr, n) => call("lab_tour_edit", tour, ptr, n, i));
+  const ready = look(i);
   if (running?.i === i) {
     // A worker can't be interrupted, only replaced.
     dismiss();
@@ -175,7 +213,8 @@ function show(i, model, results, ms) {
   for (const { arrays, capped, gradients, reach } of results.slice(0, CHAINS)) lend(arrays, (...lent) => call("lab_tour_chain", tour, ...lent, capped, gradients, reach));
   lend([results[CHAINS].arrays[0]], (...lent) => call("lab_tour_priors", tour, ...lent));
   call("lab_tour_finish", tour, i, ms);
-  delete $("#out" + i).dataset.stale;
+  // What is shown may already be out of date, if a slider has moved on.
+  if (!queue.has(i)) delete $("#out" + i).dataset.stale;
 }
 
 /* The sampler at work. */
@@ -240,6 +279,72 @@ function turn(what) {
   wake();
 }
 
+/* The graph, run forwards and then backwards. */
+let passing = () => {};
+
+function pass() {
+  if (still) {
+    $("#pass-now").textContent = "Forwards, each step is worked out from the ones above it. Backwards, each hands its slope to the steps it was made from.";
+    return;
+  }
+  const svg = $("#drawn svg");
+  const links = [...svg.querySelectorAll(".link")].map(g => ({ g, path: g.querySelector("path"), from: g.dataset.from, to: g.dataset.to }));
+  // A link can only carry a value once every link into its start has.
+  const depth = piece => Math.max(-1, ...links.filter(l => l.to === piece).map(l => depth(l.from))) + 1;
+  for (const l of links) l.turn = depth(l.from);
+  const turns = Math.max(...links.map(l => l.turn)) + 1;
+  passing();
+  svg.querySelectorAll(".bead").forEach(b => b.remove());
+  for (const l of links) {
+    l.long = l.path.getTotalLength();
+    l.bead = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    l.bead.setAttribute("r", 5);
+    l.bead.setAttribute("class", "bead");
+    l.g.removeAttribute("data-lit");
+    svg.append(l.bead);
+  }
+  const way = (back, then) => {
+    $("#pass-now").textContent = back ? "Backwards: each step hands its slope to the steps it was made from." : "Forwards: each step is worked out from the ones above it.";
+    passing = play(turns * 750, t => {
+      for (const l of links) {
+        const at = t * turns - (back ? turns - 1 - l.turn : l.turn);
+        const on = at > 0 && at < 1;
+        l.g.toggleAttribute("data-lit", at > 0);
+        l.g.toggleAttribute("data-back", back);
+        l.bead.style.opacity = on ? 1 : 0;
+        if (!on) continue;
+        const p = l.path.getPointAtLength(l.long * (back ? 1 - at : at));
+        l.bead.setAttribute("cx", p.x);
+        l.bead.setAttribute("cy", p.y);
+      }
+    }, then);
+  };
+  way(false, () => way(true, () => {
+    for (const l of links) {
+      l.bead.remove();
+      l.g.removeAttribute("data-lit");
+      l.g.removeAttribute("data-back");
+    }
+    $("#pass-now").textContent = "One pass each way, and every slope is known.";
+  }));
+}
+
+/* Four chains, drawn as they run. */
+let meeting = () => {};
+
+function meet(split) {
+  meeting();
+  for (const b of document.querySelectorAll("[data-meet]")) b.setAttribute("aria-pressed", b.dataset.meet === String(Number(split)));
+  call("lab_tour_meet", tour, split ? 1 : 0);
+  if (still) return void call("lab_tour_follow", tour, 1000);
+  let id;
+  const frame = () => {
+    if (!dead && call("lab_tour_follow", tour, 2)) id = requestAnimationFrame(frame);
+  };
+  id = requestAnimationFrame(frame);
+  meeting = () => cancelAnimationFrame(id);
+}
+
 /** Take a lesson to the lab, as it stands. */
 function open(i) {
   call("lab_tour_hand", tour, i);
@@ -255,11 +360,12 @@ function listen() {
   document.addEventListener("input", e => {
     const bench = e.target.closest("[data-lesson]");
     if (!bench) return;
+    if (e.target.dataset.line) return steer(e.target);
     const i = Number(bench.dataset.lesson);
     clearTimeout(pauses[i]);
     grow(e.target);
     // The coloured copy has to keep up with every letter.
-    lend([encoder.encode(e.target.value)], (ptr, n) => call("lab_tour_edit", tour, ptr, n, i));
+    look(i);
     pauses[i] = setTimeout(settle, 400, i);
   });
   document.addEventListener("click", e => {
@@ -268,9 +374,31 @@ function listen() {
     if (b.dataset.try) call("lab_tour_change", tour, Number(b.closest("[data-lesson]").dataset.lesson), Number(b.dataset.try));
     else if (b.dataset.open) open(Number(b.dataset.open));
     else if (b.dataset.turn) turn(Number(b.dataset.turn));
+    else if (b.dataset.meet) meet(b.dataset.meet === "1");
+    else if (b.id === "pass") pass();
   });
   for (const box of document.querySelectorAll("textarea"))
     box.addEventListener("scroll", () => (box.previousElementSibling.style.translate = `${-box.scrollLeft}px ${-box.scrollTop}px`));
+
+  // Belief can be taken hold of. The picture is redrawn under the hand, so what holds on is the box around it.
+  const held = $("#out1");
+  let grip;
+  held.addEventListener("pointerdown", e => {
+    const svg = e.target.closest(".belief svg");
+    if (!svg || $("#guess").disabled) return;
+    grip = { x: e.clientX, wide: svg.clientWidth, guess: Number($("#guess").value) };
+    held.setPointerCapture(e.pointerId);
+  });
+  held.addEventListener("pointermove", e => {
+    if (!grip) return;
+    $("#guess").value = grip.guess + ((e.clientX - grip.x) / grip.wide) * 100;
+    steer($("#guess"));
+  });
+  for (const end of ["pointerup", "pointercancel"]) held.addEventListener(end, () => (grip = undefined));
+
+  grains($("#grains"));
+  once($("#drawn"), pass);
+  once($(".meet"), () => meet(false));
 
   // A lesson runs when it is about to be seen.
   const near = new IntersectionObserver(

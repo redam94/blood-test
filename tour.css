@@ -151,6 +151,55 @@ main > section > .scroll { max-width: 60rem; margin-top: 24px; }
 .ends { margin-top: 24px; }
 footer { padding: 28px 20px; border-top: 1px solid var(--rule); color: var(--fg-2); font-size: 13.5px; }
 
+/* Pictures printed in the one ink. They carry no meaning, and no text is ever set over them. */
+main > section > :is(.hero, .art) { max-width: none; }
+.hero > :not(.art) { max-width: 42rem; }
+.hero p + p { margin-top: 14px; }
+.art { position: relative; height: 130px; margin: 24px -20px 0; background: center / cover no-repeat; }
+.drift { background-image: url("art/drift.webp"); background-position: 60% 78%; }
+.engine { background-image: url("art/engine.webp"); background-position: 70% 40%; }
+.dunes { height: clamp(150px, 24vw, 340px); margin: 48px -20px -60px; background-image: url("art/dunes.webp"); background-position: center bottom; mask-image: linear-gradient(transparent, #000 45%); }
+.art canvas { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--accent); }
+.icon { flex: none; display: inline-block; width: 26px; height: 26px; margin-right: 14px; background: var(--accent); mask: url("art/icons.webp") calc(var(--at) * 100% / 11) 0 / 1200% 100% no-repeat; }
+.why dt { display: flex; align-items: flex-start; }
+
+.sliders { display: grid; grid-template-columns: 11.5rem minmax(0, 22rem); align-items: center; gap: 12px 20px; margin-top: 24px; font-size: 13.5px; }
+.sliders output { float: right; font-variant-numeric: tabular-nums; }
+.sliders input { width: 100%; height: 28px; margin: 0; }
+.write .sliders { grid-template-columns: 13rem minmax(0, 1fr); gap: 6px 20px; margin-top: 18px; }
+.write .sliders + .tries { margin-top: 16px; }
+input:disabled { opacity: 0.4; }
+
+/* Belief before and after the data, on one scale that stays put. */
+.belief { touch-action: pan-y; }
+.belief .chart svg { cursor: ew-resize; }
+.belief .chart .was { fill: var(--quiet); fill-opacity: 0.55; stroke: var(--edge); }
+.belief .chart .is { fill: var(--accent); fill-opacity: 0.5; }
+.belief { user-select: none; -webkit-user-select: none; }
+/* A quick fit shouldn't flicker. */
+.out[data-stale] { transition-delay: 220ms; }
+
+/* The graph at work. */
+.link path { transition: stroke 200ms ease-out; }
+.link[data-lit] path:first-child { stroke: var(--fg); stroke-width: 2; }
+.link[data-lit] path + path { fill: var(--fg); }
+.link[data-lit][data-back] path:first-child { stroke: var(--gold); }
+.link[data-lit][data-back] path + path { fill: var(--gold); }
+.drawn .bead { fill: var(--accent); stroke: var(--bg); stroke-width: 1.5; }
+.drawn .link[data-back] ~ .bead { fill: var(--gold); }
+#pass-now { min-height: 1.65em; color: var(--fg-2); font-size: 13.5px; }
+
+.meet { margin-top: 24px; }
+.meet svg { display: block; width: 100%; height: 240px; background: var(--field); }
+.meet .practice { fill: var(--raise); }
+.meet path { fill: none; stroke: var(--chain); stroke-width: 1.4; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.meet .over { margin-top: 6px; color: var(--fg-2); font-size: 12.5px; }
+.meet .note { min-height: 42px; margin-top: 10px; }
+.meet + .controls { margin-top: 10px; }
+.note b.bad { color: var(--bad); }
+.note b.good { color: var(--ok); }
+.controls button[aria-pressed="true"] { border-color: var(--stamp); background: var(--stamp); color: var(--on-stamp); }
+
 @media (max-width: 699px) { #hill-model { position: static; margin-bottom: 8px; white-space: pre-wrap; } #here { position: static; text-align: left; margin-top: 8px; min-height: 63px; } #bowl { height: 360px; } .bowl .axis { display: none; } .out { min-height: 0; } .levels li { grid-template-columns: 8.2rem minmax(0, 1fr); } .found :is(th, td) { padding-right: 7px; } .found tbody th { font-size: 12px; white-space: normal; } .found td { font-size: 12px; } .found thead th { font-size: 12px; white-space: normal; vertical-align: bottom; } .found thead i.is { margin-left: 0; } .twin { min-width: 40px; } .found thead th * { white-space: normal; } .found th:nth-child(2) { max-width: 84px; } .top span { display: none; } }
 @media (min-width: 700px) { .why div { grid-template-columns: 17rem minmax(0, 1fr); } }
 @media (min-width: 1000px) {
@@ -162,5 +211,12 @@ footer { padding: 28px 20px; border-top: 1px solid var(--rule); color: var(--fg-
   footer { padding-inline: 56px; }
   .bench { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 44px; }
 }
+@media (min-width: 1000px) { .art { margin-inline: -56px; } .dunes { margin-bottom: -76px; } }
+/* With room beside the words, the picture goes there. */
+@media (min-width: 1250px) {
+  .hero { position: relative; min-height: 236px; }
+  .hero .art { position: absolute; inset: -52px -56px auto 46rem; height: 300px; margin: 0; mask-image: linear-gradient(90deg, transparent, #000 38%); }
+}
+@media (max-width: 699px) { .sliders, .write .sliders { grid-template-columns: minmax(0, 1fr); gap: 4px; } .sliders label:not(:first-child) { margin-top: 10px; } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { transition: none !important; } }
 @media (max-width: 379px) { .found :is(td, tbody th) { font-size: 11.5px; } .found :is(th, td) { padding-right: 5px; } }
