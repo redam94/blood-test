@@ -1,0 +1,42 @@
+/* OpenMono is Anomaly's typeface, under the SIL Open Font License. The licence is fonts/OpenMono-OFL.txt. */
+/* One look for every page, after Blood's own site: near-black ground, one red, one fixed-width face, square
+   corners and marks struck like a stamp. Every colour on the page is named here and nowhere else in the styles.
+   Red is the voice, never the alarm: trouble is amber, doubt is tan, and a clean bill of health is green. */
+@font-face { font-family: "Open Mono"; src: url("fonts/openmono-kinky-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Open Mono"; src: url("fonts/openmono-brand-700.woff2") format("woff2"); font-weight: 500 700; font-display: swap; }
+@font-face { font-family: "Open Mono Condensed"; src: url("fonts/openmono-cond-500.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+:root {
+  --bg: #0a0a0a; --field: #161513; --raise: #24211f; --rule: #33302d; --edge: #75716a; --quiet: #57534e;
+  --fg: #eeeeee; --fg-2: #a8a5a0;
+  --red: #dc1f3a; --stamp: #e8304a; --stamp-up: #ff5a6e; --on-stamp: #0a0a0a; --accent: #ff4c60; --tint: rgba(232, 48, 74, 0.2);
+  --ok: #9ccb7e; --bad: #ffae1f; --bad-tint: rgba(255, 174, 31, 0.16); --gold: #d1bc8c; --ahead: #6aabf1;
+  --ink-note: #97938c; --ink-number: #b9b2a4; --ink-text: #9ccb7e; --ink-data: #d9c08a;
+  --rise: #1b64be; --fall: #b4481a; --veil: rgba(10, 10, 10, 0.92);
+  --hatch: repeating-linear-gradient(135deg, var(--rule) 0 1px, transparent 1px 4px);
+  --mono: "Open Mono", ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --head: "Open Mono Condensed", var(--mono);
+  color-scheme: dark; accent-color: var(--stamp); scrollbar-color: var(--quiet) var(--bg);
+}
+/* Neighbours stay apart with any kind of colour vision, and none of them is the colour of a warning. */
+.c0 { --chain: #338ced; } .c1 { --chain: #0aac23; } .c2 { --chain: #e24d8b; } .c3 { --chain: #9887ef; } .c4 { --chain: #00a888; } .c5 { --chain: #b06fd0; } .c6 { --chain: #8a9a2e; } .c7 { --chain: #5a7fd6; }
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; background: var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--mono); font-variant-ligatures: none; -webkit-font-smoothing: antialiased; }
+::selection { background: var(--stamp); color: var(--on-stamp); }
+:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+/* Code is read letter by letter, and the editor's two layers must agree, so no joined signs anywhere. */
+* { font-variant-ligatures: none !important; }
+a { color: var(--accent); text-underline-offset: 4px; }
+a:hover { color: var(--fg); }
+h1, .caps { font-family: var(--head); font-weight: 500; letter-spacing: 0.03em; text-transform: uppercase; text-wrap: balance; }
+code { text-transform: none; letter-spacing: 0; }
+
+/* A word struck in ink. The filter that roughs its edge is in the page. */
+mark { position: relative; display: inline-block; padding-inline: 0.35em; background: none; color: var(--on-stamp); font-weight: 500; isolation: isolate; }
+mark::before { content: ""; position: absolute; inset: 0.04em 0; z-index: -1; background: var(--stamp); filter: url(#rough); }
+@media (forced-colors: active) { mark::before { display: none; } mark { color: CanvasText; } }
+
+/* The bar at the top is the same on both pages. */
+.top { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 20px; height: 56px; padding-inline: 20px; background: var(--bg); border-bottom: 1px solid var(--rule); color: var(--fg-2); font-size: 13.5px; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 0; border: 0; background: none; color: var(--accent); font: 700 15px/1.2 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; text-decoration: none; white-space: nowrap; cursor: pointer; }
+.brand svg { width: 24px; height: 21px; fill: var(--stamp); }

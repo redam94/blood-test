@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A language for Bayesian models, in your browser</title>
+  <meta name="description" content="A short tutorial for a probabilistic programming language written in Blood. Write a model in a few lines and fit it in the browser, without installing anything or sending your data anywhere.">
+  <meta name="theme-color" content="#0a0a0a">
+  <link rel="icon" href="favicon.svg">
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="tour.css">
+  <link rel="preload" href="lab/lab.wasm" as="fetch" crossorigin>
+  <script type="module" src="tour.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="rough" color-interpolation-filters="sRGB" x="-5%" y="-20%" width="110%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.09 0.2" numOctaves="2" seed="7"/><feDisplacementMap in="SourceGraphic" scale="3.5" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+  <a class="skip" href="#top">Skip to the tutorial</a>
+  <header class="top">
+    <a class="brand" href="./" aria-current="page"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M0 30Q6 30 10 22Q14 0 18 0Q22 0 26 22Q30 30 36 30Z"/></svg>Model lab</a>
+    <span>Tutorial</span>
+    <a class="go" href="lab/">Open the lab</a>
+  </header>
+  <p id="broken" role="alert" hidden>The language could not start, so the models on this page won't run. Reload the page, or try a current version of Chrome, Edge, Firefox or Safari.</p>
+  <div class="page">
+    <nav aria-label="On this page">
+      <ol>
+        <li><a href="#top">A first model</a></li>
+        <li><a href="#why">Why use it</a></li>
+        <li><a href="#one">One unknown</a></li>
+        <li><a href="#groups">Groups that share</a></li>
+        <li><a href="#ask">Your own question</a></li>
+        <li><a href="#fail">When a fit fails</a></li>
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#words">The language</a></li>
+        <li><a href="#yours">Your own data</a></li>
+      </ol>
+    </nav>
+    <main>
+      <section id="top" class="wide">
+        <h1>Write a Bayesian model in a few lines. <mark>Fit it right here.</mark></h1>
+        <p class="lede">This is a probabilistic programming language that runs in your browser. Say what you don't know and how the data came about, and it works out what the data tell you. The model below is live, so change anything.</p>
+          <div class="bench" data-lesson="0">
+            <div class="write">
+              <div class="code"><pre id="ink0" class="ink" aria-hidden="true"></pre><textarea id="model0" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="The first model" aria-describedby="trouble0"></textarea></div>
+              <p id="trouble0" class="trouble" role="status"></p>
+              <div id="tries0" class="tries" role="group" aria-label="Changes to try"></div>
+              <button type="button" class="link" data-open="0">Open this in the lab</button>
+            </div>
+            <div id="out0" class="out" aria-live="off"><p class="note">Fitting.</p></div>
+          </div>
+        <p class="after">Read <code>~</code> as “comes from”. The first three lines are unknowns, each with a guess at what is plausible. The last line says how a week's sales come about. The data are 63 simulated weeks at six cafes, with spending on ads in hundreds.</p>
+      </section>
+
+      <section id="why">
+        <h2>Why use it</h2>
+        <dl class="why">
+          <div><dt>There is nothing to install</dt><dd>The language, its sampler and its charts are one file of <span id="size">a few megabytes</span>, which came with this page. No account, no server, no Python environment.</dd></div>
+          <div><dt>Your data stay with you</dt><dd>Models run in this tab. What you type or open in the lab is kept in your own browser and is never sent anywhere.</dd></div>
+          <div><dt>You write the model, not the algorithm</dt><dd>A line of the model is a line of the maths. Gradients, step sizes, warm-up and four separate chains are taken care of.</dd></div>
+          <div><dt>Answers come with their doubt</dt><dd>You get a range for every unknown, and for anything you work out from them, instead of one number that looks certain.</dd></div>
+          <div><dt>It tells you when not to believe it</dt><dd>Every fit is checked. If the chains disagree or the sampler got stuck, the page says so before it shows a number. <a href="#fail">See one fail</a>.</dd></div>
+          <div><dt>Small models answer as you type</dt><dd>That makes it easy to ask “what if I had assumed something else?”, which is how you learn what a model is doing.</dd></div>
+        </dl>
+        <h3>When to use something else</h3>
+        <p>Reach for Stan, PyMC or NumPyro when you have more than 200,000 rows or 500 continuous unknowns, when you need a GPU, or when the model has to run inside a larger program. This language is young, and they have years of use behind them.</p>
+      </section>
+
+      <section id="one" class="wide">
+        <h2>1. Start with one unknown</h2>
+        <p>A new cafe has been open for five weeks, simulated again. What does it sell in a typical one? Before looking, you might say about 50, give or take 20. That is a <dfn>prior</dfn>. The fit turns it into a <dfn>posterior</dfn>: what is still plausible once the five weeks are in.</p>
+          <div class="bench" data-lesson="1">
+            <div class="write">
+              <div class="code"><pre id="ink1" class="ink" aria-hidden="true"></pre><textarea id="model1" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="A model with one unknown mean" aria-describedby="trouble1"></textarea></div>
+              <p id="trouble1" class="trouble" role="status"></p>
+              <div id="tries1" class="tries" role="group" aria-label="Changes to try"></div>
+              <button type="button" class="link" data-open="1">Open this in the lab</button>
+            </div>
+            <div id="out1" class="out" aria-live="off"><p class="note">Fitting.</p></div>
+          </div>
+        <p class="after">Try being sure that it is 30. The data don't agree, so the model has to explain them some other way: it holds on to your guess and decides that weeks vary a lot. Then try knowing nothing. With a guess that loose, five weeks have to speak for themselves, and here they nearly can.</p>
+      </section>
+
+      <section id="groups" class="wide">
+        <h2>2. Let groups learn from each other</h2>
+        <p>Harbor has 20 weeks of data and Airport has 3. Averaging them together hides the difference, and treating them apart leaves Airport with almost nothing to go on. Put <code>[shop]</code> after a name and every shop gets a level of its own. Draw those levels from a shared line, and the shops inform each other.</p>
+          <div class="bench" data-lesson="2">
+            <div class="write">
+              <div class="code"><pre id="ink2" class="ink" aria-hidden="true"></pre><textarea id="model2" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="A model with a level for each shop" aria-describedby="trouble2"></textarea></div>
+              <p id="trouble2" class="trouble" role="status"></p>
+              <div id="tries2" class="tries" role="group" aria-label="Changes to try"></div>
+              <button type="button" class="link" data-open="2">Open this in the lab</button>
+            </div>
+            <div id="out2" class="out" aria-live="off"><p class="note">Fitting.</p></div>
+          </div>
+        <p class="after">Shops with few weeks are pulled toward the rest, and shops with many hardly move. Press “Share nothing” and watch the bar for Airport. Nobody set the amount of sharing by hand: <code>between</code> is an unknown too, and the data settle it.</p>
+      </section>
+
+      <section id="ask" class="wide">
+        <h2>3. Ask your own question</h2>
+        <p>An estimate of <code>per_ad</code> is rarely what someone asked for. They asked what the ads brought in, or whether Harbor really beats Old Town. Write the question under the model and it is answered with a range, because it is worked out again for every draw.</p>
+          <div class="bench" data-lesson="3">
+            <div class="write">
+              <div class="code"><pre id="ink3" class="ink" aria-hidden="true"></pre><textarea id="model3" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="A model with questions under it" aria-describedby="trouble3"></textarea></div>
+              <p id="trouble3" class="trouble" role="status"></p>
+              <div id="tries3" class="tries" role="group" aria-label="Changes to try"></div>
+              <button type="button" class="link" data-open="3">Open this in the lab</button>
+            </div>
+            <div id="out3" class="out" aria-live="off"><p class="note">Fitting.</p></div>
+          </div>
+        <p class="after"><code>do(ads = 0, mu)</code> is what sales would have been without ads, if the model is right about what causes what. The average of <code>ahead</code> is the chance that Harbor is ahead of Old Town.</p>
+      </section>
+
+      <section id="fail" class="wide">
+        <h2>4. See a fit fail, and repair it</h2>
+        <p>Eight schools tried the same coaching (Rubin, 1981). The model is a sensible one, but written this way it is hard to sample, and some of the draws <dfn>diverge</dfn>: the sampler met a place too narrow for its steps. Averages from a fit like that can be wrong without looking wrong.</p>
+          <div class="bench" data-lesson="4">
+            <div class="write">
+              <div class="code"><pre id="ink4" class="ink" aria-hidden="true"></pre><textarea id="model4" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="A model that is hard to sample" aria-describedby="trouble4"></textarea></div>
+              <p id="trouble4" class="trouble" role="status"></p>
+              <div id="tries4" class="tries" role="group" aria-label="Changes to try"></div>
+              <button type="button" class="link" data-open="4">Open this in the lab</button>
+            </div>
+            <div id="out4" class="out" aria-live="off"><p class="note">Fitting.</p></div>
+          </div>
+        <p class="after">Press “Add noncentered”. That one word keeps the model and changes how it is explored: instead of each school's effect, the sampler moves over how far each one is from the average, measured in units of <code>tau</code>. The narrow place is gone. In the lab, <em>Look for an easier form</em> tries this kind of change for you.</p>
+      </section>
+
+      <section id="how" class="dark">
+        <div class="inner">
+          <h2>How it works</h2>
+          <p>Between your last keystroke and the answer, four things happen.</p>
+          <ol class="stages">
+            <li><h3>It reads the model as a graph</h3><p>Each line becomes a step that depends on earlier ones, and mistakes are marked where they are. This is the graph of the model with six cafes. Rounded boxes are random, and a frame holds whatever there is one of per shop or per row.</p><div id="drawn" class="drawn" role="img" aria-label="The model with six cafes as a graph: the priors lead to a level for each shop, and those lead to sales in each row"></div></li>
+            <li><h3>It works out which way is downhill</h3><p>For any values of the unknowns, the graph gives one number: how well they fit the priors and the data together. Running the graph backwards gives its slope along every unknown at once. That is automatic differentiation, and it is why you never write a gradient.</p></li>
+            <li><h3>It lets a ball roll</h3><p>Turn the plausible places into the bottom of a bowl. The sampler flicks a ball, follows the slope until the path starts to turn back, and keeps one place along the way as a draw. Then it flicks again. This is the No-U-Turn Sampler (<a href="https://arxiv.org/abs/1111.4246">Hoffman and Gelman, 2014</a>), and below it runs on a real model with two unknowns, for the same six cafes.</p>
+              <div class="bowl">
+                <canvas id="bowl" tabindex="0" role="img" aria-label="A bowl whose lowest point is the most plausible pair of values, with a ball rolling over it and a dot left at every draw. Arrow keys turn it."></canvas>
+                <span id="axis0" class="axis" aria-hidden="true"></span><span id="axis1" class="axis" aria-hidden="true"></span>
+                <pre id="hill-model"></pre>
+                <p id="here" aria-hidden="true"></p>
+              </div>
+              <div class="controls"><button type="button" data-turn="0">Run it again</button><button type="button" data-turn="1" id="tilt">See it from above</button><span id="kept"></span></div>
+              <p class="note">Drag to turn it. The dots gather where the unknowns are plausible, and the share of dots in any region is the chance of being there. That is all a posterior is.</p></li>
+            <li><h3>It checks itself</h3><p>Four chains start in different places without seeing each other. If they end up telling the same story, R-hat is close to 1. If a path behaved as it shouldn't, it is counted as a divergence. Then the lab simulates new data from the fit and compares them with yours, because a sampler can be right about a model that is wrong.</p></li>
+          </ol>
+          <h3>Why it is written in Blood</h3>
+          <p><a href="https://blood-lang.org">Blood</a> is a young compiled language. The parser, the differentiation, the sampler, the charts and the drawing above are all written in it and compiled to WebAssembly, so the browser runs them as machine code. A small amount of JavaScript passes on what you type and gives each chain a thread of its own.</p>
+          <p class="ends"><a class="go" href="inside/">Look inside the engine</a></p>
+          <p class="note">How Blood keeps it quick, how WALNUTS gets into tight corners, and what the engine doesn't bother to work out.</p>
+        </div>
+      </section>
+
+      <section id="words">
+        <h2>The language at a glance</h2>
+        <p>Most models need only the first four of these.</p>
+        <div class="scroll" tabindex="0" role="region" aria-label="The language at a glance"><table class="forms"><thead><tr><th scope="col">Write</th><th scope="col">To say</th></tr></thead><tbody id="forms"></tbody></table></div>
+        <p class="after">There is more: counts, yes or no outcomes, censored and ordered data, time series, differential equations, matrices and missing values. The lab lists all of it under Language and completes names as you type.</p>
+      </section>
+
+      <section id="yours">
+        <h2>Now use your own data</h2>
+        <p>Drop a CSV into the lab. It draws every column, helps you clean them, and writes a first model from a few questions. From there it takes you through checking your priors, fitting, checking the model, and reading the result. There are 18 worked examples if you would rather start from one.</p>
+        <p class="ends"><a class="go" href="lab/">Open the lab</a></p>
+      </section>
+      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>.</p></footer>
+    </main>
+  </div>
+</body>
+</html>

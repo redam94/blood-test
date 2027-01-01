@@ -1,0 +1,90 @@
+/* The page about the engine. It sits on the tutorial's styles and theme.css. */
+main > section > p + p, main > section > :is(.source, .both, .scroll, .paths, .timed, .race) + p, .note + p { margin-top: 14px; }
+main > section > h3 { margin-top: 36px; }
+main > section > :is(.both, .paths, .race, .timed) { max-width: 1180px; }
+main > section > .scroll { max-width: 60rem; }
+
+/* Code from the source, and where it is from. */
+.source { margin-top: 18px; }
+.source pre, .model { padding: 16px 18px; background: var(--field); font: 400 13px/21px var(--mono); overflow-x: auto; }
+.source figcaption { margin-top: 6px; color: var(--fg-2); font-size: 12.5px; }
+
+.both { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px 36px; align-items: start; margin-top: 24px; }
+.tape { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.tape :is(th, td) { padding: 8px 18px 8px 0; border-bottom: 1px solid var(--rule); text-align: left; font-weight: 400; vertical-align: baseline; }
+.tape code { font-size: inherit; }
+.tape thead th { color: var(--fg-2); font-size: 12.5px; }
+.tape :is(th, td):nth-child(n + 3) { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tape :is(th, td):last-child { padding-right: 0; }
+#slopes td:last-child { color: var(--accent); }
+#slopes :is(td, th) { min-width: 9.5rem; }
+.scroll + .note { margin-top: 12px; }
+#nudge b { color: var(--fg); }
+
+.sliders { display: grid; grid-template-columns: 11.5rem minmax(0, 22rem); align-items: center; gap: 12px 20px; margin-top: 24px; font-size: 13.5px; }
+.sliders output { float: right; font-variant-numeric: tabular-nums; }
+.sliders input { width: 100%; height: 28px; margin: 0; }
+
+/* The same sums, two ways. */
+.timed, .race { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px 40px; margin-top: 28px; padding: 0; list-style: none; }
+.timed li, .race li { min-width: 0; }
+.timed h3 b { display: block; color: var(--ok); font-weight: 400; }
+.timed code { color: var(--fg-2); font-size: 12.5px; }
+.timed dl { display: grid; grid-template-columns: 5.4rem minmax(0, 1fr); gap: 6px 10px; margin-top: 12px; font-size: 13px; }
+.timed dt { color: var(--fg-2); }
+.timed dd { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.timed i { height: 14px; }
+.timed .slow { background: var(--edge); }
+.timed .fast { background: var(--stamp); }
+#time-now, #race-now { color: var(--fg-2); font-size: 13.5px; }
+.controls { margin: 20px 0 0; }
+.controls + p { margin-top: 20px; }
+
+/* Two paths over one funnel. */
+.paths { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px 36px; margin-top: 28px; }
+.paths figure { min-width: 0; }
+.paths figcaption { margin-bottom: 8px; font-weight: 600; }
+.paths svg { display: block; width: 100%; background: var(--field); }
+.paths .note { min-height: 62px; margin-top: 10px; }
+.level { fill: var(--gold); fill-opacity: 0.07; stroke: var(--gold); stroke-opacity: 0.45; stroke-width: 1; }
+.way { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; }
+.small, .large, .begin { fill: none; stroke: var(--accent); stroke-width: 5; stroke-linecap: round; }
+.large { stroke-width: 10; }
+.begin { stroke: var(--fg); stroke-width: 11; }
+.note b.bad { color: var(--bad); }
+.note b.good { color: var(--ok); }
+.key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 14px; color: var(--fg-2); font-size: 13px; }
+.key i { width: 11px; height: 11px; border-radius: 50%; background: var(--accent); }
+.key i:not(:first-child) { margin-left: 12px; }
+.key .k-begin { background: var(--fg); }
+.key .k-small { width: 6px; height: 6px; }
+.key .k-bars { border-radius: 0; }
+.key .k-truth { height: 2px; width: 18px; border-radius: 0; background: var(--fg); }
+
+.race { min-height: 270px; }
+.race svg { display: block; width: 100%; margin-top: 12px; border-bottom: 1px solid var(--edge); }
+.race .bars { fill: var(--stamp); }
+.race .truth { fill: none; stroke: var(--fg); stroke-width: 2; }
+.race .ends { display: flex; justify-content: space-between; margin-top: 4px; color: var(--fg-2); font-size: 12.5px; }
+.race dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; margin-top: 12px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.race dt { color: var(--fg-2); }
+.race dd { text-align: right; }
+.race dd:first-of-type { color: var(--fg); font-weight: 600; }
+
+.plain { margin-top: 14px; padding-left: 20px; }
+.plain li + li { margin-top: 8px; }
+.why { margin-top: 24px; }
+.ends .back { margin-left: 20px; font-size: 14.5px; }
+
+@media (max-width: 699px) {
+  /* Everything a table says has to fit: the slopes give up their recipes, and the list may wrap. */
+  .tape { font-size: 12.5px; }
+  .tape code { white-space: normal; }
+  .tape :is(th, td) { padding-right: 10px; }
+  #slopes :is(td, th) { min-width: 0; }
+  .tape:has(#slopes) :is(td, th):nth-child(2) { display: none; }
+  .tape:has(#slopes) :is(td, th) { white-space: normal; }
+}
+@media (max-width: 699px) { .sliders { grid-template-columns: minmax(0, 1fr); gap: 4px; } .sliders label:not(:first-child) { margin-top: 10px; } .ends .back { display: block; margin: 16px 0 0; } }
+@media (min-width: 700px) { .paths { grid-template-columns: repeat(2, minmax(0, 1fr)); } .timed, .race { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 1250px) { .both { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }

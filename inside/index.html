@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inside the engine: a probabilistic language written in Blood</title>
+  <meta name="description" content="How a probabilistic programming language written in Blood turns a model into fast sampling in the browser: automatic differentiation, the No-U-Turn sampler, WALNUTS and the work it avoids.">
+  <meta name="theme-color" content="#0a0a0a">
+  <link rel="icon" href="../favicon.svg">
+  <link rel="stylesheet" href="../theme.css">
+  <link rel="stylesheet" href="../tour.css">
+  <link rel="stylesheet" href="inside.css">
+  <link rel="preload" href="../lab/lab.wasm" as="fetch" crossorigin>
+  <script type="module" src="inside.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="rough" color-interpolation-filters="sRGB" x="-5%" y="-20%" width="110%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.09 0.2" numOctaves="2" seed="7"/><feDisplacementMap in="SourceGraphic" scale="3.5" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+  <a class="skip" href="#top">Skip to the text</a>
+  <header class="top">
+    <a class="brand" href="../"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M0 30Q6 30 10 22Q14 0 18 0Q22 0 26 22Q30 30 36 30Z"/></svg>Model lab</a>
+    <span>Inside the engine</span>
+    <a class="go" href="../lab/">Open the lab</a>
+  </header>
+  <p id="broken" role="alert" hidden>The engine could not start, so the figures on this page are empty. Reload the page, or try a current version of Chrome, Edge, Firefox or Safari.</p>
+  <div class="page">
+    <nav aria-label="On this page">
+      <ol>
+        <li><a href="#top">In short</a></li>
+        <li><a href="#list">A model is a list</a></li>
+        <li><a href="#back">Slopes, backwards</a></li>
+        <li><a href="#blood">What Blood does</a></li>
+        <li><a href="#saved">Work it skips</a></li>
+        <li><a href="#sampler">The sampler</a></li>
+        <li><a href="#walnuts">WALNUTS</a></li>
+        <li><a href="#race">Does it help?</a></li>
+        <li><a href="#more">Other shortcuts</a></li>
+        <li><a href="#sure">Is it right?</a></li>
+      </ol>
+    </nav>
+    <main>
+      <section id="top">
+        <h1>Inside <mark>the engine</mark></h1>
+        <p class="lede">A fit is the same sum done a few hundred thousand times: how well do these values explain the data, and which way is better? This page shows how the engine makes that sum quick, how it decides where to do it next, and what Blood has to do with it.</p>
+        <p class="after">Every table and picture here comes from the engine, running on your device as you read. The code is quoted from its source.</p>
+      </section>
+
+      <section id="list">
+        <h2>A model becomes a list</h2>
+        <p>The engine reads your model once. As it reads, it writes down each operation, and what the operation needs. A name can only use names above it, so the list is already in the right order. This is the model with six cafes from the tutorial.</p>
+        <div class="both">
+          <pre id="list-model" class="model"></pre>
+          <div class="scroll" tabindex="0" role="region" aria-label="The model as a list of operations"><table class="tape"><thead><tr><th scope="col">Step</th><th scope="col">Worked out as</th><th scope="col">Numbers</th></tr></thead><tbody id="steps-list"></tbody></table></div>
+        </div>
+        <p id="list-count" class="note"></p>
+        <p>One step covers a whole column. Sixty-three rows cost one trip through the list, with a plain loop at each stop, and not sixty-three trips. The scores then compare values with their distributions: one for each line with a <code>~</code>, and one for each unknown that is stretched onto a log scale to keep it positive.</p>
+        <p>Two things happen while the list is written. A step that is already there is used again, so a term you write twice is worked out once. And a step that depends only on data is worked out on the spot and never again.</p>
+      </section>
+
+      <section id="back">
+        <h2>One pass forward, one pass back</h2>
+        <p>The sampler needs to know which way is better for every unknown at once. Nudging them one at a time would take at least one extra pass for each. Instead, the engine goes through the list forwards to get the score, then backwards, handing each step's share of the blame to the steps it was made from. Two passes give every slope, however many unknowns there are. This is reverse-mode automatic differentiation.</p>
+        <p>Move the two unknowns of this small model, <code>sales ~ normal(typical + per_ad * (ads - 5), 9)</code>, and watch both passes.</p>
+        <div class="sliders">
+          <label for="slope0"><code>typical</code> <output id="slope0-now" for="slope0"></output></label><input id="slope0" type="range" min="30" max="70" step="0.5" value="50">
+          <label for="slope1"><code>per_ad</code> <output id="slope1-now" for="slope1"></output></label><input id="slope1" type="range" min="-5" max="5" step="0.1" value="0">
+        </div>
+        <div class="scroll" tabindex="0" role="region" aria-label="Both passes over the list"><table class="tape"><thead><tr><th scope="col">Step</th><th scope="col">Worked out as</th><th scope="col">Forwards: its value</th><th scope="col">Backwards: its slope</th></tr></thead><tbody id="slopes"></tbody></table></div>
+        <p id="nudge" class="note"></p>
+        <p>Step 9 is <code>ads - 5</code>. It is only data, so it was worked out while the list was written, and neither pass visits it.</p>
+        <p>When both slopes are zero, no small change helps. That is the most plausible pair of values.</p>
+      </section>
+
+      <section id="blood">
+        <h2>What Blood does for it</h2>
+        <p>The list and the two passes would work in any language. <a href="https://blood-lang.org">Blood</a> decides what they cost, and what can go wrong.</p>
+        <h3>Memory is lent, not copied</h3>
+        <p>In Blood a value has one owner. Others may read it, or one may write to it, and the compiler is there to refuse code that does both at once. So each step takes its own array out of the list, fills it while reading the arrays of others, and puts it back. What moves is an address and two lengths. The numbers stay where they are.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/graph.blood">let out = std.mem.take(mut g.v[id])
+...
+.Add =&gt; add(mut out, g.v[k.a], g.v[k.b]),
+...
+g.v[id] = move out</pre><figcaption>ppl/src/graph.blood</figcaption></figure>
+        <p>There is no garbage collector to pause a fit, and no hidden reference counting. Once it has warmed up, going from one draw to the next in a model like the one above asks for no new memory. A test counts the requests, and the count has to be zero. Some features do ask for memory as they run: summing out a discrete unknown, learned directions, guided effects and quantiles.</p>
+        <h3>Two numbers at a time</h3>
+        <p>Blood compiles to WebAssembly, which the browser turns into machine code. WebAssembly has instructions that work on two numbers together, and Blood can use them directly. The busiest loops are written that way: residuals, weighted sums and the linear algebra under Gaussian processes.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/graph.blood">while i + 2 &lt;= n {
+    let r = std.simd.f64x2.load_slice(y, i) - std.simd.f64x2.load_slice(mean, i)
+    ss = ss + r * r
+    std.simd.f64x2.store_slice(r * w, mut out, i)
+    i += 2
+}</pre><figcaption>ppl/src/graph.blood</figcaption></figure>
+        <h3>Faults stop, and stay where they are</h3>
+        <p>Reading past the end of an array, or overflowing a whole number, stops the program instead of giving a wrong answer. That holds in the finished build too. The one place where overflow is wanted, the random numbers, has to say so. Each chain runs in its own worker with its own memory, so if one stops, the page carries on.</p>
+        <h3>The engine can't reach anything</h3>
+        <p>A Blood package lists what it may touch: files, the network, the clock. The engine's list is empty, and the compiler holds it to that. It can turn a model and a table into draws, and that is all it can do.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/package.blood">name: "ppl"
+...
+deps: []
+caps: []</pre><figcaption>ppl/package.blood</figcaption></figure>
+        <h3>What it costs</h3>
+        <p>Blood is young. Its compiler warns that the version of Clang used here can miscompile loops at the higher optimization settings, so this build stays at the lowest one that optimizes, and gives up a few percent of speed. Copies can also slip in unnoticed. While this page was being written, the test that counts memory requests found one in the sampler, on every second leap. It is gone now. It doesn't use the graphics card, and each chain keeps to one core.</p>
+      </section>
+
+      <section id="saved">
+        <h2>The quickest work is the work it skips</h2>
+        <p>These are the same slopes worked out twice, for <span class="whole">1,000</span> rows: as a textbook writes them, one row at a time, and as the engine does them. Both are written in Blood and built with the same settings, and a test holds them to the same answers. They are being timed on your device.</p>
+        <ul id="timed" class="timed"></ul>
+        <div class="controls"><button type="button" id="time">Time them again</button><span id="time-now" role="status"></span></div>
+        <h3>Yes or no: two logarithms instead of a thousand</h3>
+        <p>Each row adds the logarithm of a number between 1 and 2. A sum of logarithms is the logarithm of a product, and 512 such numbers can be multiplied before the product gets too large to store. So the engine multiplies, and takes a logarithm every 512 rows.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/graph.blood">product *= 1.0 + e
+if i % 512 == 511 {
+    sum -= std.f64.ln(product)
+    product = 1.0
+}</pre><figcaption>ppl/src/graph.blood</figcaption></figure>
+        <h3>Amounts: ask once, remember the answer</h3>
+        <p>Rows usually share one spread. Its logarithm is worked out for the first row and kept for the rest. The same trick covers the gamma functions in other distributions. The memory is one number long, and it is used only when the question is exactly the same.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/dist.blood">pub fn Log.of(mut m: Log, x: f64) -&gt; f64 {
+    if m.x != x {
+        m.x = x
+        m.ln = std.f64.ln(x)
+    }
+    m.ln
+}</pre><figcaption>ppl/src/dist.blood</figcaption></figure>
+        <h3>Counts: settle what the data settles</h3>
+        <p>The chance of a count includes the logarithm of a factorial, which is slow to work out. But it depends only on the count, and counts don't change during a fit. The engine adds them all up before the first draw, and then leaves them alone.</p>
+      </section>
+
+      <section id="sampler">
+        <h2>From slopes to draws</h2>
+        <p>The tutorial shows a ball rolling over a bowl. This is how it rolls. Give it a random push, then repeat three small moves: half a change of speed, a move, half a change of speed. Each round is a <dfn>leap</dfn>, and costs one trip through the list, forwards and back.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/nuts.blood">for i in 0..c.n {
+    c.walk.p[i] += 0.5 * step * c.walk.grad[i]
+    c.walk.q[i] += step * c.scale[i] * c.walk.p[i]
+}
+...
+c.walk.lp = g.gradient(c.walk.q, mut c.walk.grad)
+for i in 0..c.n { c.walk.p[i] += 0.5 * step * c.walk.grad[i] }</pre><figcaption>ppl/src/nuts.blood</figcaption></figure>
+        <p>A perfect roll would keep its energy, which is height plus speed. Leaps are straight lines over a curved surface, so a little energy is gained or lost. That error is how the sampler knows whether its leaps are short enough. When it runs away, the path has come off the surface. That is a <dfn>divergence</dfn>.</p>
+        <h3>When to stop rolling</h3>
+        <p>Too short a path stays near where it began. Too long a path rolls back. The No-U-Turn Sampler (<a href="https://arxiv.org/abs/1111.4246">Hoffman and Gelman, 2014</a>) keeps doubling the path, forwards or backwards at random, until its two ends start to approach each other, or it has made 1,023 leaps. The draw is then picked from the places along the path, with likelier places picked more often.</p>
+        <p>It must also check that no shorter stretch inside the path had already turned back. Written plainly, that needs every place along the way. The engine keeps at most ten, using the numbering of <a href="https://arxiv.org/abs/1912.11554">Phan, Pradhan and Jankowiak (2019)</a>: the binary digits of a leap's number say which stretches end there.</p>
+        <h3>What warm-up is for</h3>
+        <p>The first 500 draws are practice, and are thrown away. They set two things. One is the length of a leap, moved up or down until the errors match the target. The other is a scale for each unknown, so that one leap suits them all. The scale compares how much the draws vary with how much the slopes vary, which settles sooner than looking at the draws alone. The idea comes from <a href="https://github.com/pymc-devs/nutpie">nutpie</a>.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/nuts.blood">let v = std.f64.sqrt(s.qq[i] / s.gg[i])</pre><figcaption>ppl/src/nuts.blood</figcaption></figure>
+      </section>
+
+      <section id="walnuts">
+        <h2>WALNUTS: short steps only where they are needed</h2>
+        <p>One length of leap has to suit the whole surface. Some surfaces won't allow it. In a model where a spread is itself unknown, the plausible region can look like a funnel: wide at the top, and narrower and narrower towards the neck. Leaps that suit the top fly out of the neck. Leaps that suit the neck take forever at the top.</p>
+        <p>WALNUTS (<a href="https://arxiv.org/abs/2506.18746">Bou-Rabee, Carpenter, Kleppe and Liu, 2025</a>) keeps the path's rhythm but lets each <dfn>stride</dfn> be split. Both paths below set off from the same place with the same push. The lines join places that are equally plausible.</p>
+        <div class="paths">
+          <figure><figcaption>One size of step</figcaption><div id="fixed-path"></div><p id="fixed-told" class="note"></p></figure>
+          <figure><figcaption>Steps that adapt</figcaption><div id="local-path"></div><p id="local-told" class="note"></p></figure>
+        </div>
+        <p class="key"><i class="k-begin"></i>start <i class="k-large"></i>end of a stride <i class="k-small"></i>leap inside a stride</p>
+        <div class="sliders"><label for="stride">Stride length <output id="stride-now" for="stride"></output></label><input id="stride" type="range" min="0.1" max="1.5" step="0.05" value="0.9"></div>
+        <div class="controls"><button type="button" id="flick">Flick it another way</button></div>
+        <p class="note">To keep the picture simple, both paths only go forwards, for up to 16 strides. In a fit they grow in both directions.</p>
+        <h3>Splitting a stride</h3>
+        <p>First the stride is tried as one leap. If the energy changes by more than the limit, it is thrown away and tried as two half leaps, then four, and so on up to 1,024. The first split that stays within the limit is kept. At a target acceptance of 0.9 the limit is 0.53. Raising the target tightens it.</p>
+        <h3>Looking back</h3>
+        <p>There is a catch. Draws are only fair if every path could have been walked the other way with the same steps. Going into the neck, a stride may need eight leaps. Coming out, from its far end, perhaps four would have passed. Then the way back is a different path, and the neck would be visited too often or not enough.</p>
+        <p>So after every split stride the engine turns round and tries each coarser split from the far end. If one of them would have been accepted, this stretch is dropped and the path ends with what it had.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/nuts.blood">let after = c.cross(mut g, step, k)
+if !(std.f64.abs(after - before) &lt;= c.slack) { continue }
+if k == 0 { return after }
+c.goal.set(c.walk)
+for j in 0..k {
+    c.walk.set(c.goal)
+    if std.f64.abs(c.cross(mut g, -step, j) - after) &lt;= c.slack {
+        c.one_way = true
+        break
+    }
+}
+c.walk.set(c.goal)
+return after</pre><figcaption>ppl/src/nuts.blood</figcaption></figure>
+        <h3>What it costs, and when to use it</h3>
+        <p>Tries that fail are thrown away, and so is the look back, so a split stride is expensive. Warm-up therefore picks a stride that needs no splitting about 80% of the time. On an easy model that makes WALNUTS slower than the usual sampler, which is why it is a setting in the lab and not the default. Turn it on when draws diverge and you can't write the model another way.</p>
+        <p>One difference from the paper: it lets the number of leaps be drawn at random near the smallest that works. This one always takes the smallest.</p>
+      </section>
+
+      <section id="race">
+        <h2>Does it help?</h2>
+        <p>A funnel makes a good test, because the right answer is known. Here <code>v</code> comes from <code>normal(0, 3)</code>, and five other unknowns have a spread of <code>exp(v / 2)</code>. However hard the shape, 2.3% of draws should have <code>v</code> below -6, deep in the neck. Each sampler runs four chains of 4,000 draws.</p>
+        <ul id="racers" class="race" aria-live="off"></ul>
+        <p class="key"><i class="k-bars"></i>share of draws <i class="k-truth"></i>the right answer</p>
+        <div class="controls"><button type="button" id="again">Run it again</button><span id="race-now" role="status"></span></div>
+        <p>With one size of step, the sampler hardly ever gets into the neck. Asking for smaller steps costs more work and still misses most of it. Steps that adapt find it.</p>
+        <p>Look at R-hat for the first one. It is close to 1, which usually means all is well. All four chains missed the same place, so they agree with each other, and they are all wrong. The divergences are what give it away. That is why the lab never hides them.</p>
+        <p>The third is not finished either. Its R-hat is above 1.01, so its chains still disagree a little and should run for longer. It is the only one of the three that is heading for the right answer.</p>
+      </section>
+
+      <section id="more">
+        <h2>Other shortcuts</h2>
+        <p>Each of these changes how the answer is found. All but the quick look aim at the same answer.</p>
+        <dl class="why">
+          <div><dt>Write it another way</dt><dd>Adding <code>noncentered</code> has the sampler move standard distances instead of the levels themselves, which turns a funnel into a plain bowl. Try it before WALNUTS. <b>Look for an easier form</b> in the lab tries such changes in short runs and keeps what helps.</dd></div>
+          <div><dt>Learned directions</dt><dd>When unknowns rise and fall together, the bowl is long and thin at an angle, and a scale for each unknown can't fix that. The engine can learn the few directions that matter most and stretch along those, without storing a full matrix.</dd></div>
+          <div><dt>Summing out</dt><dd>A discrete unknown has no slope to follow. Marked <code>summed</code>, it is tried at every value, and each value counts by its share. The ball then rolls over a smooth surface.</dd></div>
+          <div><dt>Guided effects</dt><dd>With many groups, the engine can first find where each group's effect is most likely, and measure the unknowns from there. That is a Laplace approximation used as a starting point, so the answer stays exact.</dd></div>
+          <div><dt>Quick look</dt><dd>Pathfinder (<a href="https://arxiv.org/abs/2108.03782">Zhang and others, 2021</a>) climbs towards the peak and fits a bell shape on the way. It is a preview, and it says when the bell shape is a poor fit.</dd></div>
+        </dl>
+      </section>
+
+      <section id="sure">
+        <h2>Is it right?</h2>
+        <p>Fast and wrong is worse than slow. These are the checks on the engine itself.</p>
+        <ul class="plain">
+          <li>Answers have been compared with exact ones for models that have them, and with PyMC and nutpie for others.</li>
+          <li>Changes that shouldn't alter the arithmetic, like the remembered logarithms, were compared with the version before them. All 18 worked examples gave the same draws, to the last digit.</li>
+          <li>Chrome, Firefox and WebKit have to give the same draws as each other.</li>
+          <li>Random text is thrown at the parser. Nonsense has to get an error message, never a crash.</li>
+          <li>The claims on this page are tests too: the zero in the memory count, the slopes, the textbook answers, and who wins the race.</li>
+        </ul>
+        <p>None of this says your model is right. For that the lab simulates data from your fit and sets it beside yours. This page doesn't compare speed with Stan or PyMC either, because it hasn't been measured.</p>
+        <p class="ends"><a class="go" href="../lab/">Open the lab</a> <a class="back" href="../">Back to the tutorial</a></p>
+      </section>
+      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>.</p></footer>
+    </main>
+  </div>
+</body>
+</html>
