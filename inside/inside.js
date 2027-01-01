@@ -1,6 +1,7 @@
 // The browser half of the page about the engine. The figures come from lab/lab.wasm, which is written in Blood.
 // This file passes on what the reader does, holds the stopwatch, and lets the page breathe while the samplers race.
 import { morph, once, roll, still } from "../motion.js";
+import { paint, place, scene } from "../stage.js";
 
 const $ = s => document.querySelector(s);
 const decoder = new TextDecoder();
@@ -15,7 +16,7 @@ const env = {
   lab_drawn() {},
   lab_wants: () => 0,
   lab_moved() {},
-  lab_draw() {},
+  lab_draw: (ptr, len, background) => paint(wasm.memory, ptr, len, background),
 };
 
 /** Call into Blood, then write what it asked for. */
@@ -35,6 +36,8 @@ function call(name, ...args) {
   for (const [op, target, value] of batch) {
     const el = $(target);
     if (op === "value") el.value = value;
+    else if (op === "place") place(el, value);
+    else if (op === "text") el.textContent = value;
     else if (op !== "html") el.setAttribute(op.slice(1), value);
     else if (target === "#timed") morph(el, () => (el.innerHTML = value));
     else el.innerHTML = value;
@@ -167,7 +170,20 @@ async function lanes() {
   }
 }
 
-const funnel = () => roll([$("#fixed-path"), $("#local-path")]);
+/* The funnel and the two speeds, with depth. */
+let valley;
+let pair;
+
+/** Lay the two paths over the funnel as they are now. */
+function lay() {
+  call("lab_inside_show", inside, valley.handle);
+  valley.wake();
+}
+
+const funnel = () => {
+  roll([$("#fixed-path"), $("#local-path")]);
+  lay();
+};
 const dish = () => roll([$("#dish-path")]);
 const twins = () => roll([$("#twin-bowl"), $("#twin-funnel")]);
 const more = (figure, a = 0, b = 0) => call("lab_inside_more", inside, figure, a, b);
@@ -279,7 +295,46 @@ function hold(tip) {
   tip.addEventListener("click", e => e.detail === 0 && go());
 }
 
+/** Keep a linked section in view while the figures above it fill in, until the visitor takes over. */
+function arrive() {
+  const there = location.hash && document.getElementById(location.hash.slice(1));
+  if (!there) return;
+  const watch = new ResizeObserver(() => there.scrollIntoView({ behavior: "instant" }));
+  watch.observe(document.querySelector("main"));
+  const done = () => watch.disconnect();
+  for (const taken of ["wheel", "touchstart", "pointerdown", "keydown"]) addEventListener(taken, done, { once: true, passive: true });
+  setTimeout(done, 4000);
+}
+
+/** Two balls, one push. The ring is dragged over the ground itself. */
+function speeds() {
+  pair = scene($("#speeds"), call, call("lab_scene", 0, still ? 1 : 0));
+  pair.set(0, Number($("#pace").value));
+  $("#pace").addEventListener("input", e => pair.set(0, Number(e.target.value)));
+  $("#shove").addEventListener("click", () => pair.set(1));
+  const tip = $("#speeds-tip");
+  let held = false;
+  tip.addEventListener("pointerdown", e => {
+    held = true;
+    tip.setPointerCapture(e.pointerId);
+  });
+  tip.addEventListener("pointermove", e => {
+    if (!held) return;
+    const box = $("#speeds").getBoundingClientRect();
+    pair.aim(e.clientX - box.left, e.clientY - box.top);
+  });
+  for (const end of ["pointerup", "pointercancel"]) tip.addEventListener(end, () => (held = false));
+  tip.addEventListener("keydown", e => {
+    const way = { ArrowLeft: [-0.1, 0], ArrowRight: [0.1, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1] }[e.key];
+    if (!way) return;
+    e.preventDefault();
+    pair.set(2, ...way);
+  });
+}
+
 function listen() {
+  valley = scene($("#funnel"), call, call("lab_scene", 1, still ? 1 : 0));
+  speeds();
   const list = $("#steps-list");
   const pointed = e => {
     if ("reading" in list.dataset) return;
@@ -290,7 +345,8 @@ function listen() {
   $("#read").addEventListener("click", () => readList(true));
   $("#walk").addEventListener("click", () => walk(true));
   $("#both-ways").addEventListener("click", lanes);
-  document.querySelectorAll(".tip").forEach(hold);
+  arrive();
+  document.querySelectorAll(".tip[data-arena]").forEach(hold);
   $("#leap").addEventListener("input", e => call("lab_inside_dish", inside, Number(e.target.value)));
   $("#leap").addEventListener("change", dish);
   $("#push").addEventListener("click", () => {
@@ -320,6 +376,7 @@ function listen() {
   slopes();
   call("lab_inside_path", inside, Number($("#stride").value));
   call("lab_inside_dish", inside, Number($("#leap").value));
+  lay();
 
   // Each runs by itself the first time it is seen.
   shortcuts();
@@ -334,7 +391,7 @@ function listen() {
   for (const target of jobs.keys()) near.observe(target);
 
   // Say where in the page the reader is.
-  const links = new Map([...document.querySelectorAll("nav a")].map(a => [$(a.hash), a]));
+  const links = new Map([...document.querySelectorAll(".page nav a")].map(a => [$(a.hash), a]));
   const mark = () => {
     let here;
     for (const section of links.keys()) if (section.getBoundingClientRect().top < innerHeight * 0.35) here = section;

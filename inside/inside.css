@@ -162,3 +162,18 @@ main > section > :is(.maths, .jump, .forms, .key) + p:not(.note) { margin-top: 1
 @media (max-width: 699px) { .ends .back { display: block; margin: 16px 0 0; } }
 @media (min-width: 700px) { .paths { grid-template-columns: repeat(2, minmax(0, 1fr)); } .timed, .race { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (min-width: 1250px) { .both { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+
+/* One speed beside a speed that changes. */
+.scene .tip { top: 0; left: 0; z-index: 1; }
+.speeds { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 6px 12px; min-height: 52px; margin-top: 14px; font-size: 13.5px; }
+.speeds dt { color: var(--fg-2); }
+.speeds dd { display: flex; align-items: center; gap: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.speeds i { height: 12px; background: var(--accent); }
+.speeds i.white { background: var(--fg); }
+.speeds small { color: var(--fg-2); font-size: 12.5px; }
+.measured :is(th, td) { text-align: right; }
+.measured th:first-child { text-align: left; }
+.measured b { color: var(--ok); font-weight: 600; }
+@media (max-width: 699px) { .speeds { grid-template-columns: minmax(0, 1fr); gap: 2px; } .speeds small { overflow: hidden; text-overflow: ellipsis; } }
+@media (min-width: 700px) { .race { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1400px) { .race { grid-template-columns: repeat(4, minmax(0, 1fr)); } }

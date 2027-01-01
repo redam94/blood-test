@@ -1,6 +1,7 @@
 // The browser half of the tutorial. The lessons, the fits and the pictures come from lab/lab.wasm, which is written
 // in Blood. This file forwards what the visitor does, runs the chains and hands the drawing to WebGL.
 import { grains, morph, once, play, still } from "./motion.js";
+import { paint, place, scene, stage } from "./stage.js";
 
 const $ = s => document.querySelector(s);
 const decoder = new TextDecoder();
@@ -17,7 +18,7 @@ const env = {
   lab_drawn() {},
   lab_wants: () => 0,
   lab_moved() {},
-  lab_draw: (ptr, len, background) => draw(ptr >>> 0, len >>> 0, background),
+  lab_draw: (ptr, len, background) => paint(wasm.memory, ptr, len, background),
 };
 
 /** The lesson last asked for, with its name and data. */
@@ -29,10 +30,8 @@ function apply([op, target, value]) {
   if (op === "type") return queueMicrotask(() => type($(target), value));
   const el = $(target);
   if (!el) return;
-  if (op === "place") {
-    const [x, y] = value.split(" ");
-    el.style.translate = `${x}px ${y}px`;
-  } else if (op === "html") {
+  if (op === "place") place(el, value);
+  else if (op === "html") {
     // A button that was just pressed is written again with its neighbours.
     const held = el.contains(document.activeElement) ? document.activeElement.dataset.try : undefined;
     if (target.startsWith("#out")) morph(el, () => (el.innerHTML = value));
@@ -218,65 +217,30 @@ function show(i, model, results, ms) {
 }
 
 /* The sampler at work. */
-const canvas = $("#bowl");
-const gl = canvas.getContext("webgl2", { antialias: true });
+let bowl;
 
-function startGl() {
-  const program = gl.createProgram();
-  const add = (kind, source) => {
-    const shader = gl.createShader(kind);
-    gl.shaderSource(shader, "#version 300 es\nprecision highp float;\n" + source);
-    gl.compileShader(shader);
-    gl.attachShader(program, shader);
+/** Belief about two unknowns, which narrows as weeks come in. */
+let narrowing;
+
+function weeks(n) {
+  $("#weeks").value = n;
+  narrowing.set(0, n);
+}
+
+/** Let the weeks come in one at a time, quickly at first. */
+let coming = () => {};
+function arrive() {
+  coming();
+  const last = Number($("#weeks").max);
+  if (still) return weeks(last);
+  let n = 0;
+  let id;
+  const step = () => {
+    weeks(n);
+    if (n++ < last) id = setTimeout(step, n < 6 ? 620 : 90);
   };
-  add(gl.VERTEX_SHADER, "layout(location=0) in vec4 p; layout(location=1) in vec4 c; out vec4 v; void main() { v = vec4(c.rgb * c.a, c.a); gl_Position = p; }");
-  add(gl.FRAGMENT_SHADER, "in vec4 v; out vec4 o; void main() { o = v; }");
-  gl.linkProgram(program);
-  gl.useProgram(program);
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-  gl.enableVertexAttribArray(0);
-  gl.enableVertexAttribArray(1);
-  gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 20, 0);
-  gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, 20, 16);
-  gl.enable(gl.DEPTH_TEST);
-  gl.depthFunc(gl.LEQUAL);
-  gl.enable(gl.BLEND);
-  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-}
-
-function draw(ptr, len, background) {
-  if (!gl) return;
-  gl.viewport(0, 0, canvas.width, canvas.height);
-  gl.clearColor((background & 255) / 255, ((background >> 8) & 255) / 255, ((background >> 16) & 255) / 255, 1);
-  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(wasm.memory.buffer, ptr, len * 4), gl.STREAM_DRAW);
-  gl.drawArrays(gl.TRIANGLE_STRIP, 0, len / 5);
-}
-
-let inView = false;
-let queued = false;
-let last = 0;
-
-function wake() {
-  if (!gl || queued || dead || !inView) return;
-  queued = true;
-  requestAnimationFrame(now => {
-    queued = false;
-    if (!inView) return;
-    // The first frame after a rest must not jump.
-    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
-    last = now;
-    const { clientWidth: w, clientHeight: h } = canvas;
-    const scale = Math.min(devicePixelRatio, 2);
-    const [pw, ph] = [Math.round(w * scale), Math.round(h * scale)];
-    if (canvas.width !== pw || canvas.height !== ph) [canvas.width, canvas.height] = [pw, ph];
-    if (call("lab_tour_frame", tour, dt, w, h)) wake();
-  });
-}
-
-function turn(what) {
-  call("lab_tour_turn", tour, what);
-  wake();
+  coming = () => clearTimeout(id);
+  step();
 }
 
 /* The graph, run forwards and then backwards. */
@@ -373,7 +337,7 @@ function listen() {
     if (!b) return;
     if (b.dataset.try) call("lab_tour_change", tour, Number(b.closest("[data-lesson]").dataset.lesson), Number(b.dataset.try));
     else if (b.dataset.open) open(Number(b.dataset.open));
-    else if (b.dataset.turn) turn(Number(b.dataset.turn));
+    else if (b.dataset.turn && !b.dataset.of) bowl.turn?.(Number(b.dataset.turn));
     else if (b.dataset.meet) meet(b.dataset.meet === "1");
     else if (b.id === "pass") pass();
   });
@@ -413,32 +377,21 @@ function listen() {
   );
   document.querySelectorAll("[data-lesson]").forEach(b => near.observe(b));
 
-  new IntersectionObserver(([{ isIntersecting }]) => {
-    inView = isIntersecting;
-    last = performance.now();
-    wake();
-  }).observe(canvas);
-  new ResizeObserver(wake).observe(canvas);
-  const point = kind => e => {
-    const box = canvas.getBoundingClientRect();
-    if (kind === 1) canvas.setPointerCapture(e.pointerId);
-    call("lab_tour_touch", tour, kind, e.clientX - box.left, e.clientY - box.top);
-    wake();
-  };
-  canvas.addEventListener("pointermove", point(0));
-  canvas.addEventListener("pointerdown", point(1));
-  for (const end of ["pointerup", "pointercancel"]) canvas.addEventListener(end, point(2));
-  canvas.addEventListener("keydown", e => {
-    const way = { ArrowLeft: 2, ArrowRight: 3, ArrowUp: 4, ArrowDown: 5 }[e.key];
-    if (!way) return;
-    e.preventDefault();
-    turn(way);
+  bowl = stage($("#bowl"), {
+    frame: (dt, w, h) => call("lab_tour_frame", tour, dt, w, h),
+    touch: (...where) => call("lab_tour_touch", tour, ...where),
+    turn: way => call("lab_tour_turn", tour, way),
   });
-  canvas.addEventListener("webglcontextlost", e => e.preventDefault());
-  canvas.addEventListener("webglcontextrestored", () => (startGl(), wake()));
+  narrowing = scene($("#belief"), call, call("lab_scene", 2, still ? 1 : 0));
+  $("#weeks").addEventListener("input", e => {
+    coming();
+    weeks(Number(e.target.value));
+  });
+  $("#arrive").addEventListener("click", arrive);
+  once($("#belief"), arrive);
 
   // Say where in the page the reader is.
-  const links = new Map([...document.querySelectorAll("nav a")].map(a => [$(a.hash), a]));
+  const links = new Map([...document.querySelectorAll(".page nav a")].map(a => [$(a.hash), a]));
   const mark = () => {
     let here;
     for (const section of links.keys()) if (section.getBoundingClientRect().top < innerHeight * 0.35) here = section;
@@ -464,8 +417,6 @@ try {
   wasm = new WebAssembly.Instance(module, { env }).exports;
   wasm.__wasm_call_ctors?.();
   tour = call("lab_tour", still ? 1 : 0);
-  if (gl) startGl();
-  else canvas.closest(".bowl").dataset.flat = true;
   listen();
 } catch (error) {
   $("#broken").hidden = false;

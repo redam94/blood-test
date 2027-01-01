@@ -1,6 +1,8 @@
 // Runs one chain at a time in its own copy of lab.wasm.
 let wasm;
 let result;
+/** A fit that a budget is being planned from. */
+let planner = 0n;
 // When to speak next, and how long to wait between. Quick fits finish before the first word.
 let next = 0;
 let pace = 60;
@@ -9,6 +11,7 @@ const copy = (ptr, len) => new Float64Array(wasm.memory.buffer, ptr >>> 0, len >
 const env = {
   lab_patch(op, n, model, m, changes, c) {
     const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, ptr >>> 0, len >>> 0));
+    if (text(op, n) === "stuck") postMessage({ stuck: text(model, m) });
     if (text(op, n) === "eased") postMessage({ eased: { model: text(model, m), changes: text(changes, c) } });
   },
   lab_drawn: (draws, n, checks, m, predictions, k, fits, l, lost, o, capped, gradients, records, r, reach) => {
@@ -35,7 +38,7 @@ function put(bytes) {
   return [ptr, bytes.length];
 }
 
-onmessage = ({ data: { module, model, data, seed, warmup, draws, target, depth, ways, prior, pace: wait, ease } }) => {
+onmessage = ({ data: { module, model, data, seed, warmup, draws, target, depth, ways, prior, pace: wait, ease, recover, budget } }) => {
   if (module) {
     wasm = new WebAssembly.Instance(module, { env }).exports;
     wasm.__wasm_call_ctors?.();
@@ -48,6 +51,19 @@ onmessage = ({ data: { module, model, data, seed, warmup, draws, target, depth, 
     const m = put(model);
     const d = put(data);
     if (ease) return wasm.lab_ease(...m, ...d);
+    if (budget) {
+      // The same fit can be planned again without being made again.
+      if (budget.names) {
+        const n = put(budget.names);
+        planner = wasm.lab_budget_open(...m, ...d, ...n, seed, warmup, draws, target, depth, ways);
+      }
+      if (planner) wasm.lab_budget_best(planner, budget.size, budget.reach);
+      return;
+    }
+    if (recover) {
+      wasm.lab_recover(...m, ...d, seed, warmup, draws, target, depth, ways, recover);
+      return postMessage({ over: true });
+    }
     wasm.lab_fit(...m, ...d, seed, warmup, draws, target, depth, prior ? 1 : 0, ways);
     wasm.blood_free(...m);
     wasm.blood_free(...d);

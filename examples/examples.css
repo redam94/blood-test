@@ -1,0 +1,61 @@
+/* The examples, one at a time. It sits on the tutorial's styles and theme.css. */
+.page nav ul { margin: 0; padding: 0; list-style: none; }
+#list { padding: 20px 12px 40px; }
+#list > li + li { margin-top: 18px; }
+#list b { display: block; padding: 4px 12px; color: var(--fg-2); font-size: 12.5px; font-weight: 400; }
+#list a { padding: 5px 12px; color: var(--fg); }
+#list a[aria-current] { background: var(--raise); color: var(--accent); }
+#list a span { display: none; }
+main:focus { outline: none; }
+main > section { padding-block: 34px; }
+main > section > :is(.two, #fitted) { max-width: 1240px; }
+.pick { display: flex; align-items: center; gap: 12px; padding: 14px 20px 0; font-size: 13.5px; }
+.pick select { flex: 1; min-width: 0; height: 44px; padding: 0 10px; border: 1px solid var(--edge); background: var(--field); color: var(--fg); font: inherit; font-size: 16px; }
+#about { margin-top: 14px; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px 44px; align-items: start; margin-top: 24px; }
+.two > * { min-width: 0; }
+.code .ink { position: static; margin: 0; max-height: 620px; padding: 16px 18px; font: 400 13px/21px var(--mono); white-space: pre; overflow: auto; }
+.two .drawn { margin: 0; padding: 12px; border: 1px solid var(--rule); background: var(--bg); }
+#result h3 { margin-top: 30px; }
+#result h3 + p { margin-top: 8px; }
+#verdict b[data-state="ok"] { color: var(--ok); }
+#verdict b[data-state="bad"] { color: var(--bad); }
+.word { display: grid; min-height: 52px; }
+.word > * { grid-area: 1 / 1; }
+[data-busy] #verdict { visibility: hidden; }
+#keys { margin-top: 14px; }
+#keys td span { display: block; color: var(--fg-2); font-size: 12.5px; }
+#keys td b { font-weight: 600; }
+#keys th { white-space: normal; overflow-wrap: anywhere; }
+#example[data-changed="true"] #keys td:last-child b { color: var(--accent); }
+#took { margin-top: 10px; }
+#progress { display: flex; align-items: center; gap: 14px; align-self: start; min-height: 24px; color: var(--fg-2); font-size: 13.5px; }
+#progress i { width: 200px; height: 8px; background: linear-gradient(var(--stamp), var(--stamp)) 0 / var(--done, 0%) 100% no-repeat, var(--hatch); }
+#progress[data-done] { visibility: hidden; }
+[data-busy] :is(#keys, #took, #fitted, .scene) { opacity: 0.35; }
+:is(#keys, #took, #fitted, .scene) { transition: opacity 200ms ease-out; }
+.try { margin-top: 30px; padding: 4px 20px 20px; background: var(--field); }
+.try h3 { margin-top: 16px !important; }
+.try .controls { margin: 16px 0 0; }
+.try .controls button { border-color: var(--stamp); background: var(--stamp); color: var(--on-stamp); font-weight: 600; }
+.try .controls button:hover { background: var(--stamp-up); }
+#result .scene + .controls { margin: 14px 0 10px; }
+#hill-kept { color: var(--fg-2); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+#result[data-level] :is(.scene, #hill-tools) { display: none; }
+#fitted { margin-top: 18px; }
+#fitted .chart svg { height: 300px; }
+#fitted h4 { margin: 0 0 6px; font-size: 13.5px; font-weight: 400; color: var(--fg-2); }
+.split { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 18px 24px; }
+#fitted .split svg { height: 130px; }
+.split .chart { grid-template-columns: minmax(0, 1fr); }
+.split .chart > :not(svg):not(output) { display: none; }
+.chart .ahead { stroke: var(--ahead); stroke-opacity: 0.6; }
+.chart .core { stroke-opacity: 0.55; }
+.chart .band { fill: var(--tint); stroke: none; }
+.ends .back { margin-left: 20px; font-size: 14.5px; }
+@media (max-width: 999px) { .page nav { display: none; } }
+@media (max-width: 699px) { .ends .back { display: block; margin: 16px 0 0; } .code .ink { max-height: 460px; } }
+@media (min-width: 1000px) { .pick { display: none; } .page nav { overflow-y: auto; } main > section { padding-block: 38px; } #top { padding-top: 56px; } }
+@media (min-width: 1200px) { .two { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); } }
+main p code { padding: 1px 5px; background: var(--raise); }
+.try p code { background: var(--bg); }

@@ -1,5 +1,7 @@
 // The browser half of the lab. The language, the sampler and the page's words are in lab.wasm, which is
 // written in Blood. This file forwards what the visitor does and runs one worker per chain.
+import { paint, place, scene } from "../stage.js";
+
 const $ = s => document.querySelector(s);
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -26,7 +28,7 @@ const env = {
   lab_drawn() {},
   lab_wants: () => 0,
   lab_moved() {},
-  lab_draw() {},
+  lab_draw: (ptr, len, background) => paint(wasm.memory, ptr, len, background),
 };
 
 function apply([op, target, value]) {
@@ -40,11 +42,13 @@ function apply([op, target, value]) {
   if (op === "cleaned") return (cleaned = value);
   if (op === "original") return (cleaned = null);
   if (op === "plan") {
-    const [chains, warmup, draws, target, depth, seed, local, joint, quick] = value.split(" ").map(Number);
-    return (plan = { chains, warmup, draws, target, depth, seed, ways: local | (joint << 1) | (quick << 2) });
+    const [chains, warmup, draws, target, depth, seed, local, scaling, method] = value.split(" ").map(Number);
+    return (plan = { chains, warmup, draws, target, depth, seed, ways: local | ((scaling === 1) << 1) | ((method === 1) << 2) | ((scaling === 2) << 3) | ((method === 2) << 4) });
   }
   // Once this call into Blood is over.
   if (op === "priors") return queueMicrotask(() => priors(false));
+  if (op === "budget") return queueMicrotask(() => value ? budget(target.split(" ").map(Number), value) : shred());
+  if (op === "recover") return queueMicrotask(() => recover(...value.split(" ").map(Number)));
   if (op === "file") return save(target, value);
   // These change the text, which calls Blood again.
   if (op === "goto") return queueMicrotask(() => goTo(Number(target)));
@@ -62,6 +66,7 @@ function apply([op, target, value]) {
     if (across) $("#sheet .sheet")?.scrollTo(across, 0);
   } else if (op === "@data-view" && el.dataset.view === value) return;
   else if (op === "text") el.textContent = value;
+  else if (op === "place") place(el, value);
   else if (op === "value") el.value = value;
   else {
     // A step opens at its top.
@@ -77,6 +82,7 @@ function call(name, ...args) {
   try {
     const result = wasm[name](...args);
     patches.splice(0).forEach(apply);
+    rise();
     return result;
   } catch (error) {
     // A trapped instance must not be used again.
@@ -87,6 +93,26 @@ function call(name, ...args) {
     $("#editor").inert = true;
     throw error;
   }
+}
+
+/** The hill under Closer look. There is one for the whole visit, which moves into each new answer. */
+const solid = $("#solid");
+let hill;
+
+function rise() {
+  const detail = $("#detail");
+  if (!detail || solid.parentNode === detail || !detail.textContent) return;
+  solid.hidden = false;
+  detail.append(solid);
+  hill ??= scene($("#hill"), call);
+  // Worked out when someone gets to see it.
+  hill.before = () => {
+    hill.before = undefined;
+    const made = call("lab_hill", app, still.matches ? 1 : 0);
+    solid.hidden = !made;
+    hill.show(made);
+  };
+  hill.wake();
 }
 
 /** Lend Blood a copy of some bytes for the length of one call. */
@@ -103,7 +129,7 @@ function lend(arrays, use) {
 }
 
 /** The visitor's own work stays in this browser, between visits: the last few pieces, newest first. */
-const SHELF = "model-lab";
+const SHELF = "model-lab"; // The old name of the site. Changing it would lose what visitors have saved.
 const PIECES = 6;
 const LARGEST = 20_000_000;
 /** Up to this many letters, saving takes no time worth noticing. */
@@ -297,6 +323,7 @@ function crew(size) {
     w.onerror = () => {
       w.dead = true;
       if (running) fail(true);
+      else if (testing) halt();
       else if (quiet) w.onmessage({ data: {} });
     };
     w.postMessage({ module });
@@ -313,6 +340,8 @@ let running = false;
 let trying;
 /** Set while the priors are being sampled. */
 let quiet = false;
+/** Set while the fit is being tested on data it made. */
+let testing = false;
 let pause;
 /** Set once the live view is up. */
 let live = false;
@@ -320,6 +349,13 @@ const still = matchMedia("(prefers-reduced-motion: reduce)");
 
 /** Drop any fit in progress. A worker cannot be interrupted, only replaced. */
 function halt() {
+  shred();
+  if (testing) {
+    testing = false;
+    dismiss();
+    crew(4);
+    lend([new Float64Array()], (...none) => call("lab_trial", app, ...none, 0, 1));
+  }
   if (running) {
     dismiss();
     crew(4);
@@ -413,6 +449,74 @@ function priors(alone) {
   };
   const [model, data] = source();
   worker.postMessage({ model, data, seed: 977, warmup: 500, draws: 1000, target: 0.95, depth: 10, prior: true, pace: 1e9 });
+}
+
+/** The worker that holds a fit to plan spending from, and what it was made for. */
+let planner = null;
+let planning = "";
+/** Plans asked for and not in yet. Only the last one still matters. */
+let waiting = 0;
+function shred() {
+  if (!planner) return;
+  planner.terminate();
+  planner = null;
+  const none = new Float64Array();
+  lend([none, none, new Uint8Array()], (...parts) => call("lab_planned", app, ...parts));
+}
+
+function budget([warmup, draws, target, depth, seed, ways, size, reach], names) {
+  const fresh = !planner || planning !== names;
+  if (fresh) {
+    planner?.terminate();
+    waiting = 0;
+    planner = new Worker("./worker.js");
+    planner.postMessage({ module });
+    planning = names;
+  }
+  const none = new Float64Array();
+  const tell = (curves, plan, words) => lend([curves, plan, encoder.encode(words)], (...parts) => call("lab_planned", app, ...parts));
+  const broken = () => {
+    planning = "";
+    tell(none, none, "The plan stopped unexpectedly. Try again.");
+  };
+  planner.onerror = broken;
+  planner.onmessage = ({ data: { news, done, stuck, crashed } }) => {
+    if (crashed) return broken();
+    if (stuck) {
+      planning = "";
+      return tell(none, none, stuck);
+    }
+    if (!news) return;
+    if (!done) tell(news, none, "");
+    else if (--waiting === 0) tell(none, news, "");
+  };
+  waiting++;
+  const [model, data] = source();
+  // The first chain of the fit on the page, draw for draw.
+  planner.postMessage({ model, data, seed: (seed - 1) * 1000 + 1, warmup, draws, target, depth, ways, pace: 1e9, budget: { names: fresh && encoder.encode(names), size, reach } });
+}
+
+/** Fit data that the model made, over and over, to see whether it finds what it was made from. */
+function recover(rounds, warmup, draws, target, depth, seed, ways) {
+  halt();
+  crew(4);
+  testing = true;
+  busy(true);
+  const [model, data] = source();
+  const crewed = workers.slice(0, 4);
+  let left = crewed.length;
+  crewed.forEach((w, i) => {
+    w.onmessage = ({ data: { news, done, over, crashed } }) => {
+      if (!testing) return;
+      if (news) return lend([news], (...ranks) => call("lab_trial", app, ...ranks, done, 0));
+      if (crashed) return halt();
+      if (!over || --left) return;
+      testing = false;
+      busy(false);
+      lend([new Float64Array()], (...none) => call("lab_trial", app, ...none, 0, 1));
+    };
+    w.postMessage({ model, data, seed: (seed - 1) * 1000 + 501 + i, warmup, draws, target, depth, ways, recover: Math.ceil((rounds - i) / crewed.length) });
+  });
 }
 
 /** Have a worker look for a form of the model that samples better, then fit that. */
@@ -628,7 +732,12 @@ try {
   crew(4);
   app = call("lab_new");
   document.addEventListener("click", e => {
-    const button = e.target.closest("button[data-act], g[data-act]");
+    const button = e.target.closest("button[data-act], g[data-act], a[data-act]");
+    // The lab is this page: go to its start without loading it again, which would lose the fit.
+    if (button?.matches("a")) {
+      if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+      e.preventDefault();
+    }
     if (!button) return;
     const { act: name, n } = button.dataset;
     if (name === "home") {
@@ -805,11 +914,19 @@ try {
   recall();
   const [last] = shelf;
   const sent = lesson();
+  // The page that explains the examples links to them by number.
+  const named = location.hash.match(/^#example-(\d{1,3})$/);
+  if (named) history.replaceState(null, "", location.pathname);
   if (sent) {
     visiting = true;
     bring(sent.model, sent.data, sent.name);
     visiting = false;
     lent = asItIs();
+  } else if (named && Number(named[1]) < $("#examples").querySelectorAll("[data-act=example]").length) {
+    leave();
+    show("work");
+    act("example", Number(named[1]), "");
+    check();
   } else if (last) bring(last.model, last.data, last.name, last);
   else show("home");
 } catch (error) {

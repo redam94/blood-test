@@ -3,10 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>A language for Bayesian models, in your browser</title>
+  <title>Blood Lab: a language for Bayesian models, in your browser</title>
   <meta name="description" content="A short tutorial for a probabilistic programming language written in Blood. Write a model in a few lines and fit it in the browser, without installing anything or sending your data anywhere.">
   <meta name="theme-color" content="#0a0a0a">
-  <link rel="icon" href="favicon.svg">
+  <link rel="icon" href="favicon.png" sizes="48x48">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="canonical" href="https://redam94.github.io/blood-lab/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood Lab">
+  <meta property="og:title" content="Blood Lab: Bayesian models in your browser">
+  <meta property="og:description" content="A short tutorial for a probabilistic programming language written in Blood. Write a model in a few lines and fit it in the browser, without installing anything or sending your data anywhere.">
+  <meta property="og:url" content="https://redam94.github.io/blood-lab/">
+  <meta property="og:image" content="https://redam94.github.io/blood-lab/social.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Blood Lab. Bayesian models in your browser. Beside the words, a hill of dots made by a fitted model.">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="tour.css">
   <link rel="preload" href="lab/lab.wasm" as="fetch" crossorigin>
@@ -16,9 +29,13 @@
   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="rough" color-interpolation-filters="sRGB" x="-5%" y="-20%" width="110%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.09 0.2" numOctaves="2" seed="7"/><feDisplacementMap in="SourceGraphic" scale="3.5" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
   <a class="skip" href="#top">Skip to the tutorial</a>
   <header class="top">
-    <a class="brand" href="./" aria-current="page"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M0 30Q6 30 10 22Q14 0 18 0Q22 0 26 22Q30 30 36 30Z"/></svg>Model lab</a>
-    <span>Tutorial</span>
-    <a class="go" href="lab/">Open the lab</a>
+    <a class="brand" href="./"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M22 3H42Q44 3 44 5V7.5Q44 9.5 42 9.5H22Q20 9.5 20 7.5V5Q20 3 22 3Z"/><path fill-rule="evenodd" d="M24.5 9L23.8 22L22.7 25L21.5 28L20.5 31L19.4 34L18.2 37L17.1 40L15.8 43L14.5 46L12.9 49L11.1 52L8.8 55Q6.8 61 12.8 61H51.2Q57.2 61 55.2 55L55.2 55L52.9 52L51.1 49L49.5 46L48.2 43L46.9 40L45.8 37L44.6 34L43.5 31L42.5 28L41.3 25L40.2 22L39.5 9ZM29 10L29 21L28 24L26.9 27L25.8 30L24.7 33L23.6 36L22.5 39L21.3 42L19.9 45L18.5 48L17.1 50.5L18.6 49.4L20.1 48.2L21.6 46.7L23.1 44.9L24.6 42.9L26.1 40.8L27.6 38.9L29.1 37.3L30.6 36.3L32.1 36L33.6 36.4L35.1 37.5L36.6 39.1L38.1 41L39.6 43.1L41.1 45.1L42.6 46.9L44.1 48.4L45.6 49.6L46.9 50.5L45.5 48L44.1 45L42.7 42L41.5 39L40.4 36L39.3 33L38.2 30L37.1 27L36 24L35 21L35 10Z"/></svg>Blood Lab</a>
+    <nav class="pages" aria-label="Pages">
+      <a href="./" aria-current="page">Tutorial</a>
+      <a href="examples/">Examples</a>
+      <a href="inside/">Engine</a>
+      <a href="lab/">Lab</a>
+    </nav>
   </header>
   <p id="broken" role="alert" hidden>The language could not start, so the models on this page won't run. Reload the page, or try a current version of Chrome, Edge, Firefox or Safari.</p>
   <div class="page">
@@ -39,7 +56,7 @@
       <section id="top" class="wide">
         <div class="hero">
           <h1>Write a Bayesian model in a few lines. <mark>Fit it right here.</mark></h1>
-          <p class="lede">This is a probabilistic programming language that runs in your browser. Say what you don't know and how the data came about, and it works out what the data tell you. The model below is live, so change anything.</p>
+          <p class="lede">Blood Lab is a probabilistic programming language that runs in your browser. Say what you don't know and how the data came about, and it works out what the data tell you. The model below is live, so change anything.</p>
           <div class="art drift" aria-hidden="true"><canvas id="grains"></canvas></div>
         </div>
           <div class="bench" data-lesson="0">
@@ -85,6 +102,13 @@
             <div id="out1" class="out" aria-live="off"><p class="note">Fitting.</p></div>
           </div>
         <p class="after">Drag your guess about, and make it surer or looser. Red is a compromise: the surer you are, the closer it stays to grey. Then press “Be sure it is 30”. The data don't agree, so the model has to explain them some other way: it holds on to your guess and decides that weeks vary a lot. Then try knowing nothing. With a guess that loose, five weeks have to speak for themselves, and here they nearly can.</p>
+        <h3 class="next">Two unknowns, and the weeks come in</h3>
+        <p>With two unknowns, belief is a hill. This one stands on a typical week's sales and on what each ad adds, for the six cafes at the top of the page. It starts as your guess, low and wide. Each week of data cuts away what no longer fits. Slide the weeks back and forth, and drag the hill to walk around it.</p>
+        <div class="scene"><canvas id="belief" tabindex="0" role="img" aria-label="A hill over two unknowns, high where values are plausible, which narrows as weeks of data come in. Arrow keys turn it."></canvas><span id="belief-x" class="axis" aria-hidden="true"></span><span id="belief-y" class="axis" aria-hidden="true"></span><p class="flat">This picture needs WebGL, which this browser has turned off. The numbers beside it still work.</p></div>
+        <div class="sliders"><label for="weeks">Weeks seen <output id="belief-rows-now" for="weeks"></output></label><input id="weeks" type="range" min="0" max="63" step="1" value="0"></div>
+        <p id="belief-told" class="note" role="status"></p>
+        <div class="controls"><button type="button" id="arrive">Let the weeks come in</button><button type="button" id="belief-tilt" data-of="belief" data-turn="1">See it from above</button></div>
+        <p class="note">Low ground is drawn higher than it is, so that it can be seen. The weeks come from all the cafes in turn, and weeks are taken to vary by 9.</p>
       </section>
 
       <section id="groups" class="wide">
@@ -176,11 +200,11 @@
 
       <section id="yours">
         <h2>Now use your own data</h2>
-        <p>Drop a CSV into the lab. It draws every column, helps you clean them, and writes a first model from a few questions. From there it takes you through checking your priors, fitting, checking the model, and reading the result. There are 18 worked examples if you would rather start from one.</p>
-        <p class="ends"><a class="go" href="lab/">Open the lab</a></p>
+        <p>Drop a CSV into the lab. It draws every column, helps you clean them, and writes a first model from a few questions. From there it takes you through checking your priors, fitting, checking the model, and reading the result. There are 27 <a href="examples/">worked examples</a> if you would rather start from one.</p>
+        <p class="ends"><a class="go" href="lab/">Open the lab</a> <a class="back" href="examples/">See the worked examples</a></p>
         <div class="art dunes" aria-hidden="true"></div>
       </section>
-      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>.</p></footer>
+      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Lab is written in <a href="https://blood-lang.org">Blood</a>, and is not made by the people who make Blood.</p></footer>
     </main>
   </div>
 </body>

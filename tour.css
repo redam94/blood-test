@@ -8,20 +8,17 @@ dfn { font-style: normal; font-weight: 600; }
 .skip { position: fixed; top: -60px; left: 12px; z-index: 30; padding: 10px 16px; background: var(--bg); }
 .skip:focus { top: 8px; }
 
-.top span { padding-left: 20px; border-left: 1px solid var(--rule); }
 .go { display: inline-block; padding: 11px 22px; background: var(--stamp); color: var(--on-stamp); font-size: 14.5px; font-weight: 600; text-decoration: none; white-space: nowrap; }
 .go:hover { background: var(--stamp-up); color: var(--on-stamp); }
-.top .go { margin-left: auto; padding: 8px 18px; background: var(--stamp); color: var(--on-stamp); font-size: 13.5px; }
-.top .go:hover { background: var(--stamp-up); color: var(--on-stamp); }
 #broken { padding: 14px 20px; background: var(--bad-tint); color: var(--bad); font-size: 14px; }
 
 /* Where the reader is. Beside the text when there is room, above it when there isn't. */
 .page { display: grid; grid-template-columns: minmax(0, 1fr); }
-nav { position: sticky; top: 56px; z-index: 9; min-width: 0; background: var(--bg); border-bottom: 1px solid var(--rule); overflow-x: auto; scrollbar-width: none; }
-nav ol { display: flex; gap: 2px; padding: 6px 12px; list-style: none; }
-nav a { display: block; padding: 8px 12px; color: var(--fg-2); font-size: 13.5px; text-decoration: none; white-space: nowrap; }
-nav a:hover { background: var(--raise); }
-nav a[aria-current] { color: var(--accent); font-weight: 600; }
+.page nav { position: sticky; top: 56px; z-index: 9; min-width: 0; background: var(--bg); border-bottom: 1px solid var(--rule); overflow-x: auto; scrollbar-width: none; }
+.page nav ol { display: flex; gap: 2px; padding: 6px 12px; list-style: none; }
+.page nav a { display: block; padding: 8px 12px; color: var(--fg-2); font-size: 13.5px; text-decoration: none; white-space: nowrap; }
+.page nav a:hover { background: var(--raise); }
+.page nav a[aria-current] { color: var(--accent); font-weight: 600; }
 
 main { min-width: 0; }
 main > section { padding: 60px 20px; }
@@ -204,8 +201,8 @@ input:disabled { opacity: 0.4; }
 @media (min-width: 700px) { .why div { grid-template-columns: 17rem minmax(0, 1fr); } }
 @media (min-width: 1000px) {
   .page { grid-template-columns: 216px minmax(0, 1fr); }
-  nav { top: 56px; align-self: start; height: calc(100vh - 56px); border: 0; border-right: 1px solid var(--rule); }
-  nav ol { flex-direction: column; padding: 24px 12px; }
+  .page nav { top: 56px; align-self: start; height: calc(100vh - 56px); border: 0; border-right: 1px solid var(--rule); }
+  .page nav ol { flex-direction: column; padding: 24px 12px; }
   html { scroll-padding-top: 56px; }
   main > section { padding: 76px 56px; }
   footer { padding-inline: 56px; }
@@ -220,3 +217,10 @@ input:disabled { opacity: 0.4; }
 @media (max-width: 699px) { .sliders, .write .sliders { grid-template-columns: minmax(0, 1fr); gap: 4px; } .sliders label:not(:first-child) { margin-top: 10px; } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { transition: none !important; } }
 @media (max-width: 379px) { .found :is(td, tbody th) { font-size: 11.5px; } .found :is(th, td) { padding-right: 5px; } }
+
+.next { margin-top: 48px; }
+main > section > .scene { max-width: 60rem; margin-top: 20px; }
+main > section > .scene ~ .controls { margin-top: 18px; }
+main > section > .scene + .sliders + .note { margin-top: 12px; }
+.ends .back { margin-left: 20px; font-size: 14.5px; }
+@media (max-width: 699px) { .ends .back { display: block; margin: 16px 0 0; } }
