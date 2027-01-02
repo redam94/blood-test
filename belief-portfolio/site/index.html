@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Blood Lab: a language for Bayesian models, in your browser</title>
-  <meta name="description" content="A short tutorial for a probabilistic programming language written in Blood. Write a model in a few lines and fit it in the browser, without installing anything or sending your data anywhere.">
+  <title>Your first Bayesian model | Blood Lab</title>
+  <meta name="description" content="Explore how ad spending relates to sales at six cafés. Fit a Bayesian model in your browser, change an assumption and see how your estimates change.">
   <meta name="theme-color" content="#0a0a0a">
   <link rel="icon" href="favicon.png" sizes="48x48">
   <link rel="icon" href="favicon.svg" type="image/svg+xml" sizes="any">
@@ -12,8 +12,8 @@
   <link rel="canonical" href="https://redam94.github.io/blood-lab/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Blood Lab">
-  <meta property="og:title" content="Blood Lab: Bayesian models in your browser">
-  <meta property="og:description" content="A short tutorial for a probabilistic programming language written in Blood. Write a model in a few lines and fit it in the browser, without installing anything or sending your data anywhere.">
+  <meta property="og:title" content="Your first Bayesian model | Blood Lab">
+  <meta property="og:description" content="Explore how ad spending relates to sales at six cafés. Fit a Bayesian model in your browser, change an assumption and see how your estimates change.">
   <meta property="og:url" content="https://redam94.github.io/blood-lab/">
   <meta property="og:image" content="https://redam94.github.io/blood-lab/social.png">
   <meta property="og:image:width" content="1200">
@@ -37,16 +37,16 @@
       <a href="lab/">Lab</a>
     </nav>
   </header>
-  <p id="broken" role="alert" hidden>The language could not start, so the models on this page won't run. Reload the page, or try a current version of Chrome, Edge, Firefox or Safari.</p>
+  <p id="broken" role="alert" hidden>Blood Lab couldn’t load the models. Try reloading the page or opening it in a recent version of Chrome, Edge, Firefox or Safari.</p>
   <div class="page">
     <nav aria-label="On this page">
       <ol>
-        <li><a href="#top">A first model</a></li>
-        <li><a href="#why">Why use it</a></li>
-        <li><a href="#one">One unknown</a></li>
-        <li><a href="#groups">Groups that share</a></li>
-        <li><a href="#ask">Your own question</a></li>
-        <li><a href="#fail">When a fit fails</a></li>
+        <li><a href="#top">Café sales</a></li>
+        <li><a href="#why">About Blood Lab</a></li>
+        <li><a href="#one">Priors</a></li>
+        <li><a href="#groups">Comparing cafés</a></li>
+        <li><a href="#ask">What if?</a></li>
+        <li><a href="#fail">Fit warnings</a></li>
         <li><a href="#how">How it works</a></li>
         <li><a href="#words">The language</a></li>
         <li><a href="#yours">Your own data</a></li>
@@ -55,8 +55,8 @@
     <main>
       <section id="top" class="wide">
         <div class="hero">
-          <h1>Write a Bayesian model in a few lines. <mark>Fit it right here.</mark></h1>
-          <p class="lede">Blood Lab is a probabilistic programming language that runs in your browser. Say what you don't know and how the data came about, and it works out what the data tell you. The model below is live, so change anything.</p>
+          <h1>Your first <mark>Bayesian model</mark></h1>
+          <p class="lede">Do cafés sell more coffee in weeks when they spend more on ads? Let’s look at some simulated sales figures from six cafés. Blood Lab runs the model in your browser. Start with the row labelled <code>per_ad</code>.</p>
           <div class="art drift" aria-hidden="true"><canvas id="grains"></canvas></div>
         </div>
           <div class="bench" data-lesson="0">
@@ -66,31 +66,32 @@
               <div id="tries0" class="tries" role="group" aria-label="Changes to try"></div>
               <button type="button" class="link" data-open="0">Open this in the lab</button>
             </div>
-            <div id="out0" class="out" aria-live="off"><p class="note">Fitting.</p></div>
+            <div id="out0" class="out" aria-live="off"><p class="note">Fitting the model…</p></div>
           </div>
-        <p class="after">Read <code>~</code> as “comes from”. The first three lines are unknowns, each with a guess at what is plausible. The last line says how a week's sales come about. The data are 63 simulated weeks at six cafes, with spending on ads in hundreds.</p>
+        <p class="after">Suppose the cafés record ad spending in hundreds of dollars. The first model puts <code>per_ad</code> at about 1.5 sales per $100. So if one café spends $200 more than usual, we’d predict about 3 extra sales that week.</p>
+        <p class="after">That assumes the first $100 and the last $100 of a big budget go equally far. What if they don’t? Try “Let the effect level off” and look at the right end of the red band. Choose “Start over” to go back to the straight line.</p>
       </section>
 
       <section id="why">
-        <h2>Why use it</h2>
+        <h2>About Blood Lab</h2>
         <dl class="why">
-          <div><dt><i class="icon" style="--at:0"></i>There is nothing to install</dt><dd>The language, its sampler and its charts are one file of <span id="size">a few megabytes</span>, which came with this page. No account, no server, no Python environment.</dd></div>
-          <div><dt><i class="icon" style="--at:1"></i>Your data stay with you</dt><dd>Models run in this tab. What you type or open in the lab is kept in your own browser and is never sent anywhere.</dd></div>
-          <div><dt><i class="icon" style="--at:2"></i>You write the model, not the algorithm</dt><dd>A line of the model is a line of the maths. Gradients, step sizes, warm-up and four separate chains are taken care of.</dd></div>
-          <div><dt><i class="icon" style="--at:3"></i>Answers come with their doubt</dt><dd>You get a range for every unknown, and for anything you work out from them, instead of one number that looks certain.</dd></div>
-          <div><dt><i class="icon" style="--at:4"></i>It tells you when not to believe it</dt><dd>Every fit is checked. If the chains disagree or the sampler got stuck, the page says so before it shows a number. <a href="#fail">See one fail</a>.</dd></div>
-          <div><dt><i class="icon" style="--at:5"></i>Small models answer as you type</dt><dd>That makes it easy to ask “what if I had assumed something else?”, which is how you learn what a model is doing.</dd></div>
+          <div><dt><i class="icon" style="--at:0"></i>How do I run it?</dt><dd>The page loads everything it needs (<span id="size">a few megabytes</span>). You can edit any of the models here without installing anything or creating an account.</dd></div>
+          <div><dt><i class="icon" style="--at:1"></i>Where do my files go?</dt><dd>Your files and models stay in your browser. You can open a CSV in the lab without uploading it to a server.</dd></div>
+          <div><dt><i class="icon" style="--at:2"></i>How do I read the code?</dt><dd>Read <code>~</code> as “comes from”. The last line says that sales follow a bell curve centred on the prediction for that week. The value of <code>noise</code> tells you how wide that curve is.</dd></div>
+          <div><dt><i class="icon" style="--at:3"></i>What does 94% mean?</dt><dd>When Blood Lab fits a model, it samples thousands of plausible values for each unknown. Each sample is called a <dfn>draw</dfn>. The table shows the middle 94% of those values. The red band on the graph shows a different range, for individual weeks of sales.</dd></div>
+          <div><dt><i class="icon" style="--at:4"></i>Can I trust the fit?</dt><dd>Check the message above the results. A warning means the estimates may be unreliable. Even when the checks pass, it’s worth asking whether the assumptions make sense. <a href="#fail">See what a warning looks like</a>.</dd></div>
+          <div><dt><i class="icon" style="--at:5"></i>What makes it Bayesian?</dt><dd>You start by describing which values seem plausible before you see the data. Fitting the model updates that picture using the observations. In the next example you can see both curves on the same graph.</dd></div>
         </dl>
-        <h3>When to use something else</h3>
-        <p>Reach for Stan, PyMC or NumPyro when you have more than 200,000 rows or 500 continuous unknowns, when you need a GPU, or when the model has to run inside a larger program. This language is young, and they have years of use behind them.</p>
+        <h3>How much data can I use?</h3>
+        <p>Blood Lab supports up to 200,000 rows, 500 continuous parameters and 500 discrete values. For larger models, GPU support or use in a larger program, consider Stan, PyMC or NumPyro. Blood Lab is still new, so check important results with another tool.</p>
       </section>
 
       <section id="one" class="wide">
-        <h2>1. Start with one unknown</h2>
-        <p>A new cafe has been open for five weeks, simulated again. What does it sell in a typical one? Before looking, you might say about 50, give or take 20. That is a <dfn>prior</dfn>. The fit turns it into a <dfn>posterior</dfn>: what is still plausible once the five weeks are in.</p>
+        <h2>1. What’s a typical week?</h2>
+        <p>A new café has been open for five weeks. Before you see the sales figures, you think it averages about 50 sales a week, give or take 20. The grey curve shows which averages you’d find plausible. That’s your <dfn>prior</dfn>.</p>
           <div class="bench" data-lesson="1">
             <div class="write">
-              <div class="code"><pre id="ink1" class="ink" aria-hidden="true"></pre><textarea id="model1" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="A model with one unknown mean" aria-describedby="trouble1"></textarea></div>
+              <div class="code"><pre id="ink1" class="ink" aria-hidden="true"></pre><textarea id="model1" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="A model of average weekly sales and how much they vary" aria-describedby="trouble1"></textarea></div>
               <p id="trouble1" class="trouble" role="status"></p>
               <div class="sliders" role="group" aria-label="Your guess">
                 <label for="guess">Your guess <output id="guess-now" for="guess"></output></label><input id="guess" type="range" min="5" max="95" step="1" value="50" data-line="typical" data-arg="0">
@@ -99,21 +100,23 @@
               <div id="tries1" class="tries" role="group" aria-label="Changes to try"></div>
               <button type="button" class="link" data-open="1">Open this in the lab</button>
             </div>
-            <div id="out1" class="out" aria-live="off"><p class="note">Fitting.</p></div>
+            <div id="out1" class="out" aria-live="off"><p class="note">Fitting the model…</p></div>
           </div>
-        <p class="after">Drag your guess about, and make it surer or looser. Red is a compromise: the surer you are, the closer it stays to grey. Then press “Be sure it is 30”. The data don't agree, so the model has to explain them some other way: it holds on to your guess and decides that weeks vary a lot. Then try knowing nothing. With a guess that loose, five weeks have to speak for themselves, and here they nearly can.</p>
-        <h3 class="next">Two unknowns, and the weeks come in</h3>
-        <p>With two unknowns, belief is a hill. This one stands on a typical week's sales and on what each ad adds, for the six cafes at the top of the page. It starts as your guess, low and wide. Each week of data cuts away what no longer fits. Slide the weeks back and forth, and drag the hill to walk around it.</p>
-        <div class="scene"><canvas id="belief" tabindex="0" role="img" aria-label="A hill over two unknowns, high where values are plausible, which narrows as weeks of data come in. Arrow keys turn it."></canvas><span id="belief-x" class="axis" aria-hidden="true"></span><span id="belief-y" class="axis" aria-hidden="true"></span><p class="flat">This picture needs WebGL, which this browser has turned off. The numbers beside it still work.</p></div>
+        <p class="after">The café recorded 41, 55, 47, 58 and 49 sales in its first five weeks. The average is exactly 50. So what did you learn?</p>
+        <p class="after">Look at the red curve. It’s still centred near 50, but it’s much narrower. You’re now more confident about the café’s average. This updated distribution is called the <dfn>posterior</dfn>.</p>
+        <p class="after">Try “Be sure it is 30”. Even the quietest week had 41 sales. To make those figures plausible with an average near 30, the model has to allow for much bigger swings from week to week. See how the estimate for <code>spread</code> more than doubles.</p>
+        <h3 class="next">What happens as we collect more data?</h3>
+        <p>Back at our six cafés, we have 63 weekly observations in all. Pick a spot on the floor of this graph. Its two coordinates give you a possible value for typical sales and another for the change in sales per $100 spent on ads. The higher the surface, the more plausible that pair is. Move “Weeks seen” from 0 to 63. How much narrower do the two ranges get?</p>
+        <div class="scene"><canvas id="belief" tabindex="0" role="img" aria-label="A hill over two unknowns, high where values are plausible, which narrows as weeks of data come in. Arrow keys turn it."></canvas><span id="belief-x" class="axis" aria-hidden="true"></span><span id="belief-y" class="axis" aria-hidden="true"></span><p class="flat">The 3D graph needs WebGL. You can still use the slider and read the ranges below.</p></div>
         <div class="sliders"><label for="weeks">Weeks seen <output id="belief-rows-now" for="weeks"></output></label><input id="weeks" type="range" min="0" max="63" step="1" value="0"></div>
         <p id="belief-told" class="note" role="status"></p>
-        <div class="controls"><button type="button" id="arrive">Let the weeks come in</button><button type="button" id="belief-tilt" data-of="belief" data-turn="1">See it from above</button></div>
-        <p class="note">Low ground is drawn higher than it is, so that it can be seen. The weeks come from all the cafes in turn, and weeks are taken to vary by 9.</p>
+        <div class="controls"><button type="button" id="arrive">Add one week at a time</button><button type="button" id="belief-tilt" data-of="belief" data-turn="1">See it from above</button></div>
+        <p class="note">Here, “typical” means expected sales at an ad budget of $500. We’ve fixed the standard deviation of weekly sales at 9 and raised the lowest parts of the surface so they’re easier to see.</p>
       </section>
 
       <section id="groups" class="wide">
-        <h2>2. Let groups learn from each other</h2>
-        <p>Harbor has 20 weeks of data and Airport has 3. Averaging them together hides the difference, and treating them apart leaves Airport with almost nothing to go on. Put <code>[shop]</code> after a name and every shop gets a level of its own. Draw those levels from a shared line, and the shops inform each other.</p>
+        <h2>2. How much do the cafés differ?</h2>
+        <p>We have 20 weeks of sales for Harbor and only 3 for Airport. A single busy week could skew Airport’s average quite a bit. How much should we let the other cafés influence our estimate for Airport?</p>
           <div class="bench" data-lesson="2">
             <div class="write">
               <div class="code"><pre id="ink2" class="ink" aria-hidden="true"></pre><textarea id="model2" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="A model with a level for each shop" aria-describedby="trouble2"></textarea></div>
@@ -124,14 +127,15 @@
               <div id="tries2" class="tries" role="group" aria-label="Changes to try"></div>
               <button type="button" class="link" data-open="2">Open this in the lab</button>
             </div>
-            <div id="out2" class="out" aria-live="off"><p class="note">Fitting.</p></div>
+            <div id="out2" class="out" aria-live="off"><p class="note">Fitting the model…</p></div>
           </div>
-        <p class="after">Shops with few weeks are pulled toward the rest, and shops with many hardly move. Slide the difference down to 1 and the shops close up. Press “Share nothing” and watch the bar for Airport. Nobody set the amount of sharing by hand: <code>between</code> is an unknown too, and the data settle it.</p>
+        <p class="after">We call the sales we’d expect with no ads a café’s <dfn>baseline</dfn>. Each café gets its own baseline, <code>level[shop]</code>. To estimate it, the model uses both that café’s sales and what it learns about the other five. This is called <dfn>partial pooling</dfn>.</p>
+        <p class="after">Choose “Share nothing”. Harbor’s estimate barely moves. Airport’s drops by nearly two sales a week. With only three weeks to go on, Airport had more to learn from the other cafés.</p>
       </section>
 
       <section id="ask" class="wide">
-        <h2>3. Ask your own question</h2>
-        <p>An estimate of <code>per_ad</code> is rarely what someone asked for. They asked what the ads brought in, or whether Harbor really beats Old Town. Write the question under the model and it is answered with a range, because it is worked out again for every draw.</p>
+        <h2>3. What if we stopped advertising?</h2>
+        <p>Suppose a café owner asks how many sales they’d lose in a week without ads. In the code below, <code>mu</code> is the model’s estimate of sales at the actual ad budget. <code>do(ads = 0, mu)</code> repeats the calculation with the budget set to zero. Look for the average difference in the <code>from_ads</code> row.</p>
           <div class="bench" data-lesson="3">
             <div class="write">
               <div class="code"><pre id="ink3" class="ink" aria-hidden="true"></pre><textarea id="model3" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="A model with questions under it" aria-describedby="trouble3"></textarea></div>
@@ -139,14 +143,15 @@
               <div id="tries3" class="tries" role="group" aria-label="Changes to try"></div>
               <button type="button" class="link" data-open="3">Open this in the lab</button>
             </div>
-            <div id="out3" class="out" aria-live="off"><p class="note">Fitting.</p></div>
+            <div id="out3" class="out" aria-live="off"><p class="note">Fitting the model…</p></div>
           </div>
-        <p class="after"><code>do(ads = 0, mu)</code> is what sales would have been without ads, if the model is right about what causes what. The average of <code>ahead</code> is the chance that Harbor is ahead of Old Town.</p>
+        <p class="after">Now imagine the cafés advertise more just before a holiday, when they’d sell more coffee anyway. The model could give ads credit for the holiday rush. To interpret this difference as the effect of advertising, we need to account for other factors that influence both spending and sales.</p>
+        <p class="after">You can also ask how often Harbor comes out ahead of Old Town. For each draw, <code>ahead</code> is 1 if Harbor’s baseline is higher and 0 otherwise. An average of 0.69 means Harbor came out ahead in 69% of the draws.</p>
       </section>
 
       <section id="fail" class="wide">
-        <h2>4. See a fit fail, and repair it</h2>
-        <p>Eight schools tried the same coaching (Rubin, 1981). The model is a sensible one, but written this way it is hard to sample, and some of the draws <dfn>diverge</dfn>: the sampler met a place too narrow for its steps. Averages from a fit like that can be wrong without looking wrong.</p>
+        <h2>4. What went wrong with this fit?</h2>
+        <p>Eight schools tried a coaching programme to help students improve their test scores (Rubin, 1981). We’d like to estimate how much it helped at each school. Before you read the estimates, take a look at the warning above the graph.</p>
           <div class="bench" data-lesson="4">
             <div class="write">
               <div class="code"><pre id="ink4" class="ink" aria-hidden="true"></pre><textarea id="model4" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="A model that is hard to sample" aria-describedby="trouble4"></textarea></div>
@@ -154,20 +159,21 @@
               <div id="tries4" class="tries" role="group" aria-label="Changes to try"></div>
               <button type="button" class="link" data-open="4">Open this in the lab</button>
             </div>
-            <div id="out4" class="out" aria-live="off"><p class="note">Fitting.</p></div>
+            <div id="out4" class="out" aria-live="off"><p class="note">Fitting the model…</p></div>
           </div>
-        <p class="after">Press “Add noncentered”. That one word keeps the model and changes how it is explored: instead of each school's effect, the sampler moves over how far each one is from the average, measured in units of <code>tau</code>. The narrow place is gone. In the lab, <em>Look for an easier form</em> tries this kind of change for you.</p>
+        <p class="after">The algorithm that generates draws is called a <dfn>sampler</dfn>. Each amber dot marks a <dfn>divergence</dfn>, where the sampler lost track of its path. It may have missed some plausible values, which can throw off the averages.</p>
+        <p class="after">Choose “Add noncentered” and check the warning again. The sampler now works with each school’s distance from the average in units of <code>tau</code>, the variation between schools. It’s the same model, written in a way that’s easier to sample.</p>
       </section>
 
       <section id="how" class="dark">
         <div class="inner">
           <h2>How it works</h2>
-          <p>Between your last keystroke and the answer, four things happen.</p>
+          <p>How does Blood Lab get from a few lines of code to those 4,000 draws in the results? Let’s follow the model that gave each café its own baseline.</p>
           <ol class="stages">
-            <li><h3>It reads the model as a graph</h3><p>Each line becomes a step that depends on earlier ones, and mistakes are marked where they are. This is the graph of the model with six cafes. Rounded boxes are random, and a frame holds whatever there is one of per shop or per row.</p><div id="drawn" class="drawn" role="img" aria-label="The model with six cafes as a graph: the priors lead to a level for each shop, and those lead to sales in each row"></div></li>
-            <li><h3>It works out which way is downhill</h3><p>For any values of the unknowns, the graph gives one number: how well they fit the priors and the data together. Running the graph backwards gives its slope along every unknown at once. That is automatic differentiation, and it is why you never write a gradient.</p>
+            <li><h3>Reading the model</h3><p>Find <code>sales</code> in the graph and follow the arrows back. Which quantities do you need to know to predict sales for one week? Rounded boxes represent random variables. A frame groups the parts that repeat for each café or each row of data.</p><div id="drawn" class="drawn" role="img" aria-label="The model with six cafes as a graph: the priors lead to a level for each shop, and those lead to sales in each row"></div></li>
+            <li><h3>Finding the slope</h3><p>Imagine nudging the estimate for Harbor up a little. Would that make the model fit better or worse? Blood Lab first calculates how well a set of values fits the data and the priors. Then it works backwards through the graph to find how sensitive that calculation is to each value. This is called <dfn>automatic differentiation</dfn>.</p>
               <div class="controls"><button type="button" id="pass">Run the graph both ways</button><span id="pass-now"></span></div></li>
-            <li><h3>It lets a ball roll</h3><p>Turn the plausible places into the bottom of a bowl. The sampler flicks a ball, follows the slope until the path starts to turn back, and keeps one place along the way as a draw. Then it flicks again. This is the No-U-Turn Sampler (<a href="https://arxiv.org/abs/1111.4246">Hoffman and Gelman, 2014</a>), and below it runs on a real model with two unknowns, for the same six cafes.</p>
+            <li><h3>Drawing samples</h3><p>Here’s a simpler model with just two unknowns, so we can draw it. Picture a bowl with the most plausible values at the bottom. Give a ball a push and it rolls along the slope. The No-U-Turn Sampler (<a href="https://arxiv.org/abs/1111.4246">Hoffman and Gelman, 2014</a>) follows a path like this until it starts to double back. It picks one point along the path as a draw, then starts again from there.</p>
               <div class="bowl">
                 <canvas id="bowl" tabindex="0" role="img" aria-label="A bowl whose lowest point is the most plausible pair of values, with a ball rolling over it and a dot left at every draw. Arrow keys turn it."></canvas>
                 <span id="axis0" class="axis" aria-hidden="true"></span><span id="axis1" class="axis" aria-hidden="true"></span>
@@ -175,36 +181,36 @@
                 <p id="here" aria-hidden="true"></p>
               </div>
               <div class="controls"><button type="button" data-turn="0">Run it again</button><button type="button" data-turn="1" id="tilt">See it from above</button><span id="kept"></span></div>
-              <p class="note">Drag to turn it. The dots gather where the unknowns are plausible, and the share of dots in any region is the chance of being there. That is all a posterior is.</p></li>
-            <li><h3>It checks itself</h3><p>Four chains set off without seeing each other. If they end up telling the same story, R-hat is close to 1. These four are running now. Then try the model with two peaks, where a chain that starts on one side never finds the other. If a path behaved as it shouldn't, it is counted as a divergence. Then the lab simulates new data from the fit and compares them with yours, because a sampler can be right about a model that is wrong.</p>
+              <p class="note">Choose “See it from above”. Each dot represents one draw. If about a quarter of the dots land in a region, the model gives that region roughly a 25% probability.</p></li>
+            <li><h3>Comparing four runs</h3><p>A sequence of draws is called a <dfn>chain</dfn>. Blood Lab runs four chains independently and compares them using a statistic called R-hat. When the chains agree, R-hat should be close to 1. Select “Two peaks” and watch the lines split into two groups. Each group gets stuck near a different peak, and R-hat climbs.</p>
               <figure class="meet">
                 <svg viewBox="0 0 600 300" preserveAspectRatio="none" role="img" aria-label="Where each of four chains is, step by step"><rect width="171.4" height="300" class="practice"/><path id="trace0" class="c0"/><path id="trace1" class="c1"/><path id="trace2" class="c2"/><path id="trace3" class="c3"/></svg>
                 <div class="over" aria-hidden="true"><span>warm-up</span><span>draws that are kept</span></div>
                 <p id="agree" class="note"></p>
               </figure>
-              <div class="controls"><button type="button" data-meet="0">Chains that meet</button><button type="button" data-meet="1">Chains that can't</button></div></li>
+              <div class="controls"><button type="button" data-meet="0">One peak</button><button type="button" data-meet="1">Two peaks</button></div></li>
           </ol>
-          <h3>Why it is written in Blood</h3>
-          <p><a href="https://blood-lang.org">Blood</a> is a young compiled language. The parser, the differentiation, the sampler, the charts and the drawing above are all written in it and compiled to WebAssembly, so the browser runs them as machine code. A small amount of JavaScript passes on what you type and gives each chain a thread of its own.</p>
+          <h3>How it runs in your browser</h3>
+          <p>The code that reads your model, samples from it and draws the charts is written in <a href="https://blood-lang.org">Blood</a>. It compiles to WebAssembly, which your browser can run directly. JavaScript passes along your edits and runs each chain in its own worker.</p>
           <p class="ends"><a class="go" href="inside/">Look inside the engine</a></p>
-          <p class="note">How Blood keeps it quick, how WALNUTS gets into tight corners, and what the engine doesn't bother to work out.</p>
+          <p class="note">See why a sampler can struggle in narrow spaces and how taking smaller steps can help.</p>
         </div>
       </section>
 
       <section id="words">
         <h2>The language at a glance</h2>
-        <p>Most models need only the first four of these.</p>
-        <div class="scroll" tabindex="0" role="region" aria-label="The language at a glance"><table class="forms"><thead><tr><th scope="col">Write</th><th scope="col">To say</th></tr></thead><tbody id="forms"></tbody></table></div>
-        <p class="after">There is more: counts, yes or no outcomes, censored and ordered data, time series, differential equations, matrices and missing values. The lab lists all of it under Language and completes names as you type.</p>
+        <p>The first four rows cover the main ideas in the café models. Use the rest as a reference when you start writing your own.</p>
+        <div class="scroll" tabindex="0" role="region" aria-label="The language at a glance"><table class="forms"><thead><tr><th scope="col">Write</th><th scope="col">What it means</th></tr></thead><tbody id="forms"></tbody></table></div>
+        <p class="after">Working with counts, yes or no answers, or missing values? Open <em>Language</em> in the lab to see which distributions and functions you can use.</p>
       </section>
 
       <section id="yours">
-        <h2>Now use your own data</h2>
-        <p>Drop a CSV into the lab. It draws every column, helps you clean them, and writes a first model from a few questions. From there it takes you through checking your priors, fitting, checking the model, and reading the result. There are 27 <a href="examples/">worked examples</a> if you would rather start from one.</p>
+        <h2>Try it with your own data</h2>
+        <p>Drop a CSV into the lab and pick a column you’d like to explain. The lab plots each column so you can spot missing values and check for mistakes. Answer a few questions and you’ll have a first model to edit. If you’d like more practice, try one of the 27 <a href="examples/">worked examples</a>.</p>
         <p class="ends"><a class="go" href="lab/">Open the lab</a> <a class="back" href="examples/">See the worked examples</a></p>
         <div class="art dunes" aria-hidden="true"></div>
       </section>
-      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Lab is written in <a href="https://blood-lang.org">Blood</a>, and is not made by the people who make Blood.</p></footer>
+      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Lab is an independent project written in <a href="https://blood-lang.org">Blood</a>.</p></footer>
     </main>
   </div>
 </body>
