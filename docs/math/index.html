@@ -1,0 +1,280 @@
+<!doctype html>
+<!-- Written by docs-site.mjs from ppl/docs/math.md. Change that file, not this one. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mathematics | Blood Draw</title>
+  <meta name="description" content="Every density, covariance, kernel and convergence check in the Blood Draw language written out, how the Gaussian process approximation works, and what models cost.">
+  <meta name="theme-color" content="#0a0a0a">
+  <link rel="icon" href="../../favicon.png" sizes="48x48">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="../../apple-touch-icon.png">
+  <link rel="canonical" href="https://redam94.github.io/blood-draw/docs/math/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood Draw">
+  <meta property="og:title" content="Mathematics">
+  <meta property="og:description" content="Every density, covariance, kernel and convergence check in the Blood Draw language written out, how the Gaussian process approximation works, and what models cost.">
+  <meta property="og:url" content="https://redam94.github.io/blood-draw/docs/math/">
+  <meta property="og:image" content="https://redam94.github.io/blood-draw/social.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Blood Draw. Bayesian models in your browser. Beside the words, a hill of dots made by a fitted model.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../../theme.css">
+  <link rel="stylesheet" href="../../tour.css">
+  <link rel="stylesheet" href="../../docs/docs.css">
+  <script type="module" src="../../docs/docs.js"></script>
+</head>
+<body>
+  <a class="skip" href="#doc">Skip to the text</a>
+  <header class="top">
+    <a class="brand" href="../../"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M22 3H42Q44 3 44 5V7.5Q44 9.5 42 9.5H22Q20 9.5 20 7.5V5Q20 3 22 3Z"/><path fill-rule="evenodd" d="M24.5 9L23.8 22L22.7 25L21.5 28L20.5 31L19.4 34L18.2 37L17.1 40L15.8 43L14.5 46L12.9 49L11.1 52L8.8 55Q6.8 61 12.8 61H51.2Q57.2 61 55.2 55L55.2 55L52.9 52L51.1 49L49.5 46L48.2 43L46.9 40L45.8 37L44.6 34L43.5 31L42.5 28L41.3 25L40.2 22L39.5 9ZM29 10L29 21L28 24L26.9 27L25.8 30L24.7 33L23.6 36L22.5 39L21.3 42L19.9 45L18.5 48L17.1 50.5L18.6 49.4L20.1 48.2L21.6 46.7L23.1 44.9L24.6 42.9L26.1 40.8L27.6 38.9L29.1 37.3L30.6 36.3L32.1 36L33.6 36.4L35.1 37.5L36.6 39.1L38.1 41L39.6 43.1L41.1 45.1L42.6 46.9L44.1 48.4L45.6 49.6L46.9 50.5L45.5 48L44.1 45L42.7 42L41.5 39L40.4 36L39.3 33L38.2 30L37.1 27L36 24L35 21L35 10Z"/></svg>Blood Draw</a>
+    <nav class="pages" aria-label="Pages">
+      <a href="../../">Tutorial</a>
+      <a href="../../examples/">Examples</a>
+      <a href="../../inside/">Engine</a>
+      <a href="../" aria-current="true">Docs</a>
+      <a href="../../lab/">Lab</a>
+    </nav>
+  </header>
+  <div class="page">
+    <nav aria-label="Documents"><ul>
+      <li><a href="../">Get started</a></li>
+      <li><a href="../guide/">Guide</a></li>
+      <li><a href="../language/">Language</a></li>
+      <li><a href="../math/" aria-current="page">Mathematics</a>
+        <ul>
+          <li><a href="#the-density-that-is-sampled">The density that is sampled</a></li>
+          <li><a href="#distributions">Distributions</a></li>
+          <li><a href="#covariances">Covariances</a></li>
+          <li><a href="#gaussian-processes">Gaussian processes</a></li>
+          <li><a href="#what-it-costs">What it costs</a></li>
+          <li><a href="#the-sampler">The sampler</a></li>
+          <li><a href="#the-checks">The checks</a></li>
+        </ul>
+      </li>
+      <li><a href="../cleaning/">Cleaning data</a></li>
+      <li><a href="../api/">API reference</a></li>
+    </ul></nav>
+    <main id="doc" tabindex="-1">
+      <article>
+<h1>The mathematics</h1>
+<p>What the package computes, written out: the densities, the scale each parameter is sampled on, the covariances, the Gaussian process approximation, the sampler and the checks. The <a href="../language/">language</a> says how to write a model. This page says exactly what it then means.</p>
+<p>Notation: <code>z</code> is a number on the sampler's own scale, which runs over all real numbers. <code>e</code> with an index is a standard normal. Logarithms are natural.</p>
+<h2 id="the-density-that-is-sampled">The density that is sampled <a class="here" href="#the-density-that-is-sampled" aria-label="Link to The density that is sampled">#</a></h2>
+<p>A model is a joint density. For parameters <code>x</code>, which are functions <code>x(z)</code> of unbounded numbers <code>z</code>, the sampler sees</p>
+<pre tabindex="0"><code>log p(z) = sum of log prior(x(z))
+         + sum of log likelihood(data | x(z))
+         + log |det dx/dz|</code></pre>
+<p>The last term accounts for the change of volume, so a prior means what it says on the scale you wrote it. Constants that no parameter can change may be left out, which alters no draw. Every slope is worked out in one backward pass over the model's graph, at a small multiple of the cost of the density itself, and is exact up to rounding.</p>
+<h3 id="scales-the-sampler-moves-on">Scales the sampler moves on <a class="here" href="#scales-the-sampler-moves-on" aria-label="Link to Scales the sampler moves on">#</a></h3>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">A parameter that is</th><th scope="col">Is written as</th><th scope="col">Log volume</th></tr></thead><tbody>
+<tr><th scope="row">any number</th><td><code>x = z</code></td><td>0</td></tr>
+<tr><th scope="row">above zero</th><td><code>x = exp(z)</code></td><td><code>z</code></td></tr>
+<tr><th scope="row">between 0 and 1</th><td><code>x = 1 / (1 + exp(-z))</code></td><td><code>log x + log(1 - x)</code></td></tr>
+<tr><th scope="row"><code>uniform(a, b)</code></th><td><code>x = a + (b - a) u</code>, <code>u = 1 / (1 + exp(-z))</code></td><td><code>log u + log(1 - u)</code>. The width cancels the density</td></tr>
+<tr><th scope="row"><code>truncated</code>, one limit</th><td><code>x = low + exp(z)</code> or <code>x = high - exp(z)</code></td><td><code>z</code></td></tr>
+<tr><th scope="row"><code>truncated</code>, two limits</th><td><code>x = low + (high - low) u</code></td><td><code>log u + log(1 - u)</code></td></tr>
+<tr><th scope="row"><code>ordered</code></th><td><code>x1 = z1</code>, <code>x(i) = x(i-1) + exp(z(i))</code></td><td>sum of <code>z(i)</code> for <code>i</code> above 1</td></tr>
+<tr><th scope="row"><code>dirichlet</code></th><td>stick breaking: <code>x(j) = u(j) * (what is left)</code>, each <code>u</code> a beta</td><td>that of each <code>u</code></td></tr>
+<tr><th scope="row"><code>lkj</code></th><td>partial correlations <code>2u - 1</code>, each <code>u</code> a beta</td><td>that of each <code>u</code></td></tr>
+<tr><th scope="row"><code>wishart</code>, <code>inv_wishart</code></th><td>the Bartlett factor: gammas on the diagonal, normals below it</td><td><code>z</code> for each gamma</td></tr>
+</tbody></table></div>
+<p><a href="../api/#pplgraphgraphgradient"><code>ppl.graph.Graph.gradient</code></a> and <code>Sampler.place</code> use the numbers <code>z</code>. <a href="../api/#pplmodelreport"><code>Model.report</code></a> turns them into <code>x</code>.</p>
+<h3 id="centred-and-noncentered">Centred and noncentered <a class="here" href="#centred-and-noncentered" aria-label="Link to Centred and noncentered">#</a></h3>
+<p><code>u[g] ~ normal(m, s)</code> samples <code>u</code> itself. With <code>noncentered</code> at the end it samples <code>e</code> and sets</p>
+<pre tabindex="0"><code>u[g] = m + s * e[g]        e[g] ~ normal(0, 1)</code></pre>
+<p>The posterior of <code>u</code> is the same. The shape the sampler has to cross is not: the first form is easier when each group has plenty of data, and the second when it has little. For <code>multi_normal(m, S)</code> the second form is <code>u = m + L e</code>, with <code>L</code> the Cholesky factor of <code>S</code>.</p>
+<h2 id="distributions">Distributions <a class="here" href="#distributions" aria-label="Link to Distributions">#</a></h2>
+<p>Spreads are standard deviations. Rates are rates, not scales.</p>
+<h3 id="continuous">Continuous <a class="here" href="#continuous" aria-label="Link to Continuous">#</a></h3>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Write</th><th scope="col">Log density at y</th><th scope="col">Support</th></tr></thead><tbody>
+<tr><th scope="row"><code>normal(m, s)</code></th><td><code>-log s - log(2 pi)/2 - ((y - m)/s)^2 / 2</code></td><td>all</td></tr>
+<tr><th scope="row"><code>half_normal(s)</code></th><td><code>log 2</code> + <code>normal(0, s)</code></td><td>y &gt;= 0</td></tr>
+<tr><th scope="row"><code>lognormal(m, s)</code></th><td><code>normal(m, s)</code> at <code>log y</code>, less <code>log y</code></td><td>y &gt; 0</td></tr>
+<tr><th scope="row"><code>student_t(v, m, s)</code></th><td><code>lgamma((v+1)/2) - lgamma(v/2) - log(v pi)/2 - log s - (v+1)/2 * log(1 + ((y-m)/s)^2 / v)</code></td><td>all</td></tr>
+<tr><th scope="row"><code>cauchy(m, s)</code></th><td><code>-log(pi s) - log(1 + ((y-m)/s)^2)</code></td><td>all</td></tr>
+<tr><th scope="row"><code>half_cauchy(s)</code></th><td><code>log 2</code> + <code>cauchy(0, s)</code></td><td>y &gt;= 0</td></tr>
+<tr><th scope="row"><code>laplace(m, s)</code></th><td><code>-log(2 s) - abs(y - m)/s</code>. The sd is <code>s * sqrt(2)</code></td><td>all</td></tr>
+<tr><th scope="row"><code>logistic(m, s)</code></th><td><code>-r - 2 log(1 + exp(-r)) - log s</code>, <code>r = (y-m)/s</code></td><td>all</td></tr>
+<tr><th scope="row"><code>exponential(r)</code></th><td><code>log r - r y</code>. The mean is <code>1/r</code></td><td>y &gt;= 0</td></tr>
+<tr><th scope="row"><code>gamma(a, r)</code></th><td><code>a log r - lgamma(a) + (a-1) log y - r y</code>. The mean is <code>a/r</code></td><td>y &gt; 0</td></tr>
+<tr><th scope="row"><code>inv_gamma(a, b)</code></th><td><code>a log b - lgamma(a) - (a+1) log y - b/y</code></td><td>y &gt; 0</td></tr>
+<tr><th scope="row"><code>weibull(a, b)</code></th><td><code>log(a/y) + a log(y/b) - (y/b)^a</code></td><td>y &gt; 0</td></tr>
+<tr><th scope="row"><code>beta(a, b)</code></th><td><code>lgamma(a+b) - lgamma(a) - lgamma(b) + (a-1) log y + (b-1) log(1-y)</code></td><td>0 &lt; y &lt; 1</td></tr>
+<tr><th scope="row"><code>uniform(a, b)</code></th><td><code>-log(b - a)</code></td><td>a to b</td></tr>
+</tbody></table></div>
+<h3 id="whole-numbers">Whole numbers <a class="here" href="#whole-numbers" aria-label="Link to Whole numbers">#</a></h3>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Write</th><th scope="col">Log probability of y</th></tr></thead><tbody>
+<tr><th scope="row"><code>bernoulli(p)</code>, <code>bernoulli_logit(o)</code></th><td><code>y log p + (1-y) log(1-p)</code>, with <code>p = 1/(1 + exp(-o))</code> in the second</td></tr>
+<tr><th scope="row"><code>binomial(n, p)</code>, <code>binomial_logit(n, o)</code></th><td>the same for y of n, plus <code>log choose(n, y)</code></td></tr>
+<tr><th scope="row"><code>poisson(r)</code>, <code>poisson_log(l)</code></th><td><code>y log r - r - log y!</code>, with <code>r = exp(l)</code> in the second</td></tr>
+<tr><th scope="row"><code>neg_binomial(m, k)</code></th><td><code>lgamma(y+k) - lgamma(k) - log y! + k log(k/(m+k)) + y log(m/(m+k))</code>. The variance is <code>m + m^2/k</code></td></tr>
+<tr><th scope="row"><code>ordered_logistic(c, cuts)</code></th><td><code>P(y &lt;= j) = 1/(1 + exp(c - cuts[j]))</code>, and the chance of j is the difference of two neighbours</td></tr>
+<tr><th scope="row"><code>uniform_int(a, b)</code></th><td><code>-log(b - a + 1)</code></td></tr>
+</tbody></table></div>
+<p>The <code>_logit</code> and <code>_log</code> forms take log odds and log rates directly, and stay accurate where a chance would round to 0 or 1. Prefer them to <code>bernoulli(logistic(x))</code> and <code>poisson(exp(x))</code>.</p>
+<h3 id="built-from-others">Built from others <a class="here" href="#built-from-others" aria-label="Link to Built from others">#</a></h3>
+<pre tabindex="0"><code>mixture([w1, w2], d1, d2)     log(w1 * d1(y) + w2 * d2(y))
+censored(d, low, high)        log d(y) inside, log P(x &lt;= low) at low, log P(x &gt;= high) at high
+truncated(d, low, high)       log d(y) - log P(low &lt;= x &lt;= high)
+hidden_markov(s, M, d1, d2)   log of the sum over every sequence of states, by the forward recursion
+n ~ ... summed                log of the sum over every value of n, a term for each</code></pre>
+<p>Each of these sums is taken in a way that can't overflow. None of them samples the thing it sums over.</p>
+<h3 id="priors-for-many-effects">Priors for many effects <a class="here" href="#priors-for-many-effects" aria-label="Link to Priors for many effects">#</a></h3>
+<p><code>horseshoe(scale, slab)</code> is the regularised horseshoe (<a href="https://arxiv.org/abs/1707.01694">Piironen and Vehtari, 2017</a>) with four degrees of freedom in its slab:</p>
+<pre tabindex="0"><code>t ~ half_cauchy(scale)      shared by all
+h[j] ~ half_cauchy(1)       its own
+c ~ inv_gamma(2, 2)
+v = c * slab^2
+b[j] = e[j] * t * h[j] * sqrt(v / (v + t^2 * h[j]^2))</code></pre>
+<p><code>r2d2(share, certainty, sd)</code> starts from the share of variance explained (<a href="https://arxiv.org/abs/1609.00046">Zhang and others, 2022</a>):</p>
+<pre tabindex="0"><code>R ~ beta(share * certainty, (1 - share) * certainty)
+q ~ dirichlet(1/2, ..., 1/2)
+b[j] = e[j] * sd * sqrt(q[j] * R / (1 - R))</code></pre>
+<p>It assumes columns with an sd of 1, so use <code>standardize</code>.</p>
+<h3 id="series">Series <a class="here" href="#series" aria-label="Link to Series">#</a></h3>
+<pre tabindex="0"><code>random_walk(sd)     f[1] = 0             f[t] ~ normal(f[t-1], sd)
+ar(rho, sd)         f[1] ~ normal(0, sd / sqrt(1 - rho^2))     f[t] ~ normal(rho * f[t-1], sd)
+adstock(x, rate)    s[1] = x[1]          s[t] = x[t] + rate * s[t-1]</code></pre>
+<p>The start of <code>ar</code> is its own long-run distribution. Steps are counted in the order of the column, one step to each value, whatever the gaps. <code>ode</code> is solved with fourth-order Runge-Kutta. No step is longer than a fortieth of the last time, and each gap between rows is cut into equal ones.</p>
+<h2 id="covariances">Covariances <a class="here" href="#covariances" aria-label="Link to Covariances">#</a></h2>
+<p><code>multi_normal(m, S)</code> with <code>k</code> columns has</p>
+<pre tabindex="0"><code>log density = -k/2 log(2 pi) - sum of log L[i,i] - |L^-1 (y - m)|^2 / 2        S = L L'</code></pre>
+<p><code>multi_student_t(v, m, S)</code> takes the same <code>S</code> as its scale matrix. Its covariance is <code>S * v / (v - 2)</code> for <code>v</code> above 2. Factoring takes time in proportion to <code>k^3</code>, once for each matrix and not once for each row.</p>
+<h3 id="correlations">Correlations <a class="here" href="#correlations" aria-label="Link to Correlations">#</a></h3>
+<p><code>lkj(h)</code> has a density in proportion to <code>det(C)^(h - 1)</code> (<a href="https://doi.org/10.1016/j.jmva.2009.04.008">Lewandowski, Kurowicka and Joe, 2009</a>). 1 is flat over correlation matrices, and larger values pull towards none. Each single correlation then follows a <code>beta(h - 1 + k/2, h - 1 + k/2)</code> stretched to run from -1 to 1. So <code>lkj(2)</code> is a mild pull for two columns and a stronger one for ten.</p>
+<h3 id="structures">Structures <a class="here" href="#structures" aria-label="Link to Structures">#</a></h3>
+<p>With <code>i</code> and <code>j</code> for rows and columns:</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Write</th><th scope="col">Entry, or matrix</th><th scope="col">Is a covariance when</th></tr></thead><tbody>
+<tr><th scope="row"><code>compound(n, rho)</code></th><td>1 if <code>i = j</code>, else <code>rho</code></td><td><code>-1/(n-1) &lt; rho &lt; 1</code></td></tr>
+<tr><th scope="row"><code>ar1(n, rho)</code></th><td><code>rho^abs(i - j)</code></td><td><code>-1 &lt; rho &lt; 1</code></td></tr>
+<tr><th scope="row"><code>ar1(time, rho, g)</code></th><td><code>rho^abs(time[i] - time[j])</code> within <code>g</code>, else 0</td><td><code>0 &lt; rho &lt; 1</code>, or whole steps</td></tr>
+<tr><th scope="row"><code>toeplitz(r)</code></th><td><code>r[abs(i - j) + 1]</code></td><td>it depends on <code>r</code></td></tr>
+<tr><th scope="row"><code>same(g)</code></th><td>1 if <code>g[i] = g[j]</code>, else 0</td><td>always, but of low rank. Add <code>identity</code></td></tr>
+<tr><th scope="row"><code>block(A, B)</code></th><td><code>A</code> and <code>B</code> on the diagonal</td><td>both are</td></tr>
+<tr><th scope="row"><code>kron(A, B)</code></th><td><code>A[i,j] * B</code> in block <code>i, j</code></td><td>both are</td></tr>
+<tr><th scope="row"><code>scaled(C, s)</code></th><td><code>s[i] * C[i,j] * s[j]</code></td><td><code>C</code> is</td></tr>
+<tr><th scope="row"><code>low_rank(L, s)</code></th><td><code>L L' + diag(s^2)</code></td><td><code>s</code> is above zero</td></tr>
+</tbody></table></div>
+<p>Sums of covariances are covariances, and so are entry by entry products. That makes <code>*</code> a way to say &quot;and&quot;: <code>same(store) * ar1(week, rho)</code> is correlation between rows that share a store and are close in time. <code>ar1(t, rho)</code> is the same matrix as the kernel <code>exp(-d / l)</code> with <code>l = -1 / log(rho)</code>.</p>
+<h2 id="gaussian-processes">Gaussian processes <a class="here" href="#gaussian-processes" aria-label="Link to Gaussian processes">#</a></h2>
+<p><code>f[x] ~ gp(K)</code> says that the curve's values at any points are jointly normal, with mean 0 and covariance <code>K(x, x')</code>. With <code>d = abs(x - x')</code>, <code>s</code> for the sd and <code>l</code> for the length:</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Kernel</th><th scope="col">K(x, x')</th><th scope="col">Curves it draws</th></tr></thead><tbody>
+<tr><th scope="row"><code>exp_quad(s, l)</code></th><td><code>s^2 exp(-d^2 / (2 l^2))</code></td><td>smooth without limit</td></tr>
+<tr><th scope="row"><code>matern52(s, l)</code></th><td><code>s^2 (1 + a + a^2/3) exp(-a)</code>, <code>a = sqrt(5) d / l</code></td><td>twice differentiable</td></tr>
+<tr><th scope="row"><code>matern32(s, l)</code></th><td><code>s^2 (1 + a) exp(-a)</code>, <code>a = sqrt(3) d / l</code></td><td>once differentiable</td></tr>
+<tr><th scope="row"><code>periodic(s, l, p)</code></th><td><code>s^2 exp(-2 sin(pi d / p)^2 / l^2)</code></td><td>repeat every <code>p</code></td></tr>
+<tr><th scope="row"><code>linear(s, c)</code></th><td><code>s^2 (x - c) (x' - c)</code></td><td>straight lines through 0 at <code>c</code></td></tr>
+<tr><th scope="row"><code>white(s)</code></th><td><code>s^2</code> if it is the same point, else 0</td><td>noise</td></tr>
+</tbody></table></div>
+<p><code>l</code> is in the units of the column. Note that the length in <code>periodic</code> is not: it compares with a sine, which has no units.</p>
+<h3 id="three-ways-to-fit-one">Three ways to fit one <a class="here" href="#three-ways-to-fit-one" aria-label="Link to Three ways to fit one">#</a></h3>
+<p><b>The exact curve</b>, <code>f[x] ~ gp(K)</code>. Sampled as <code>f = L e</code>, with <code>L</code> the Cholesky factor of <code>K</code>. To keep rounding from sinking it, a millionth of the average variance is added to the diagonal, here and wherever a <code>kernel</code> is used as a covariance. Time grows with the cube of the number of different values <code>n</code>, and memory with its square. It works with any outcome.</p>
+<p><b>The curve integrated out</b>, for an outcome with normal noise:</p>
+<pre tabindex="0"><code>y <i class="k">~</i> <i class="k">multi_normal</i>(m, kernel(x, exp_quad(s, l)) + noise^<i class="n">2</i> * identity(x))</code></pre>
+<p>The sum <code>f + noise</code> is normal too, so <code>f</code> needs no parameters at all. A step costs the same <code>n^3</code>, but there are far fewer steps, because nothing is left to sample but <code>s</code>, <code>l</code> and <code>noise</code>. Here <code>n</code> is the number of rows.</p>
+<p><b>The approximation</b>, <code>hsgp</code>, for everything larger.</p>
+<h3 id="hsgp">hsgp <a class="here" href="#hsgp" aria-label="Link to hsgp">#</a></h3>
+<pre tabindex="0"><code>f[x] <i class="k">~</i> <i class="k">hsgp</i>(matern52(s, l), <i class="n">60</i>, <i class="n">1.5</i>)</code></pre>
+<p><code>hsgp(kernel, waves, reach)</code> is the Hilbert space approximation of <a href="https://arxiv.org/abs/1401.5508">Solin and Särkkä (2020)</a>, in the form that <a href="https://arxiv.org/abs/2004.11408">Riutort-Mayol and others (2023)</a> made practical. It replaces the curve by a sum of <code>m</code> sines on a box <code>[-B, B]</code> around the middle of the data. With <code>S</code> for half the range of the column, <code>B = reach * S</code>:</p>
+<pre tabindex="0"><code>w[j]   = pi j / (2 B)                               how fast wave j turns
+phi[j] = sin(w[j] (x - middle + B)) / sqrt(B)       the wave itself
+f(x)   = sum over j of  sqrt(P(w[j])) * phi[j](x) * e[j]</code></pre>
+<p><code>P</code> is the spectral density of the kernel, which says how much of each speed its curves contain:</p>
+<pre tabindex="0"><code>exp_quad    P(w) = s^2 sqrt(2 pi) l exp(-l^2 w^2 / 2)
+matern32    P(w) = s^2 12 sqrt(3) / l^3 / (3/l^2 + w^2)^2
+matern52    P(w) = s^2 (400 sqrt(5) / 3) / l^5 / (5/l^2 + w^2)^3</code></pre>
+<p>The waves depend on the data alone, so they are worked out once. Only <code>P</code> changes as the sampler moves. A step costs <code>n * m</code> where the exact curve costs <code>n^3</code>.</p>
+<p><b>Choosing waves and reach.</b> The box has to reach past the data by more than the curve remembers, and the fastest wave has to be fast enough for the shortest wiggle. For a length <code>l</code>, take the larger of the two reaches:</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Kernel</th><th scope="col">Reach at least, in the middle</th><th scope="col">Reach at least, at the ends</th><th scope="col">Waves at least</th></tr></thead><tbody>
+<tr><th scope="row"><code>exp_quad</code></th><td><code>3.2 l / S</code></td><td><code>1 + 1.23 l / S</code></td><td><code>1.75 reach S / l</code></td></tr>
+<tr><th scope="row"><code>matern52</code></th><td><code>4.1 l / S</code></td><td><code>1 + 1.33 l / S</code></td><td><code>2.65 reach S / l</code></td></tr>
+<tr><th scope="row"><code>matern32</code></th><td><code>4.5 l / S</code></td><td><code>1 + 1.37 l / S</code></td><td><code>3.42 reach S / l</code></td></tr>
+</tbody></table></div>
+<p>The first and last of these are the paper's rules. The second is this package's own. The curve is held at 0 at the walls of the box, which takes <code>k(2 (B - S))</code> from its variance at the ends of the data, with <code>k</code> the kernel for an sd of 1. The rule keeps that below 5%. It matters only when the reach is small: at 1.2, a length the paper's rule allows can lose more than half the variance there.</p>
+<p>The reach is never below 1.2. Reach and waves pull against each other: a larger reach needs more waves. So set the reach from the longest length you expect and the waves from the shortest. For a column from 0 to 100, <code>S</code> is 50. To allow lengths from 5 to 50 with <code>exp_quad</code>, take a reach of <code>3.2 * 50 / 50 = 3.2</code> and <code>1.75 * 3.2 * 50 / 5 = 56</code> waves.</p>
+<p>Left out, they are 40 waves and a reach of 2. That covers these lengths, as shares of <code>S</code>:</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Kernel</th><th scope="col">From</th><th scope="col">To</th></tr></thead><tbody>
+<tr><th scope="row"><code>exp_quad</code></th><td>0.088</td><td>0.63</td></tr>
+<tr><th scope="row"><code>matern52</code></th><td>0.13</td><td>0.49</td></tr>
+<tr><th scope="row"><code>matern32</code></th><td>0.17</td><td>0.44</td></tr>
+</tbody></table></div>
+<p>Every <code>hsgp</code> adds a line to <code>Model.notes</code> with the range for your data. <b>After a fit, compare the length with that range.</b> Inside it, the curve is close to the exact one, at the ends of the data too. Below it, the approximation is smoother than the kernel asks for, so add waves. Above it, raise the reach.</p>
+<p><b>A curve for each group.</b> <code>f[x, g] ~ hsgp(...)</code> gives every level of <code>g</code> a curve of its own, with one <code>s</code> and <code>l</code> between them. It takes <code>m</code> parameters for each group.</p>
+<p><b>Several parts.</b> <code>hsgp</code> takes one kernel. For a sum, give each part a line and add the curves:</p>
+<pre tabindex="0"><code>slow[x] <i class="k">~</i> <i class="k">hsgp</i>(exp_quad(s1, <i class="n">40</i>), <i class="n">30</i>, <i class="n">3</i>)
+fast[x] <i class="k">~</i> <i class="k">hsgp</i>(matern32(s2, <i class="n">8</i>), <i class="n">90</i>, <i class="n">1.5</i>)
+y <i class="k">~</i> <i class="k">normal</i>(slow[x] + fast[x], noise)</code></pre>
+<p><b>What it can't do.</b> It runs along one column. <code>periodic</code>, <code>linear</code> and <code>white</code> have no place in it: <code>gp</code> takes them, and for a known period a few sines and cosines do the same job. Far outside the data the curve returns to 0, and at the edge of the box it is exactly 0, so to forecast further ahead, include the future rows as blanks. They then count towards <code>S</code>.</p>
+<p><code>fast_gp(s, l)</code> is <code>hsgp(exp_quad(s, l), 40, 2)</code>, draw for draw, without the note.</p>
+<p><b>How its weights are sampled.</b> Plenty of data settles the slow waves and leaves the fast ones to the prior. The first 10 weights are therefore sampled half-way between centred and noncentered, <code>v[j] ~ normal(0, sqrt(s))</code> with the other <code>sqrt(s)</code> in the height, and the rest are noncentered. The model is the same either way. With thousands of different values the paths still get long. See the times below.</p>
+<h3 id="more-than-one-input">More than one input <a class="here" href="#more-than-one-input" aria-label="Link to More than one input">#</a></h3>
+<p>A kernel over two columns is a product of one for each, and it needs the curve integrated out:</p>
+<pre tabindex="0"><code>y <i class="k">~</i> <i class="k">multi_normal</i>(m, s^<i class="n">2</i> * kernel(east, exp_quad(<i class="n">1</i>, l1)) * kernel(north, exp_quad(<i class="n">1</i>, l2)) + noise^<i class="n">2</i> * identity(east))</code></pre>
+<p>Keep the sd in one place, as here. Two sds that are multiplied can't be told apart.</p>
+<h2 id="what-it-costs">What it costs <a class="here" href="#what-it-costs" aria-label="Link to What it costs">#</a></h2>
+<p>Time for one gradient, on one core of an Apple M3, natively compiled. A chain of 1,500 steps needs from ten thousand gradients to several hundred thousand.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Model</th><th scope="col">One gradient</th><th scope="col">Memory</th></tr></thead><tbody>
+<tr><th scope="row">Regression, 1,000,000 rows</th><td>2.7 ms</td><td>0.4 GB</td></tr>
+<tr><th scope="row">Regression, 5,000,000 rows</th><td>15 ms</td><td>1.9 GB</td></tr>
+<tr><th scope="row"><code>hsgp</code>, 1,000 values, 40 waves</th><td>0.018 ms</td><td></td></tr>
+<tr><th scope="row"><code>hsgp</code>, 10,000 values, 40 waves</th><td>0.17 ms</td><td></td></tr>
+<tr><th scope="row"><code>gp</code>, 100 values</th><td>0.19 ms</td><td></td></tr>
+<tr><th scope="row"><code>gp</code>, 300 values</th><td>3.9 ms</td><td></td></tr>
+<tr><th scope="row"><code>gp</code>, 1,000 values</th><td>143 ms</td><td>0.1 GB</td></tr>
+<tr><th scope="row"><code>gp</code>, 2,000 values</th><td>1,700 ms</td><td>0.4 GB</td></tr>
+<tr><th scope="row"><code>multi_normal</code> with a <code>kernel</code>, 1,000 rows</th><td>146 ms</td><td></td></tr>
+</tbody></table></div>
+<p>Whole fits, four chains one after another, on simulated curves:</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Model</th><th scope="col"><code>gp</code></th><th scope="col"><code>hsgp</code></th></tr></thead><tbody>
+<tr><th scope="row"><code>matern52</code>, 100 values</th><td>252 s</td><td>1.2 s</td></tr>
+<tr><th scope="row"><code>matern32</code>, 100 values</th><td>191 s</td><td>1.5 s</td></tr>
+<tr><th scope="row"><code>exp_quad</code>, 5,000 values</th><td>not tried</td><td>268 s</td></tr>
+</tbody></table></div>
+<p>In the first two, the posterior means of the kernel's sd and length, and of the curve at one point, agreed to within 4%. In the last, the time went on long paths: about 300 gradients for every step of a chain. Only different values of <code>x</code> count, so rounding a finely measured column to a few hundred values is often the best speed-up there is.</p>
+<h3 id="limits-and-how-to-raise-them">Limits, and how to raise them <a class="here" href="#limits-and-how-to-raise-them" aria-label="Link to Limits, and how to raise them">#</a></h3>
+<p>Limits are there so that a slip is refused with a message, before memory runs out. <a href="../api/#pplcompile"><code>ppl.compile</code></a> keeps the ones that suit a browser. <a href="../api/#pplfit"><code>ppl.fit</code></a> uses <code>Bounds.roomy()</code>. Any of them can be set:</p>
+<pre tabindex="0"><code><i class="k">let</i> bounds = <a href="../api/#pplbounds">ppl.Bounds</a> { exact: <i class="n">2000</i>, ..<a href="../api/#pplboundsroomy">ppl.Bounds.roomy</a>() }
+<i class="k">let</i> fit = <a href="../api/#pplfit">ppl.fit</a>(model, data, <a href="../api/#pploptions">ppl.Options</a> { bounds })?
+<i class="k">let</i> model = <a href="../api/#pplcompile_within">ppl.compile_within</a>(source, data, <i class="k">false</i>, bounds)?</code></pre>
+<p>Only the limit moves. The same model, data and seed give the same draws under any of them. <code>Bounds.cells</code> is the one that guards memory: each number takes 8 bytes, and a model needs room for values and slopes. The <a href="../language/#limits">language</a> lists the main ones, and <a href="../api/#pplbounds"><code>ppl.Bounds</code></a> all of them.</p>
+<h2 id="the-sampler">The sampler <a class="here" href="#the-sampler" aria-label="Link to The sampler">#</a></h2>
+<h3 id="nuts">NUTS <a class="here" href="#nuts" aria-label="Link to NUTS">#</a></h3>
+<p>Each draw follows a path through <code>z</code> with a random push <code>p</code>, keeping the energy <code>H = -log p(z) + p' A p / 2</code> nearly constant by leapfrog steps of size <code>h</code>:</p>
+<pre tabindex="0"><code>p = p + h/2 * slope(z)
+z = z + h * A p
+p = p + h/2 * slope(z)</code></pre>
+<p>The path doubles, forwards or backwards at random, until its ends start to come back towards each other or it has doubled 10 times (1,023 steps). The draw is picked from the whole path in proportion to <code>exp(-H)</code>, leaning towards the later half (<a href="https://arxiv.org/abs/1111.4246">Hoffman and Gelman, 2014</a>, <a href="https://arxiv.org/abs/1701.02434">Betancourt, 2017</a>). A path whose energy is off by more than 1,000 has <b>diverged</b>.</p>
+<h3 id="warm-up">Warm-up <a class="here" href="#warm-up" aria-label="Link to Warm-up">#</a></h3>
+<ul>
+<li><b>Start.</b> Every <code>z</code> is drawn between -2 and 2, up to 100 times, until the density and its slopes are finite.</li>
+<li><b>Step size.</b> Dual averaging aims the average acceptance at <code>target</code>, 0.9 by default.</li>
+<li><b>Scales.</b> <code>A</code> is diagonal, and each entry is <code>sd(z) / sd(slope)</code>, as in nutpie. For a normal posterior that is its variance, from few draws. Estimates are refreshed about every 10 draws in the first 30% of warm-up and every 80 after that. The last 15% settles the step size alone.</li>
+<li><b>Directions.</b> With <code>choose</code>, which <a href="../api/#pplfit"><code>ppl.fit</code></a> turns on, each chain also learns a few directions in which the posterior is long or thin, so <code>A = D (I + U (Q - I) U') D</code> (<a href="https://arxiv.org/abs/2603.18845">Seyboldt, Carlson and Carpenter, 2026</a>). It tries them on draws that were not used to find them, and keeps at most 10, and only if they close about two thirds of the gap the scales leave. <code>joint</code> turns them on without the test.</li>
+</ul>
+<p>Nothing adapts after warm-up, which is what makes the draws valid.</p>
+<h3 id="the-other-methods">The other methods <a class="here" href="#the-other-methods" aria-label="Link to The other methods">#</a></h3>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Setting</th><th scope="col">What changes</th></tr></thead><tbody>
+<tr><th scope="row"><code>local</code></th><td>WALNUTS (<a href="https://arxiv.org/abs/2506.18746">Bou-Rabee and others</a>). A step whose energy error is above <code>-5 log(target)</code> is halved, up to 10 times, and the path ends where walking back would have chosen differently</td></tr>
+<tr><th scope="row"><code>micro</code></th><td>MAMS (<a href="https://arxiv.org/abs/2503.01707">Robnik and others, 2025</a>). Speed is fixed at 1 and slopes only turn it. One accept or reject for each path, whose length is random</td></tr>
+<tr><th scope="row"><code>quick</code></th><td>Pathfinder (<a href="https://arxiv.org/abs/2108.03782">Zhang and others, 2022</a>). Climbs towards the peak, fits a normal at each stop from the curvature it has seen, and keeps the one closest to the posterior. Its draws are reweighted, and <code>Run.reach</code> is the Pareto k of the weights</td></tr>
+</tbody></table></div>
+<h3 id="whole-numbers-1">Whole numbers <a class="here" href="#whole-numbers-1" aria-label="Link to Whole numbers">#</a></h3>
+<p>Discrete parameters have no slopes. After every path each one is updated given the rest. Where chains rarely change their mind, sum them out with <code>mixture</code>, <code>hidden_markov</code> or <code>summed</code>.</p>
+<h2 id="the-checks">The checks <a class="here" href="#the-checks" aria-label="Link to The checks">#</a></h2>
+<p><b>R-hat</b> compares the spread between chains with the spread within them. Each chain is cut in half. Draws are replaced by the normal scores of their ranks, so heavy tails do no harm. It is worked out again for distances from the median, which catches chains that agree on the middle and not on the width, and the larger is reported (<a href="https://arxiv.org/abs/1903.08008">Vehtari and others, 2021</a>). 1.01 or more means the chains have not settled.</p>
+<pre tabindex="0"><code>W = average variance within a half-chain        B = variance of the half-chains' means
+R-hat = sqrt(((n - 1)/n W + B) / W)</code></pre>
+<p><b>Effective draws</b> are the independent draws that would pin a mean down as well: the number of draws over <code>1 + 2 * (sum of autocorrelations)</code>, with the sum cut off by Geyer's rule. <code>Summary.bulk</code> is for the middle, and <code>Summary.tail</code> is the smaller of those for the 5% and 95% quantiles. 400 of each is a good least.</p>
+<p><b>Intervals</b> are the 3% and 97% quantiles of the draws: a central 94%.</p>
+<p><b>Leaving one out.</b> <a href="../api/#ppllooscore"><code>ppl.loo.score</code></a> estimates how well each value would be predicted by a fit without it, from the draws of the fit with it. Each draw is weighted by <code>1 / p(y[i] | draw)</code>, and the largest weights are smoothed with a generalised Pareto (<a href="https://arxiv.org/abs/1507.02646">Vehtari and others, 2024</a>). Its shape <code>k</code> says whether that can be trusted: below <code>min(1 - 1/log10(draws), 0.7)</code>. The standard error of a total over <code>n</code> values is <code>sqrt(n * variance)</code>. For a difference between two models use <a href="../api/#ppllooapart"><code>ppl.loo.apart</code></a>, which takes it from the value by value differences.</p>
+<p><b>Recovery.</b> <code>ppl.recover</code> draws a truth from the posterior, simulates data from it, fits both data sets together and ranks the truth among the new draws. Over many rounds the ranks should be level (<a href="https://arxiv.org/abs/2502.03279">Säilynoja and others, 2025</a>).</p>
+<p class="ends"><a class="go" href="../cleaning/">Next: Cleaning data</a></p>
+      </article>
+      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Draw is an independent project written in <a href="https://blood-lang.org">Blood</a>.</p></footer>
+    </main>
+  </div>
+</body>
+</html>

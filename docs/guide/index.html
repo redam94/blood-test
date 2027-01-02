@@ -48,6 +48,8 @@
           <li><a href="#predict-what-is-missing">Predict what is missing</a></li>
           <li><a href="#compare-two-models">Compare two models</a></li>
           <li><a href="#show-progress-or-run-chains-side-by-side">Show progress, or run chains side by side</a></li>
+          <li><a href="#fit-more-data-than-a-browser-could">Fit more data than a browser could</a></li>
+          <li><a href="#fit-a-smooth-curve">Fit a smooth curve</a></li>
           <li><a href="#mark-mistakes-in-an-editor">Mark mistakes in an editor</a></li>
           <li><a href="#give-a-model-a-second-table">Give a model a second table</a></li>
           <li><a href="#check-that-the-model-can-find-the-truth">Check that the model can find the truth</a></li>
@@ -57,13 +59,14 @@
         </ul>
       </li>
       <li><a href="../language/">Language</a></li>
+      <li><a href="../math/">Mathematics</a></li>
       <li><a href="../cleaning/">Cleaning data</a></li>
       <li><a href="../api/">API reference</a></li>
     </ul></nav>
     <main id="doc" tabindex="-1">
       <article>
 <h1>Guide</h1>
-<p>Recipes for building on <code>ppl</code>. Each program here is a file in <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/examples/src"><code>examples/src</code></a> that runs as it stands:</p>
+<p>Recipes for building on <code>ppl</code>. Each program here is a file in <a href="https://github.com/redam94/blood-draw/blob/v0.2.0/belief-portfolio/examples/src"><code>examples/src</code></a> that runs as it stands:</p>
 <pre tabindex="0" class="sh"><code>cd belief-portfolio
 blood run examples.schools.main</code></pre>
 <ul>
@@ -185,6 +188,17 @@ y ~ normal(a, s)
     }
 }</code></pre>
 <p>Chains need nothing from each other. To run them at once, give each worker its own <a href="../api/#pplcompile"><code>ppl.compile</code></a> and <code>options.chain(i)</code>, bring the <code>Run</code>s back in order, and put them together with <a href="../api/#pplgather"><code>ppl.gather</code></a>. The result is the same as <a href="../api/#pplfit"><code>ppl.fit</code></a>, draw for draw.</p>
+<h2 id="fit-more-data-than-a-browser-could">Fit more data than a browser could <a class="here" href="#fit-more-data-than-a-browser-could" aria-label="Link to Fit more data than a browser could">#</a></h2>
+<p><a href="../api/#pplfit"><code>ppl.fit</code></a> takes up to 5,000,000 rows and 20,000 parameters. <a href="../api/#pplcompile"><code>ppl.compile</code></a> and the other functions that take a model one step at a time keep to what a browser can carry, unless you say otherwise:</p>
+<pre tabindex="0"><code><i class="k">let</i> bounds = <a href="../api/#pplboundsroomy">ppl.Bounds.roomy</a>()
+<i class="k">let</i> model = <a href="../api/#pplcompile_within">ppl.compile_within</a>(source, data, <i class="k">false</i>, bounds)?</code></pre>
+<p>Give every chain's model the same bounds. <a href="../api/#pplreview_within"><code>ppl.review_within</code></a>, <a href="../api/#pplprepare_within"><code>ppl.prepare_within</code></a>, <a href="../api/#pplrecoverbegin_within"><code>ppl.recover.begin_within</code></a>, <a href="../api/#pplrewriteeasier_within"><code>ppl.rewrite.easier_within</code></a> and <a href="../api/#pplbudget_within"><code>ppl.budget_within</code></a> take them too. To go past the roomy ones, set a field, as in <code>ppl.Bounds { rows: 20000000, ..ppl.Bounds.roomy() }</code>. The <a href="../language/#limits">limits</a> are listed with the language, and <a href="../math/#what-it-costs">what things cost</a> says what to expect.</p>
+<h2 id="fit-a-smooth-curve">Fit a smooth curve <a class="here" href="#fit-a-smooth-curve" aria-label="Link to Fit a smooth curve">#</a></h2>
+<p>Use <code>hsgp</code>. Then check that the length it found is one the approximation is good for:</p>
+<pre tabindex="0"><code><i class="k">let</i> fit = <a href="../api/#pplfit">ppl.fit</a>(<i class="s">&quot;s ~ half_normal(2)\nl ~ lognormal(1, 0.5)\nf[t] ~ hsgp(matern52(s, l))\nn ~ half_normal(1)\ny ~ normal(f[t], n)&quot;</i>, data, <a href="../api/#pploptions">ppl.Options</a> {})?
+<i class="k">for</i> note <i class="k">in</i> fit.model.notes { std.sys.Stdio.write_out(<i class="s">&quot;$note\n&quot;</i>)? }
+<i class="k">if</i> fit.summary(<i class="s">&quot;l&quot;</i>) <i class="k">is</i> .Some(l) { std.sys.Stdio.write_out(<i class="s">&quot;length: ${l.low} to ${l.high}\n&quot;</i>)? }</code></pre>
+<p>The note reads like &quot;f is close to the exact curve for lengths from 1.32 to 4.88.&quot; If the length runs past either end, change the <a href="../math/#hsgp">waves or the reach</a> and fit again. Give the length a prior that stays off zero, such as <code>lognormal</code> or <code>inv_gamma</code>: lengths shorter than the gap between neighbours all fit equally well.</p>
 <h2 id="mark-mistakes-in-an-editor">Mark mistakes in an editor <a class="here" href="#mark-mistakes-in-an-editor" aria-label="Link to Mark mistakes in an editor">#</a></h2>
 <p><a href="../api/#pplcompile"><code>ppl.compile</code></a> stops at the first mistake. <a href="../api/#pplreview"><code>ppl.review</code></a> carries on and lists them all, with a fix where it can think of one. Call it only when a model doesn't compile.</p>
 <pre tabindex="0"><code><i class="c">/// Find everything wrong with a model, as an editor would.</i>
@@ -287,7 +301,7 @@ sales ~ normal(base + tv_gain * tv / (tv + tv_half) + ads_gain * ads / (ads + ad
 }</code></pre>
 <p>Discrete parameters that are sampled are not part of the position, so this is for models without them.</p>
 <h2 id="run-it-in-a-browser">Run it in a browser <a class="here" href="#run-it-in-a-browser" aria-label="Link to Run it in a browser">#</a></h2>
-<p>The package uses no files, clock, network or randomness from outside, so it compiles to WebAssembly as it is. Blood Draw's own page is built this way: <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/lab-web/src/labweb.blood"><code>lab-web</code></a> is the edge between the two, <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/site/lab/worker.js"><code>worker.js</code></a> runs one chain in each worker, and <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/build.sh"><code>build.sh</code></a> is the whole build. Keep its <code>--opt 1</code>: Blood warns that some versions of clang miscompile loops above that.</p>
+<p>The package uses no files, clock, network or randomness from outside, so it compiles to WebAssembly as it is. Blood Draw's own page is built this way: <a href="https://github.com/redam94/blood-draw/blob/v0.2.0/belief-portfolio/lab-web/src/labweb.blood"><code>lab-web</code></a> is the edge between the two, <a href="https://github.com/redam94/blood-draw/blob/v0.2.0/belief-portfolio/site/lab/worker.js"><code>worker.js</code></a> runs one chain in each worker, and <a href="https://github.com/redam94/blood-draw/blob/v0.2.0/belief-portfolio/build.sh"><code>build.sh</code></a> is the whole build. Keep its <code>--opt 1</code>: Blood warns that some versions of clang miscompile loops above that.</p>
 <p class="ends"><a class="go" href="../language/">Next: Language</a></p>
       </article>
       <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Draw is an independent project written in <a href="https://blood-lang.org">Blood</a>.</p></footer>
