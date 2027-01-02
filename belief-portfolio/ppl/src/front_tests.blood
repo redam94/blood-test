@@ -22,7 +22,10 @@ test "chains run by hand and gathered are the fit, draw for draw" {
     let whole = fit(EIGHT_MODEL, EIGHT_DATA, o)?
     let m = compile(EIGHT_MODEL, EIGHT_DATA)?
     let runs: Vec<ppl.nuts.Run> = []
-    for i in 0..2u64 { if ppl.nuts.run(mut m, o.chain(i)) is .Some(r) { runs.push(move r) } }
+    for i in 0..2u64 {
+        m = compile(EIGHT_MODEL, EIGHT_DATA)?
+        if ppl.nuts.run(mut m, o.chain(i)) is .Some(r) { runs.push(move r) }
+    }
     let apart = gather(move m, move runs)?
     assert apart.draws(1) == whole.draws(1)
     assert whole.runs[0].draws != whole.runs[1].draws
@@ -108,4 +111,49 @@ test "the model that opens docs/language.md compiles, with a power, a comparison
 test "a second table is read at its own length" {
     let m = compile("effect[region] ~ normal(0, 1)\ny ~ normal(effect[region], 1)\ntests.lift ~ normal(effect[tests.region], tests.error)\n", "region,y\na,1\nb,2\na,3\n${enclose("tests", "region,lift,error\na,1,0.5\n", "")}")?
     assert m.sites.len() == 2 && m.sites[1].seen.len() == 1
+}
+
+priv fn apart_from_fresh(src: str, csv: str, o: Options) -> f64 fails { Bad } {
+    let f = fit(src, csv, o)?
+    let most: f64 = 0.0
+    for i in 0..o.chains {
+        let m = compile(src, csv)?
+        let .Some(r) = ppl.nuts.run(mut m, o.chain(i)) else { return std.f64.INFINITY }
+        if r.draws.len() != f.runs[i].draws.len() || r.predictions != f.runs[i].predictions || r.checks != f.runs[i].checks { return std.f64.INFINITY }
+        for t in 0..r.draws.len() { most = std.f64.max(most, std.f64.abs(r.draws[t] - f.runs[i].draws[t])) }
+    }
+    most
+}
+
+const SHOPS_DATA: str = "shop,x,y\na,1,3\na,2,5\na,3,4\nb,1,2\nb,2,2\nb,3,4\nc,1,6\nc,2,8\nc,3,7\nd,1,1\nd,2,3\nd,3,2\n"
+
+@timeout(ms: 120000)
+test "no chain is touched by the one before it, whatever the model keeps between steps" {
+    let o = Options { chains: 3, settings: ppl.nuts.Settings { choose: true, warmup: 200, draws: 200 } }
+    let steps = "x,y\n1,9\n2,8\n3,11\n4,9\n5,2\n6,3\n7,1\n8,2\n"
+    let models: Vec<(str, str, str)> = [
+        ("sampled", "change ~ uniform_int(1, 8)\na ~ gamma(2, 0.3)\nb ~ gamma(2, 0.3)\ny ~ poisson(if(x < change, a, b))", steps.clone()),
+        ("summed", "change ~ uniform_int(1, 8) summed\na ~ gamma(2, 0.3)\nb ~ gamma(2, 0.3)\ny ~ poisson(if(x < change, a, b))", steps),
+        ("integrated", "a ~ normal(0, 10)\nb ~ normal(0, 5)\ns ~ half_normal(3)\ne ~ half_normal(3)\nu[shop] ~ integrated(normal(0, s), y ~ normal(a + b * x, e))", SHOPS_DATA),
+        ("guided", "a ~ normal(0, 2)\nb ~ normal(0, 1)\ns ~ half_normal(1)\nu[shop] ~ guided(normal(0, s), y ~ poisson_log(a + b * x))", SHOPS_DATA),
+    ]
+    for (name, src, csv) in models {
+        let gap = apart_from_fresh(src, csv, o)?
+        if gap > 0.0 { assert "$name differs by $gap" == "" }
+    }
+    let quick = Options { chains: 2, settings: ppl.nuts.Settings { quick: true } }
+    assert apart_from_fresh("a ~ normal(0, 10)\nb ~ normal(0, 5)\ne ~ half_normal(3)\ny ~ normal(a + b * x, e)", SHOPS_DATA, quick)? == 0.0
+}
+
+test "a healthy fit of whole numbers, or of yes and no, has no warnings" {
+    let yes = fit("a ~ normal(0, 2)\ny ~ bernoulli_logit(a)\nhigh = a > 0", "y\n1\n0\n1\n1\n0\n1\n0\n1\n", Options {})?
+    assert std.text.join(yes.warnings(), " ") == ""
+    let count = fit("n ~ poisson(4)\ny ~ normal(n, 2)", "y\n5\n4\n6\n", Options {})?
+    assert std.text.join(count.warnings(), " ") == ""
+}
+
+test "after a quick look only its own check counts" {
+    let good = fit("a ~ normal(0, 10)\nb ~ normal(0, 5)\ny ~ normal(a + b * x, 1)", SHOPS_DATA, Options { settings: ppl.nuts.Settings { quick: true, draws: 50 } })?
+    assert good.runs[0].reach < 0.7
+    assert good.warnings().len() == 0
 }

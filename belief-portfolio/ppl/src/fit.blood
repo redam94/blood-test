@@ -1,7 +1,7 @@
 /// The front door: fit a model with several chains, and read the result.
 ///
 /// `ppl.fit` compiles, samples and summarises in one call. To run chains side by side, or to look in on one while it runs, do
-/// the same in steps: `ppl.compile`, then `ppl.nuts.run` with `Options.chain(i)` for each chain, then `ppl.gather`.
+/// the same in steps: for each chain `ppl.compile`, then `ppl.nuts.run` with `Options.chain(i)`, and `ppl.gather` at the end.
 namespace ppl
 
 /// How to run a fit. `ppl.Options {}` gives the lab's own defaults.
@@ -57,6 +57,8 @@ pub fn fit(src: str, csv: str, options: Options) -> Fit fails { Bad } {
     let m = if options.prior { compile_prior(src, csv)? } else { compile(src, csv)? }
     let runs: Vec<ppl.nuts.Run> = []
     for i in 0..options.chains {
+        // A model remembers a little of the chain before, so each starts from a new one.
+        if i > 0 { m = if options.prior { compile_prior(src, csv)? } else { compile(src, csv)? } }
         let .Some(r) = ppl.nuts.run(mut m, options.chain(i)) else { fail stopped("The sampler found nowhere to start. A prior or an outcome may rule out every value.") }
         runs.push(move r)
     }
@@ -114,11 +116,11 @@ pub fn Fit.divergences(f: Fit) -> u64 {
 pub fn Fit.warnings(f: Fit) -> Vec<str> {
     let out: Vec<str> = []
     let reach: f64 = 0.0
+    let quick = false
+    for r in f.runs { quick = quick || r.reach != 0.0 }
     for r in f.runs { if !(r.reach < 0.7) { reach = if std.f64.is_nan(r.reach) { std.f64.INFINITY } else { std.f64.max(reach, r.reach) } } }
-    if reach > 0.0 {
-        out.push("The quick look missed: its Pareto k is ${std.text.fmt_f64_fixed(reach, 2)}, and it should be below 0.7. Run the full fit.")
-        return out
-    }
+    if reach > 0.0 { out.push("The quick look missed: its Pareto k is ${std.text.fmt_f64_fixed(reach, 2)}, and it should be below 0.7. Run the full fit.") }
+    if quick { return out }
     let lost = f.divergences()
     if lost > 0 { out.push("$lost ${if lost == 1 { "draw" } else { "draws" }} diverged, so a part of the posterior may be missing. Try noncentered effects, or a target closer to 1.") }
     let (worst, least): (f64, f64) = (0.0, std.f64.INFINITY)

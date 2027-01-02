@@ -20,7 +20,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, ppl.Bad } {
             }
             // The position is on the sampler's own scale. This turns it into the model's quantities, in the order of `labels`.
             values.clear()
-        model.report(q, mut values)
+            model.report(q, mut values)
             sum += values[0]
         }
         std.sys.Stdio.write_out("${model.labels[0]}: ${std.text.fmt_f64_fixed(sum / 20000.0, 2)}\n")?

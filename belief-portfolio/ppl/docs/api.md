@@ -490,7 +490,7 @@ What one chain does. The defaults are plain NUTS: 500 steps of warm-up, then 1,0
 fn run(mut m: ppl.Model, move s: Settings) -> Option<Run>
 ```
 
-Run one chain from start to end. Nothing for the reasons `start` gives.
+Run one chain from start to end. Nothing for the reasons `start` gives. Compile the model anew for every chain, as there.
 
 ### ppl.nuts.start
 
@@ -500,7 +500,8 @@ fn start(mut m: ppl.Model, move s: Settings) -> Option<Sampler>
 
 Get one chain ready without running it. Nothing if no starting point has a finite density, or if a quick look isn't possible.
 
-Call `Sampler.advance` until it returns false, then `Sampler.finish`.
+Call `Sampler.advance` until it returns false, then `Sampler.finish`. Compile the model anew for every chain: it remembers a
+little of the last one, and the draws would not repeat exactly.
 
 ### ppl.nuts.Sampler
 

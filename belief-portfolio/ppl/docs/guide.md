@@ -127,19 +127,24 @@ A chain is moved one step at a time with `Sampler.advance`, so you can draw a pr
 /// Move one chain at a time and look in on the way, as a progress bar would.
 namespace examples.progress
 
+const MODEL: str = "mu ~ normal(0, 10)\ns ~ half_normal(5)\ny ~ normal(mu, s)\n"
+
 pub fn main() fails { std.sys.IoError, std.Malformed, ppl.Bad } {
     provide { std.sys.Host } {
-        let model = ppl.compile("mu ~ normal(0, 10)\ns ~ half_normal(5)\ny ~ normal(mu, s)\n", "y\n1\n2\n3\n2\n4\n")?
+        let data = "y\n1\n2\n3\n2\n4\n"
+        let model = ppl.compile(MODEL, data)?
         let options = ppl.Options { chains: 2 }
         let runs: Vec<ppl.nuts.Run> = []
         let all = options.settings.warmup + options.settings.draws
         for i in 0..options.chains {
+            // Every chain gets a model of its own.
+            if i > 0 { model = ppl.compile(MODEL, data)? }
             let .Some(chain) = ppl.nuts.start(mut model, options.chain(i)) else { return }
             let here: Vec<f64> = []
             while chain.advance(mut model) {
                 if chain.done % 500 != 0 { continue }
                 here.clear()
-            chain.now(mut model, mut here)
+                chain.now(mut model, mut here)
                 std.sys.Stdio.write_out("chain ${i + 1}: ${chain.done} of $all, ${model.labels[0]} is now ${std.text.fmt_f64_fixed(here[0], 2)}\n")?
             }
             runs.push(chain.finish())
@@ -205,7 +210,7 @@ const MODEL: str = "mu ~ normal(0, 2)\ns ~ half_normal(2)\ny ~ normal(mu, s)\n"
 pub fn main() fails { std.sys.IoError, std.Malformed, ppl.Bad } {
     provide { std.sys.Host } {
         let plan = ppl.nuts.Settings { draws: 400, warmup: 300 }
-        let .Some(rounds) = ppl.recover.begin(MODEL, "y\n1\n2\n3\n2\n4\n", plan, 40)? else { return }
+        let .Some(rounds) = ppl.recover.begin(MODEL, "y\n1\n2\n3\n2\n4\n", plan, 200)? else { return }
         // Ranks should be spread evenly from 0 to 1. Here, count how many fall in each fifth.
         let bins: Vec<u64> = Vec.filled<u64>(5, 0)
         while rounds.next() is .Some(r) {
@@ -283,7 +288,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, ppl.Bad } {
             }
             // The position is on the sampler's own scale. This turns it into the model's quantities, in the order of `labels`.
             values.clear()
-        model.report(q, mut values)
+            model.report(q, mut values)
             sum += values[0]
         }
         std.sys.Stdio.write_out("${model.labels[0]}: ${std.text.fmt_f64_fixed(sum / 20000.0, 2)}\n")?

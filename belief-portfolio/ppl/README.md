@@ -82,7 +82,7 @@ It is written for Blood 0.0.28. Blood changes between versions, and so may this,
 - [Guide](docs/guide.md): recipes, each with a program that runs
 - [The language](docs/language.md): everything a model can say
 - [Cleaning data](docs/cleaning.md): every step
-- [API reference](docs/api.md): every type and function
+- [API reference](docs/api.md): every type and function that is supported
 
 ## Options
 
@@ -111,4 +111,4 @@ node ppl/docs/build.mjs          # after changing a comment, an example or a sig
 node ppl/docs/build.mjs --check  # what a reviewer would run
 ```
 
-Descriptions live in the source, as `///` comments. `blood map 'ppl.*' --sig --docs` prints them in a terminal.
+Descriptions live in the source, as `///` comments. `blood map 'ppl.*' --sig --docs` prints them in a terminal, along with the parser's own functions. Only what the API reference lists is meant to last.
