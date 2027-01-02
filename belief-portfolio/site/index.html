@@ -56,7 +56,9 @@
       <section id="top" class="wide">
         <div class="hero">
           <h1>Your first <mark>Bayesian model</mark></h1>
-          <p class="lede">Do cafés sell more coffee in weeks when they spend more on ads? Let’s look at some simulated sales figures from six cafés. Blood Lab runs the model in your browser. Start with the row labelled <code>per_ad</code>.</p>
+          <p class="lede">Do cafés sell more coffee in weeks when they spend more on ads? Let’s look at simulated sales from six cafés. We’ve recorded ad spending in hundreds of dollars, so <code>ads = 3</code> means $300.</p>
+          <p class="note">(Blood Lab takes its name from <a href="https://blood-lang.org">Blood</a>, the programming language it’s written in. No needles involved.)</p>
+          <p><strong>Try one edit.</strong> On the <code>per_ad</code> line, change <code>5</code> to <code>0.5</code>. Watch the average for <code>per_ad</code> in the table as your browser fits the model again.</p>
           <div class="art drift" aria-hidden="true"><canvas id="grains"></canvas></div>
         </div>
           <div class="bench" data-lesson="0">
@@ -68,8 +70,8 @@
             </div>
             <div id="out0" class="out" aria-live="off"><p class="note">Fitting the model…</p></div>
           </div>
-        <p class="after">Suppose the cafés record ad spending in hundreds of dollars. The first model puts <code>per_ad</code> at about 1.5 sales per $100. So if one café spends $200 more than usual, we’d predict about 3 extra sales that week.</p>
-        <p class="after">That assumes the first $100 and the last $100 of a big budget go equally far. What if they don’t? Try “Let the effect level off” and look at the right end of the red band. Choose “Start over” to go back to the straight line.</p>
+        <p class="after">The estimate drops from about 1.5 to 0.9 extra sales per $100. What changed? With <code>normal(0, 0.5)</code>, you’re telling the model you’d be surprised if an extra $100 made much difference. That pulls the estimate closer to zero, even though the sales figures are exactly the same.</p>
+        <p class="after"><strong>Choose “Start over”.</strong> The original model assumes the first $100 of a big budget goes just as far as the last $100. Try “Let the effect level off” and watch the right end of the red band.</p>
       </section>
 
       <section id="why">
@@ -102,9 +104,11 @@
             </div>
             <div id="out1" class="out" aria-live="off"><p class="note">Fitting the model…</p></div>
           </div>
-        <p class="after">The café recorded 41, 55, 47, 58 and 49 sales in its first five weeks. The average is exactly 50. So what did you learn?</p>
+        <p class="after">The café recorded 41, 55, 47, 58 and 49 sales. The average is exactly 50. So what did you learn?</p>
         <p class="after">Look at the red curve. It’s still centred near 50, but it’s much narrower. You’re now more confident about the café’s average. This updated distribution is called the <dfn>posterior</dfn>.</p>
-        <p class="after">Try “Be sure it is 30”. Even the quietest week had 41 sales. To make those figures plausible with an average near 30, the model has to allow for much bigger swings from week to week. See how the estimate for <code>spread</code> more than doubles.</p>
+        <p class="after"><strong>Drag “Your guess” to 60.</strong> Now lower “Give or take” to 5. As you get more confident in your guess, the red curve moves closer to the grey one.</p>
+        <p class="after"><strong>Press “Be sure it is 30”.</strong> Even the quietest week had 41 sales. To keep the average near 30, the model has to allow for much bigger swings from week to week. Notice how <code>spread</code> more than doubles.</p>
+        <p class="after"><strong>Try “Know nothing at all”.</strong> With such a broad prior, the five weeks carry most of the weight. The estimate for <code>typical</code> comes back to about 50.</p>
         <h3 class="next">What happens as we collect more data?</h3>
         <p>Back at our six cafés, we have 63 weekly observations in all. Pick a spot on the floor of this graph. Its two coordinates give you a possible value for typical sales and another for the change in sales per $100 spent on ads. The higher the surface, the more plausible that pair is. Move “Weeks seen” from 0 to 63. How much narrower do the two ranges get?</p>
         <div class="scene"><canvas id="belief" tabindex="0" role="img" aria-label="A hill over two unknowns, high where values are plausible, which narrows as weeks of data come in. Arrow keys turn it."></canvas><span id="belief-x" class="axis" aria-hidden="true"></span><span id="belief-y" class="axis" aria-hidden="true"></span><p class="flat">The 3D graph needs WebGL. You can still use the slider and read the ranges below.</p></div>
@@ -130,7 +134,9 @@
             <div id="out2" class="out" aria-live="off"><p class="note">Fitting the model…</p></div>
           </div>
         <p class="after">We call the sales we’d expect with no ads a café’s <dfn>baseline</dfn>. Each café gets its own baseline, <code>level[shop]</code>. To estimate it, the model uses both that café’s sales and what it learns about the other five. This is called <dfn>partial pooling</dfn>.</p>
-        <p class="after">Choose “Share nothing”. Harbor’s estimate barely moves. Airport’s drops by nearly two sales a week. With only three weeks to go on, Airport had more to learn from the other cafés.</p>
+        <p class="after"><strong>Choose “Share nothing”.</strong> Harbor’s dot barely moves. Airport’s estimate drops by nearly two sales a week. With just three weeks of data, Airport had more to learn from the other cafés.</p>
+        <p class="after"><strong>Try “Hardly let them differ”.</strong> Now all six dots sit close to 52. Look at the gap between Airport’s dot and its ring, the average based on its own sales after adjusting for ads.</p>
+        <p class="after"><strong>Press “Start over”.</strong> The model uses the data to estimate how much the cafés differ. You’ll find that estimate in the <code>between</code> row.</p>
       </section>
 
       <section id="ask" class="wide">
@@ -161,8 +167,9 @@
             </div>
             <div id="out4" class="out" aria-live="off"><p class="note">Fitting the model…</p></div>
           </div>
-        <p class="after">The algorithm that generates draws is called a <dfn>sampler</dfn>. Each amber dot marks a <dfn>divergence</dfn>, where the sampler lost track of its path. It may have missed some plausible values, which can throw off the averages.</p>
-        <p class="after">Choose “Add noncentered” and check the warning again. The sampler now works with each school’s distance from the average in units of <code>tau</code>, the variation between schools. It’s the same model, written in a way that’s easier to sample.</p>
+        <p class="after"><strong>Find the amber dots.</strong> The algorithm that generates draws is called a <dfn>sampler</dfn>. Each amber dot marks a <dfn>divergence</dfn>, where the sampler lost track of its path. It may have missed values that would change the averages.</p>
+        <p class="after"><strong>Press “Add noncentered”.</strong> The sampler now works with how far each school’s effect is above or below the average, measured in units of <code>tau</code>, the standard deviation across schools.</p>
+        <p class="after"><strong>Check the warning again.</strong> The amber dots are gone and the checks pass. We’ve kept the same assumptions about coaching and changed how the sampler explores them.</p>
       </section>
 
       <section id="how" class="dark">
@@ -173,7 +180,7 @@
             <li><h3>Reading the model</h3><p>Find <code>sales</code> in the graph and follow the arrows back. Which quantities do you need to know to predict sales for one week? Rounded boxes represent random variables. A frame groups the parts that repeat for each café or each row of data.</p><div id="drawn" class="drawn" role="img" aria-label="The model with six cafes as a graph: the priors lead to a level for each shop, and those lead to sales in each row"></div></li>
             <li><h3>Finding the slope</h3><p>Imagine nudging the estimate for Harbor up a little. Would that make the model fit better or worse? Blood Lab first calculates how well a set of values fits the data and the priors. Then it works backwards through the graph to find how sensitive that calculation is to each value. This is called <dfn>automatic differentiation</dfn>.</p>
               <div class="controls"><button type="button" id="pass">Run the graph both ways</button><span id="pass-now"></span></div></li>
-            <li><h3>Drawing samples</h3><p>Here’s a simpler model with just two unknowns, so we can draw it. Picture a bowl with the most plausible values at the bottom. Give a ball a push and it rolls along the slope. The No-U-Turn Sampler (<a href="https://arxiv.org/abs/1111.4246">Hoffman and Gelman, 2014</a>) follows a path like this until it starts to double back. It picks one point along the path as a draw, then starts again from there.</p>
+            <li><h3>Drawing samples</h3><p>Here’s a simpler model with just two unknowns, so we can plot them together. Picture a bowl with the most plausible values at the bottom. Give a ball a push and it rolls along the slope. The No-U-Turn Sampler (<a href="https://arxiv.org/abs/1111.4246">Hoffman and Gelman, 2014</a>) follows a path like this until it starts to double back. It picks one point along the path as a draw, then starts again from there.</p>
               <div class="bowl">
                 <canvas id="bowl" tabindex="0" role="img" aria-label="A bowl whose lowest point is the most plausible pair of values, with a ball rolling over it and a dot left at every draw. Arrow keys turn it."></canvas>
                 <span id="axis0" class="axis" aria-hidden="true"></span><span id="axis1" class="axis" aria-hidden="true"></span>
@@ -191,9 +198,9 @@
               <div class="controls"><button type="button" data-meet="0">One peak</button><button type="button" data-meet="1">Two peaks</button></div></li>
           </ol>
           <h3>How it runs in your browser</h3>
-          <p>The code that reads your model, samples from it and draws the charts is written in <a href="https://blood-lang.org">Blood</a>. It compiles to WebAssembly, which your browser can run directly. JavaScript passes along your edits and runs each chain in its own worker.</p>
+          <p>The code that reads your model, samples from it and plots the results is written in <a href="https://blood-lang.org">Blood</a>. It compiles to WebAssembly, which your browser can run directly. JavaScript passes along your edits and runs each chain in its own worker.</p>
           <p class="ends"><a class="go" href="inside/">Look inside the engine</a></p>
-          <p class="note">See why a sampler can struggle in narrow spaces and how taking smaller steps can help.</p>
+          <p class="note">See why a sampler can struggle in narrow spaces and how Blood Lab’s WALNUTS sampler takes smaller steps to get through them.</p>
         </div>
       </section>
 
