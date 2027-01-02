@@ -1,0 +1,211 @@
+/// The spending plan: what each channel brings, and how else the money could be split. See `ppl.budget`.
+namespace lab.app
+
+/// Channels a plan can have.
+const MOST_CHANNELS: u64 = 12
+const PURSES: [f64; 5] = [0.8, 0.9, 1.0, 1.1, 1.2]
+const REACHES: [f64; 3] = [0.25, 0.5, 1.0]
+
+pub struct Money {
+    /// Columns that count as spend, once chosen.
+    on: Vec<u64> = []
+    picked: bool = false
+    purse: u64 = 2
+    reach: u64 = 1
+    busy: bool = false
+    /// What is being worked out now: its columns, its total and its curves. Kept apart until the plan is in, so that no
+    /// plan is ever shown under choices it wasn't made for.
+    asked: Vec<u64> = []
+    asked_size: u64 = 2
+    drawn: Vec<f64> = []
+    /// The columns behind what is shown, their curves, and the plan as it came.
+    made: Vec<u64> = []
+    curves: Vec<f64> = []
+    plan: Vec<f64> = []
+    /// The total that plan was for.
+    sized: u64 = 2
+    trouble: str = ""
+}
+
+/// Columns that could be spend: numbers in the model that are never blank or below zero.
+priv fn App.channels(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..a.table.columns.len() {
+        let c = a.table.columns[i]
+        // An outcome under a log is used by the model too, but it isn't spend.
+        let outcome = false
+        for s in a.sites { outcome = outcome || names(s.name, c.name) }
+        if outcome || a.uses[i] != 1 || c.numbers.len() == 0 || c.gaps.len() > 0 { continue }
+        let (sum, low, steps, ones): (f64, f64, f64, bool) = (0.0, 0.0, 0.0, true)
+        for k in 0..c.numbers.len() {
+            let x = c.numbers[k]
+            sum += x
+            low = std.f64.min(low, x)
+            if k > 0 && std.f64.abs(x - c.numbers[k - 1] - 1.0) < 0.000001 { steps += 1.0 }
+            ones = ones && (x == 0.0 || x == 1.0)
+        }
+        // A column that mostly counts up is a date, and one of ones and zeros is a switch.
+        if sum > 0.0 && low >= 0.0 && !ones && steps * 2.0 < c.numbers.len().to_f64() { out.push(i) }
+    }
+    out
+}
+
+/// Whether the expression `text` has the column or quantity `name` in it.
+priv fn names(text: str, name: str) -> bool {
+    let word = ""
+    for c in std.text.chars("$text ") {
+        if c == '_' || c == '.' || std.text.is_alphanumeric(c) { word.push_char(c) } else {
+            if word == name { return true }
+            word = ""
+        }
+    }
+    false
+}
+
+/// Columns that the model itself treats as spend, because they carry over.
+priv fn App.carried(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let parts = std.text.split(a.model, "adstock(")
+    for i in a.channels() {
+        for k in 1..parts.len() {
+            let first = std.text.split(parts[k], ",")[0].trim().clone()
+            if first == a.table.columns[i].name {
+                out.push(i)
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Whether the model is one that a plan makes sense for: money that carries over, from more than one channel.
+pub fn App.spends(a: App) -> bool { std.text.contains(a.model, "adstock(") && a.sites.len() > 0 && a.channels().len() > 1 }
+
+/// The outcome the plan is for.
+priv fn App.earned(a: App) -> str {
+    let m = a.main()
+    if m < a.sites.len() && a.sites[m].source.len() == 0 { return a.sites[m].name.clone() }
+    for s in a.sites { if !s.helper && s.source.len() == 0 { return s.name.clone() } }
+    a.sites[0].name.clone()
+}
+
+pub fn App.budget(mut a: App, act: str, n: u64, chosen: u64) {
+    if !a.settled() || !a.spends() { return }
+    if !a.money.picked {
+        a.money.on = a.carried()
+        a.money.on.truncate(MOST_CHANNELS)
+        a.money.picked = true
+    }
+    // A choice made while a plan is on its way needs a new one too.
+    let again = a.money.plan.len() > 0 || a.money.busy
+    if act == "channel" {
+        let all = a.channels()
+        if !all.contains(n) { return }
+        let on: Vec<u64> = []
+        for i in all { if a.money.on.contains(i) != (i == n) { on.push(i) } }
+        a.money.on = on
+        again = false
+        a.money.plan = []
+        a.money.trouble = ""
+        a.money.busy = false
+        a.send("budget", "", "")
+    }
+    if act == "purse" { a.money.purse = std.num.min(chosen, PURSES.len() - 1) }
+    if act == "reach" { a.money.reach = std.num.min(chosen, REACHES.len() - 1) }
+    if (act == "plan-spend" || again) && a.money.on.len() > 1 && a.money.on.len() <= MOST_CHANNELS {
+        let p = a.made
+        let ways = (if p.local { 1 } else { 0u64 }) + (if p.scaling == 1 { 2 } else { 0 }) + (if p.quick { 4 } else { 0 }) + (if p.scaling == 2 { 8 } else { 0 }) + (if p.micro { 16 } else { 0 })
+        let names = a.earned()
+        for i in a.money.on { names.push("\n${a.table.columns[i].name}") }
+        a.money.busy = true
+        a.money.trouble = ""
+        a.money.asked = a.money.on.clone()
+        a.money.asked_size = a.money.purse
+        a.send("budget", "${p.warmup} ${p.draws} ${p.target} ${p.depth} ${p.seed} $ways ${PURSES[a.money.purse]} ${REACHES[a.money.reach]}", names)
+    }
+    a.show_money()
+}
+
+/// News from the planner: the curves, or the plan, or why there is none. All empty when it was stopped.
+pub fn App.planned(mut a: App, curves: [f64], plan: [f64], trouble: str) {
+    if !a.money.busy { return }
+    if curves.len() > 0 {
+        a.money.drawn = curves.to_vec()
+        return
+    }
+    a.money.busy = false
+    a.money.plan = plan.to_vec()
+    a.money.sized = a.money.asked_size
+    a.money.trouble = trouble.clone()
+    a.money.made = a.money.asked.clone()
+    // The curves only come with the first plan for these columns.
+    if a.money.drawn.len() > 0 { a.money.curves = a.money.drawn.clone() }
+    a.money.drawn = []
+    a.show_money()
+}
+
+pub fn App.show_money(mut a: App) {
+    let html = a.spending()
+    a.send("html", "#money", move html)
+}
+
+priv fn signed(x: f64) -> str { if x > 0.0 { "+${figure(x)}" } else { figure(x) } }
+
+priv fn App.spending(a: App) -> str {
+    if !a.spends() { return "" }
+    let on = if a.money.picked { a.money.on.clone() } else { a.carried() }
+    let boxes = ""
+    for i in a.channels() { boxes.push("<button type=\"button\" id=\"channel$i\" class=\"quiet\" data-act=\"channel\" data-n=\"$i\" aria-pressed=\"${on.contains(i)}\">${escape(a.table.columns[i].name)}</button>") }
+    let purses = ""
+    for i in 0..PURSES.len() {
+        let gap = 100.0 * (PURSES[i] - 1.0)
+        purses.push("<option value=\"$i\"${if i == a.money.purse { " selected" } else { "" }}>${if i == 2 { "the same" } else if gap < 0.0 { "${whole(-gap)}% less" } else { "${whole(gap)}% more" }}</option>")
+    }
+    let reaches = ""
+    for i in 0..REACHES.len() { reaches.push("<option value=\"$i\"${if i == a.money.reach { " selected" } else { "" }}>${whole(100.0 * REACHES[i])}%</option>") }
+    // The plan is in the outcome's own units, whatever the model takes the log of.
+    let own = a.earned()
+    if own.starts_with("log(") && own.len() > 5 { own = own[4..own.len() - 1].trim().clone() }
+    let name = escape(own)
+    let head = "<h2>Where should the money go?</h2><p class=\"note\">Uses the fit to find the split of spend that brings the most $name, averaged over everything the fit is unsure of. Columns with carryover are chosen to start with. Add any others that are spend, and leave out things like price.</p><div class=\"picks\" role=\"group\" aria-label=\"Columns that are spend\"><span class=\"note\">Spend is in</span> $boxes</div><p class=\"picks\"><label>Spend in total <select id=\"purse\" data-act=\"purse\">$purses</select></label><label>Change each by at most <select id=\"reach\" data-act=\"reach\">$reaches</select></label><button type=\"button\" id=\"plan-spend\" class=\"quiet\" data-act=\"plan-spend\"${if on.len() < 2 || on.len() > MOST_CHANNELS || a.money.busy { " disabled" } else { "" }}>Plan the spend</button></p>"
+    if a.money.busy && a.money.plan.len() == 0 { return "$head<p role=\"status\">Working it out.</p>" }
+    if a.money.trouble.len() > 0 { return "$head<p role=\"status\">${escape(a.money.trouble)}</p>" }
+    let c = a.money.made.len()
+    if c < 2 || a.money.plan.len() != 5 + 3 * c { return if on.len() < 2 { "$head<p class=\"note\">Choose at least two columns.</p>" } else { head } }
+    let p = a.money.plan
+    let size = PURSES[a.money.sized]
+    let way = if size == 1.0 { "For the same money, the best split" } else if size < 1.0 { "Spending ${whole(100.0 - 100.0 * size)}% less, the best split" } else { "Spending ${whole(100.0 * size - 100.0)}% more, the best split" }
+    let sure = if p[4] >= 0.995 { "more than 99%" } else if p[4] < 0.005 { "less than 1%" } else { "${whole(100.0 * p[4])}%" }
+    let brings = if p[1] >= 0.0 { "brings ${figure(p[1])} more $name" } else { "brings ${figure(-p[1])} less $name" }
+    let small = std.f64.abs(p[1]) < 0.0005 * std.f64.abs(p[0]) && size == 1.0
+    let told = if small { "<p><strong>The money is already about where it should be.</strong> The best split brings only ${figure(p[1])} more $name.</p>" } else { "<p><strong>$way $brings in total</strong> over these ${a.table.rows} rows, or ${signed(100.0 * p[1] / std.f64.abs(p[0]))}%. The 94% range is ${signed(p[2])} to ${signed(p[3])}, with a $sure chance of beating what was done.${if size == 1.0 && p[2] < 0.0 { " The fit can't yet tell this plan from what was done, so a test would teach you more than a move." } else { "" }}</p>" }
+    let rows = ""
+    let charts = ""
+    let tall: f64 = 0.0
+    for k in 0..a.money.curves.len() { tall = std.f64.max(tall, a.money.curves[k]) }
+    for k in 0..c {
+        let col = a.table.columns[a.money.made[k]]
+        let spent: f64 = 0.0
+        for x in col.numbers { spent += x }
+        let dial = p[5 + k]
+        rows.push("<tr><th scope=\"row\">${escape(col.name)}</th><td>${figure(spent)}</td><td>${figure(spent * dial)}</td><td>${if std.f64.abs(dial - 1.0) < 0.005 { "0%" } else { "${signed(std.f64.round(100.0 * (dial - 1.0)))}%" }}</td><td>${figure(p[5 + c + k] / spent)}</td><td>${figure(p[5 + 2 * c + k] / spent)}</td></tr>")
+        if a.money.curves.len() != c * ppl.CURVE * 3 || !(tall > 0.0) { continue }
+        let (xs, mean, low, high): (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [], [])
+        let bottom: f64 = 0.0
+        for i in 0..ppl.CURVE { bottom = std.f64.min(bottom, a.money.curves[(k * ppl.CURVE + i) * 3 + 1]) }
+        bottom = std.f64.max(bottom, -tall)
+        let marks: Vec<(f64, f64, str)> = []
+        for i in 0..ppl.CURVE {
+            let at = (k * ppl.CURVE + i) * 3
+            xs.push(i.to_f64() / (ppl.CURVE - 1).to_f64())
+            mean.push(place(a.money.curves[at], bottom, tall))
+            low.push(std.f64.clamp(place(a.money.curves[at + 1], bottom, tall), 0.0, 1.0))
+            high.push(std.f64.clamp(place(a.money.curves[at + 2], bottom, tall), 0.0, 1.0))
+            marks.push((xs[i], mean[i], "Spend ${figure(2.0 * xs[i] * spent)}: ${figure(a.money.curves[at])} (${figure(a.money.curves[at + 1])} to ${figure(a.money.curves[at + 2])})"))
+        }
+        let at = std.f64.min(dial / 2.0, 1.0)
+        let body = "${ribbon(xs, low, high)}<path class=\"was\" d=\"M300 0V300\"/><path class=\"plan\" d=\"M${point(600.0 * at, 0.0)}V300\"/>${line(xs, mean, "found")}"
+        charts.push("<li><h3>${escape(col.name)}</h3>${legible(framed(body, "spend", "added", ("0", figure(2.0 * spent)), (figure(bottom), figure(tall)), "What ${col.name} adds as its spend goes from nothing to twice what it was"), [0.0, 2.0 * spent, bottom, tall], marks)}</li>")
+    }
+    "$head<div aria-busy=\"${a.money.busy}\">$told<div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"The plan\"><table class=\"rivals\"><thead><tr><th scope=\"col\">Channel</th><th scope=\"col\">Spent</th><th scope=\"col\">Plan</th><th scope=\"col\">Change</th><th scope=\"col\">Next unit brings</th><th scope=\"col\">Under the plan</th></tr></thead><tbody>$rows</tbody></table></div><p class=\"note\">When nothing holds it back, the best plan is where the next unit of spend brings the same everywhere.</p><h3>What each channel adds</h3><ul class=\"money\">$charts</ul><p class=\"note\">The dashed line is what was spent and the solid one is the plan. Right of the dashed line, rows with the most spend go past anything you have tried, so the curve leans on the model's shape more than on data.</p><p class=\"note\">This holds if the model is right about causes and the columns are in the same money. Spend goes up or down by the same share in every row, and carryover after the last row isn't counted.</p></div>"
+}

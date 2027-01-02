@@ -1,0 +1,102 @@
+/// Can the model recover the truth?
+///
+/// Take a draw from the fit as if it were the truth, simulate outcomes from it, fit those together with the real ones, and see
+/// where the truth ranks among the new draws. Over many rounds the ranks should be even, for every quantity (Säilynoja, Schmitt,
+/// Bürkner and Vehtari 2025, after Cook, Gelman and Rubin 2006). When they are not, the sampler is missing part of the answer.
+namespace ppl.recover
+
+/// Draws between one truth and the next.
+const APART: u64 = 20
+/// Draws of each refit that the truth is ranked among.
+pub const AMONG: u64 = 99
+
+pub struct Rounds {
+    src: str
+    csv: str
+    m: ppl.Model
+    chain: ppl.nuts.Sampler
+    plan: ppl.nuts.Settings
+    rng: ppl.nuts.Rng
+    done: u64 = 0
+}
+
+pub struct Round {
+    /// Where the truth fell in each quantity's draws, from 0 to 1, and last of all in the density of everything together.
+    /// NaN when a quantity never moves, or for that last one when the two models can't be compared.
+    pub ranks: Vec<f64>
+    pub diverged: u64
+}
+
+/// Fit the model once. Each round then takes its truth from further along that chain.
+/// Fails with the reason when the model is not one this can check, and is nothing when the sampler can't start.
+pub fn begin(src: str, csv: str, plan: ppl.nuts.Settings, rounds: u64) -> Option<Rounds> fails { ppl.Bad } {
+    let m = ppl.compile(src, csv)?
+    if why(m) is .Some(w) { fail ppl.Bad { data: false, line: 1, col: 1, message: w } }
+    let .Some(chain) = ppl.nuts.start(mut m, ppl.nuts.Settings { draws: rounds * APART, ..plan.clone() }) else { return .None }
+    for _ in 0..plan.warmup { let _ = chain.advance(mut m) }
+    .Some(Rounds { src: src.clone(), csv: csv.clone(), m: move m, chain: move chain, rng: ppl.nuts.Rng.new(plan.seed + 77), plan: plan.clone() })
+}
+
+/// Why a model can't be checked this way, if it can't.
+pub fn why(m: ppl.Model) -> Option<str> {
+    if m.sites.len() == 0 { return .Some("The model has no outcomes to simulate.") }
+    if m.own_terms > 0 { return .Some("The model has its own log_density for the data, which says how likely outcomes are but not how to make new ones.") }
+    if m.lonely.len() > 0 { return .Some(m.lonely.clone()) }
+    .None
+}
+
+/// One round. Nothing when it came to nothing, because the simulated outcomes could not be fitted, or when all are done.
+pub fn Rounds.next(mut r: Rounds) -> Option<Round> {
+    for _ in 0..APART { if !r.chain.advance(mut r.m) { return .None } }
+    r.done += 1
+    let truth: Vec<f64> = []
+    r.m.report(r.chain.place(), mut truth)
+    let sets: Vec<Vec<f64>> = []
+    r.m.simulate(mut r.rng, mut sets)
+    for k in 0..sets.len() {
+        // Blank in the data, blank here.
+        for i in r.m.sites[k].holes() { sets[k][i] = std.f64.NAN }
+    }
+    let made = try { Option.Some<ppl.Model>(ppl.compile_twice(r.src, r.csv, move sets)?) } catch { ppl.Bad { .. } => Option.None<ppl.Model> }
+    let .Some(m) = made else { return .None }
+    let .Some(a) = ppl.nuts.start(mut m, ppl.nuts.Settings { seed: r.plan.seed + 1000003 * r.done, ..r.plan.clone() }) else { return .None }
+    // The same coordinates mean the same thing in both, unless effects were worked out exactly in one of them.
+    let same = m.graph.size == r.m.graph.size && m.graph.held.len() == 0
+    let grad = Vec.filled<f64>(m.graph.size, 0.0)
+    let home = if same { m.graph.gradient(r.chain.place(), mut grad) } else { 0.0 }
+    let heights: Vec<f64> = []
+    let t: u64 = 0
+    while a.advance(mut m) {
+        t += 1
+        if same && t > r.plan.warmup { heights.push(m.graph.gradient(a.place(), mut grad)) }
+    }
+    let run = a.finish()
+    let width = truth.len()
+    let n = r.plan.draws
+    let out: Vec<f64> = []
+    for j in 0..width {
+        let xs: Vec<f64> = []
+        for i in 0..n { xs.push(run.draws[i * width + j]) }
+        out.push(r.rank(truth[j], xs))
+    }
+    out.push(if same { r.rank(home, heights) } else { std.f64.NAN })
+    .Some(Round { ranks: move out, diverged: run.divergences })
+}
+
+/// Ties are split at random, so that whole numbers are treated fairly.
+priv fn Rounds.rank(mut r: Rounds, truth: f64, xs: [f64]) -> f64 {
+    let under: f64 = 0.0
+    let level: f64 = 0.0
+    let moved = false
+    for i in 0..AMONG {
+        let x = xs[i * xs.len() / AMONG]
+        // Rounding can part values that are equal.
+        let same = std.f64.abs(x - truth) <= 0.000000000001 * (1.0 + std.f64.abs(truth))
+        if same { level += 1.0 } else {
+            moved = true
+            if x < truth { under += 1.0 }
+        }
+    }
+    if !moved { return std.f64.NAN }
+    (under + r.rng.uniform() * (level + 1.0)) / (AMONG + 1).to_f64()
+}

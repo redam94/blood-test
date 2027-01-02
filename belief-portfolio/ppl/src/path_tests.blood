@@ -1,0 +1,38 @@
+namespace ppl
+
+test "a quick look finds a normal posterior" {
+    // The same data as the exact test: y ~ normal(b @ x, 1) with a normal prior is normal itself.
+    let csv = "x,y\n0.5,1.2\n1.5,2.9\n2.5,5.4\n3.5,6.8\n"
+    let m = compile("a ~ normal(0, 10)\nb ~ normal(0, 10)\ny ~ normal(a + b * x, 1)", csv)?
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { quick: true, draws: 8000 }) else { return assert false }
+    let (sa, sb, sab) = (0.0f64, 0.0f64, 0.0f64)
+    let (ma, mb) = (0.0f64, 0.0f64)
+    for t in 0..8000u64 {
+        ma += r.draws[2 * t] / 8000.0
+        mb += r.draws[2 * t + 1] / 8000.0
+    }
+    for t in 0..8000u64 {
+        sa += (r.draws[2 * t] - ma) * (r.draws[2 * t] - ma) / 8000.0
+        sb += (r.draws[2 * t + 1] - mb) * (r.draws[2 * t + 1] - mb) / 8000.0
+        sab += (r.draws[2 * t] - ma) * (r.draws[2 * t + 1] - mb) / 8000.0
+    }
+    // Precision [[4.01, 8], [8, 21.01]], and X'y = [16.3, 42.25].
+    let det = 4.01 * 21.01 - 64.0
+    assert std.f64.abs(sa - 21.01 / det) < 0.08
+    assert std.f64.abs(sb - 4.01 / det) < 0.02
+    assert std.f64.abs(sab + 8.0 / det) < 0.04
+    assert std.f64.abs(ma - (21.01 * 16.3 - 8.0 * 42.25) / det) < 0.05
+    assert std.f64.abs(mb - (4.01 * 42.25 - 8.0 * 16.3) / det) < 0.03
+    assert r.reach < 0.5
+    assert r.gradients < 8400
+}
+
+test "a quick look says when it cannot be trusted" {
+    let funnel = "s ~ normal(0, 3)\nx[9] ~ normal(0, exp(s / 2))"
+    let m = compile(funnel, "")?
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { quick: true }) else { return assert false }
+    assert r.reach > 0.7
+    // Whole numbers have no slope to climb.
+    let d = compile("c ~ uniform_int(1, 4)\na ~ normal(c, 1)", "")?
+    assert ppl.nuts.run(mut d, ppl.nuts.Settings { quick: true }).is_none()
+}

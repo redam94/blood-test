@@ -1,0 +1,120 @@
+/// Every divergence: how many, in which chain, when, and whether the last change helped.
+namespace lab.app
+
+/// Fits of the same data to remember.
+const REMEMBERED: u64 = 12
+/// Places along a chain that can be told apart.
+const TICKS: u64 = 400
+
+/// What came of one fit.
+priv struct Tried {
+    model: str
+    plan: Plan
+    lost: u64
+    draws: u64
+    rhat: f64
+    ess: f64
+    /// The same fit in the ledger.
+    id: u64 = 0
+}
+
+priv fn share(lost: u64, draws: u64) -> str {
+    if lost == 0 { return "0 of $draws" }
+    let part = 100.0 * lost.to_f64() / std.num.max(draws, 1).to_f64()
+    "$lost of $draws (${if part < 0.01 { "under 0.01" } else { std.text.fmt_f64_fixed(part, if part < 10.0 { 2 } else { 1 }) }}%)"
+}
+
+/// Note how a fit went, to set the next one against.
+pub fn App.remember(mut a: App, draws: u64, rhat: f64, ess: f64) {
+    let kept: Vec<Tried> = []
+    let from = if a.tried.len() >= REMEMBERED { a.tried.len() + 1 - REMEMBERED } else { 0 }
+    for i in from..a.tried.len() { kept.push(a.tried[i].clone()) }
+    kept.push(Tried { model: a.model.clone(), plan: a.made, lost: a.lost.len(), draws, rhat, ess })
+    a.tried = move kept
+    a.enter()
+}
+
+/// The count, always, and the one before it if there was one.
+pub fn App.tally(a: App) -> str {
+    let n = a.tried.len()
+    if n == 0 { return "" }
+    let before = if n > 1 && a.tried[n - 2].lost + a.tried[n - 1].lost > 0 { ", against ${share(a.tried[n - 2].lost, a.tried[n - 2].draws)} in the fit before" } else { "" }
+    " Divergences: ${share(a.tried[n - 1].lost, a.tried[n - 1].draws)}$before."
+}
+
+/// What is different from the fit before.
+priv fn App.change(a: App, i: u64) -> str {
+    if i == 0 { return "First of these" }
+    let (was, now) = (a.tried[i - 1].plan, a.tried[i].plan)
+    let out: Vec<str> = []
+    if a.tried[i].model != a.tried[i - 1].model { out.push("Model edited") }
+    let names = knobs()
+    for k in 0..names.len() {
+        if k >= 6 && was.value(k) != now.value(k) {
+            out.push(chosen(k, now.value(k)).1.clone())
+        } else if was.value(k) != now.value(k) { out.push("${names[k].0} ${plainly(was.value(k))} to ${plainly(now.value(k))}") }
+    }
+    if out.len() == 0 { "Nothing" } else { std.text.join(out, ", ") }
+}
+
+/// Short amber marks along the foot of a chart 600 by 300, at these shares of its width.
+priv fn rug(xs: [f64]) -> str {
+    if xs.len() == 0 { return "" }
+    let taken = Vec.filled<bool>(TICKS, false)
+    let d = ""
+    for x in xs {
+        let bin = std.num.min((std.f64.clamp(x, 0.0, 1.0) * TICKS.to_f64()).to_u64(), TICKS - 1)
+        if taken[bin] { continue }
+        taken[bin] = true
+        d.push("M${std.text.fmt_f64_fixed(600.0 * (bin.to_f64() + 0.5) / TICKS.to_f64(), 1)} 300V278")
+    }
+    "<path class=\"rug\" d=\"$d\"/>"
+}
+
+/// Where along its own chain each divergence came, for one chain or for all of them.
+pub fn App.when(a: App, chain: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if a.labels.len() == 0 || a.chains.len() == 0 { return out }
+    let n = std.num.max(a.chains[0].len() / a.labels.len(), 1)
+    for t in a.lost {
+        if chain == NONE || t / n == chain { out.push((t % n).to_f64() / n.to_f64()) }
+    }
+    out
+}
+
+pub fn App.divergences(a: App) -> str {
+    let n = a.tried.len()
+    if n == 0 { return "" }
+    let total = a.tried[n - 1].draws
+    let each = total / a.made.chains
+    let body = if a.lost.len() == 0 {
+        "<p class=\"note\">None of the $total draws diverged, in any of the ${a.made.chains} chains.</p>"
+    } else {
+        let rows = ""
+        let most: u64 = 0
+        let which: u64 = 0
+        for c in 0..a.made.chains {
+            let at = a.when(c)
+            if at.len() > most {
+                most = at.len()
+                which = c
+            }
+            rows.push("<li><span>Chain ${c + 1}</span><svg viewBox=\"0 278 600 22\" preserveAspectRatio=\"none\" aria-hidden=\"true\">${rug(at)}</svg><span>${share(at.len(), each)}</span></li>")
+        }
+        let blame = if a.lost.len() >= 10 && most * 10 >= a.lost.len() * 7 { " Most came from chain ${which + 1}, so look at where it went." } else { "" }
+        "<ul class=\"when\">$rows</ul><p class=\"note\">First draw on the left, last on the right, with a mark where a draw diverged. That happens when a step fails to follow a sharp bend in the posterior, so the region around it is under-sampled.$blame</p>"
+    }
+    let past = if n < 2 { "" } else {
+        let rows = ""
+        for back in 0..n {
+            let i = n - 1 - back
+            let t = a.tried[i].clone()
+            let bad = if t.lost > 0 { " class=\"bad\"" } else { "" }
+            let rough = if t.rhat < 1.01 { "" } else { " class=\"bad\"" }
+            let few = if t.ess >= 400.0 { "" } else { " class=\"bad\"" }
+            rows.push("<tr><th scope=\"row\">${escape(a.fit_title(t.id))}</th><td>${escape(a.change(i))}</td><td$bad>${share(t.lost, t.draws)}</td><td$rough>${std.text.fmt_f64_fixed(t.rhat, 3)}</td><td$few>${whole(t.ess)}</td></tr>")
+        }
+        "<h3>Did the change help?</h3><div class=\"scroll past-fits\" tabindex=\"0\" role=\"region\" aria-label=\"Fits of this data\"><table><thead><tr><th scope=\"col\">Fit</th><th scope=\"col\">What changed</th><th scope=\"col\">Diverged</th><th scope=\"col\">Worst R-hat</th><th scope=\"col\">Fewest effective draws</th></tr></thead><tbody>$rows</tbody></table></div><p class=\"note\">Fits of this data since you opened it, up to the last $REMEMBERED. New data starts the list again.</p>"
+    }
+    "<section class=\"diverged\"><h3>Divergences</h3>$body$past</section>"
+}

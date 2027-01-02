@@ -1,0 +1,135 @@
+namespace ppl
+
+priv fn close(a: f64, b: f64, tol: f64) -> bool { std.f64.abs(a - b) <= tol * (1.0 + std.f64.abs(b)) }
+
+/// Expected values from scipy 1.x.
+test "log densities match scipy" {
+    let cases: Vec<(ppl.dist.Dist, f64, f64, f64, f64, f64)> = [
+        (.Normal, 1.3, 0.4, 2.1, 0.0, -1.7527126126279275),
+        (.HalfNormal, 1.3, 2.1, 0.0, 0.0, -1.1593386746983678),
+        (.StudentT, 1.3, 3.5, 0.4, 2.1, -1.8464928361144965),
+        (.Cauchy, 1.3, 0.4, 2.1, 0.0, -2.05528994301457),
+        (.HalfCauchy, 1.3, 2.1, 0.0, 0.0, -1.517934131739343),
+        (.Laplace, 1.3, 0.4, 2.1, 0.0, -1.8636559538607513),
+        (.LogNormal, 1.3, 0.4, 2.1, 0.0, -1.9253879423670255),
+        (.Exponential, 1.3, 0.7, 0.0, 0.0, -1.2666749439387324),
+        (.Gamma, 1.3, 2.5, 0.7, 0.0, -1.6928238336185135),
+        (.InvGamma, 1.3, 2.5, 0.7, 0.0, -2.6331066944175077),
+        (.Beta, 0.3, 2.5, 0.7, 0.0, -1.3591020131569618),
+        (.Uniform, 1.3, -1.0, 4.0, 0.0, -1.6094379124341003),
+        (.Bernoulli, 1.0, 0.3, 0.0, 0.0, -1.2039728043259361),
+        (.BernoulliLogit, 0.0, 0.8, 0.0, 0.0, -1.1711006659477778),
+        (.Binomial, 3.0, 10.0, 0.3, 0.0, -1.321151277766889),
+        (.BinomialLogit, 3.0, 10.0, -0.8, 0.0, -1.3235149166957303),
+        (.Poisson, 4.0, 2.7, 0.0, 0.0, -1.9050467383068121),
+        (.PoissonLog, 4.0, 1.1, 0.0, 0.0, -1.7822198542943788),
+        (.NegBinomial, 4.0, 2.7, 1.9, 0.0, -2.3324801637830483),
+    ]
+    for t in cases {
+        let (d, y, a, b, c, want) = t
+        let memo = ppl.dist.Memos {}
+        let got = d.part(y, a, b, c, mut memo).lp + d.constant(y, a)
+        assert close(got, want, 0.0000000000001)
+    }
+}
+
+test "gamma functions match scipy" {
+    let cases: Vec<(f64, f64, f64)> = [
+        (0.01, 4.599479878042022, -100.56088545786868),
+        (0.5, 0.5723649429247, -1.9635100260214235),
+        (1.0, 0.0, -0.5772156649015329),
+        (3.7, 1.428072326665388, 1.1671535393615113),
+        (42.0, 114.03421178146169, 3.725717617937282),
+        (12345.6, 103959.18506616844, 9.421014502465397),
+    ]
+    for t in cases {
+        assert close(ppl.special.lgamma(t.0), t.1, 0.0000000000001)
+        assert close(ppl.special.digamma(t.0), t.2, 0.0000000000001)
+    }
+    assert close(ppl.special.probit(0.975), 1.959963984540054, 0.000000002)
+}
+
+const DATA: str = "y,x,k,n,w,g,s\n0.4,1.2,3,9,1,a,2\n1.9,-0.3,0,4,0,b,5\n0.7,0.8,5,5,1,a,1\n2.2,0.1,2,7,0,c,0\n1.1,-1.4,1,3,1,b,3\n"
+
+/// Compare the gradient with central differences at several points.
+priv fn check_gradient(src: str) -> bool fails { Bad } {
+    let m = compile(src, DATA)?
+    let n = m.graph.size
+    let rng = ppl.nuts.Rng.new(7)
+    let grad = Vec.filled<f64>(n, 0.0)
+    let unused = Vec.filled<f64>(n, 0.0)
+    for _ in 0..8 {
+        let q: Vec<f64> = []
+        for _ in 0..n { q.push(2.0 * rng.uniform() - 1.0) }
+        let lp = m.graph.gradient(q, mut grad)
+        if !std.f64.is_finite(lp) { return false }
+        for i in 0..n {
+            let keep = q[i]
+            q[i] = keep + 0.00001
+            let up = m.graph.gradient(q, mut unused)
+            q[i] = keep - 0.00001
+            let down = m.graph.gradient(q, mut unused)
+            q[i] = keep
+            if !close(grad[i], (up - down) / 0.00002, 0.000001) { return false }
+        }
+    }
+    true
+}
+
+test "gradients of every operation match finite differences" {
+    for e in [
+        "a + x", "x - a", "a * x", "x / (2 + a)", "a / (3 + x)", "(2 + a) ^ x", "(3 + x) ^ a", "-a * x", "exp(a * x)", "log(3 + a + x)",
+        "sqrt(3 + a * x)", "square(a + x)", "(a + x) ^ 3", "abs(a + 10 * x)", "logistic(a * x)", "log1p(square(a) + square(x))",
+        "tanh(a * x)", "sin(a * x)", "cos(a * x)", "t[g] * x + t[g]", "x * sum(t)", "x * mean(t)", "x * sd(t)", "x + max(t)", "x * sum(a * x)",
+        "adstock(x, logistic(a))", "adstock(x * a, 0.5)", "adstock(exp(a * x), logistic(a))", "standardize(exp(a * x))", "a * a * x + a",
+        "x * min(a * x)", "x * quantile(a * x + t[g], 0.3)", "mean(a * x, g)[g] * x", "sum(t[g] * x, g)[g]", "sd(exp(a * x), w)[w]", "min(a * x, g)[g] + max(a * x, g)[g]", "x * quantile(t[g] * x, 0.5, g)[g]", "a * mean(x, g)[g]",
+    ] {
+        assert check_gradient("a ~ normal(0, 1)\nt[g] ~ normal(0, 1)\ny ~ normal($e, 1.5)\n")?
+    }
+}
+
+test "gradients of every distribution match finite differences" {
+    let head = "a ~ normal(0, 1)\nb ~ normal(0, 1)\np = exp(a)\nr = exp(b + 0.1 * x)\nm = a + b * x\n"
+    for s in [
+        "y ~ normal(m, p)", "y ~ normal(m, r)", "y ~ normal(a, p)", "y ~ half_normal(r)", "y ~ student_t(p + 1, m, r)", "y ~ cauchy(m, r)",
+        "y ~ half_cauchy(r)", "y ~ laplace(m, r)", "y ~ lognormal(m, r)", "y ~ exponential(r)", "y ~ gamma(p, r)", "y ~ inv_gamma(p, r)",
+        "y / 3 ~ beta(p, r)", "y ~ uniform(0, 3)", "w ~ bernoulli(logistic(m))", "w ~ bernoulli_logit(m)", "k ~ binomial(n, logistic(m))",
+        "k ~ binomial_logit(n, m)", "s ~ poisson(r)", "s ~ poisson_log(m)", "s ~ neg_binomial(r, p)",
+    ] {
+        assert check_gradient("$head$s\n")?
+    }
+}
+
+test "gradients through priors match finite differences" {
+    for s in [
+        "v ~ normal(p, r)", "v ~ half_normal(r)", "v ~ student_t(r, p, r)", "v ~ cauchy(p, r)", "v ~ half_cauchy(r)", "v ~ laplace(p, r)",
+        "v ~ lognormal(p, r)", "v ~ exponential(r)", "v ~ gamma(r, r)", "v ~ inv_gamma(r, r)", "v ~ beta(r, r)", "v ~ uniform(-2, 3)",
+        "v[g] ~ normal(p, r)", "v[g] ~ normal(p, r) noncentered", "v[g] ~ gamma(r, r)", "v[g] ~ beta(r, r)", "v[g] ~ uniform(1, 2)", "v[g] ~ student_t(3, p, r)",
+    ] {
+        let use = if std.text.contains(s, "[g]") { "v[g]" } else { "v" }
+        assert check_gradient("p ~ normal(0, 1)\nr ~ half_normal(1)\n$s\ny ~ normal($use * x, 1)\n")?
+    }
+}
+
+test "a gradient allocates nothing" {
+    let m = compile("a ~ normal(0, 1)\nt[g] ~ normal(a, 1)\nr ~ half_normal(1)\ny ~ student_t(4, t[g] * x + adstock(x, 0.5), r)\nw ~ bernoulli_logit(a * x)\n(b[g], c[g]) ~ multi_normal((a, 0), r, lkj(2))\nk ~ poisson_log(b[g] + c[g] * x)\n", DATA)?
+    let q = Vec.filled<f64>(m.graph.size, 0.3)
+    let grad = Vec.filled<f64>(m.graph.size, 0.0)
+    let before = std.perf.heap_allocs()
+    for _ in 0..50 { let _ = m.graph.gradient(q, mut grad) }
+    assert std.perf.heap_allocs() == before
+}
+
+test "a remembered logarithm never outlives its input" {
+    let kept = ppl.dist.Memos {}
+    let rows: [(f64, f64, f64, f64); 4] = [(1.0, 0.5, 2.0, 1.0), (3.0, 0.5, 0.7, 1.0), (3.0, 4.0, 0.7, 2.5), (1.0, 0.5, 2.0, 1.0)]
+    for (y, a, b, c) in rows {
+        for d in [ppl.dist.Dist.Normal, ppl.dist.Dist.HalfNormal, ppl.dist.Dist.LogNormal, ppl.dist.Dist.Poisson, ppl.dist.Dist.StudentT] {
+            let fresh = ppl.dist.Memos {}
+            let want = d.part(y, a, b, c, mut fresh)
+            let got = d.part(y, a, b, c, mut kept)
+            assert got.lp == want.lp
+            assert got.a == want.a
+        }
+    }
+}

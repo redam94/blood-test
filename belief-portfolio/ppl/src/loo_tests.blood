@@ -1,0 +1,137 @@
+namespace ppl
+
+/// The log likelihood two ways: from the record, and as what the data adds to the priors' density.
+priv fn agrees(src: str, csv: str, spots: u64) fails { Bad } {
+    let full = compile(src, csv)?
+    let bare = compile_prior(src, csv)?
+    let r = ppl.nuts.Rng.new(11)
+    let record = full.outline()
+    assert record.on
+    assert record.spots.len() == spots
+    for _ in 0..5u64 {
+        let q: Vec<f64> = []
+        for _ in 0..full.graph.size { q.push(0.4 * r.normal()) }
+        let g = Vec.filled<f64>(full.graph.size, 0.0)
+        let out: Vec<f64> = []
+        full.report(q, mut out)
+        let want = full.graph.gradient(q, mut g) - bare.graph.gradient(q, mut g)
+        let told: Vec<f64> = []
+        full.tell(record, mut told)
+        assert told.len() == record.width()
+        assert std.f64.abs(told[1] - want) < 0.00000001 * (1.0 + std.f64.abs(want))
+        if spots > 0 {
+            let sum: f64 = 0.0
+            for x in told[2..told.len()] { sum += x }
+            assert std.f64.abs(sum - want) < 0.00000001 * (1.0 + std.f64.abs(want))
+        }
+    }
+}
+
+test "each value's share adds up to the whole likelihood" {
+    let csv = "y,x,n,k,g,u,s,t\n1.5,0.2,3,1,a,0.3,0.2,0.8\n2.5,1.1,5,0,b,0.6,0.5,0.5\n0.5,-0.4,2,2,a,0.2,0.4,0.6\n3.1,0.9,9,1,b,0.9,0.7,0.3\n"
+    for line in [
+        "y ~ normal(a + b * x, 1.3)", "y ~ student_t(4, a, 2)", "y ~ cauchy(a, 1)", "y ~ laplace(a, 2)", "y ~ lognormal(a, 1)", "y ~ exponential(exp(a))", "y ~ gamma(2, exp(a))", "y ~ inv_gamma(3, exp(a))",
+        "u ~ beta(exp(a), 2)", "k ~ poisson(exp(a))", "k ~ poisson_log(a)", "k ~ neg_binomial(exp(a), 2)", "k ~ binomial(n, logistic(a))", "k ~ binomial_logit(n, a + b)",
+        "k ~ mixture([0.3, 0.7], point(0), poisson(exp(a)))", "y ~ mixture([1, 3], normal(a, 1), normal(b, 2))", "n ~ categorical([1, 2, 3, 1, 1, 1, 1, 1, exp(a)])",
+        "log(y) ~ normal(a, 1)", "(y, x) ~ multi_normal((a, b), (1, 2), lkj(2))", "[y, x] ~ multi_normal([a, b], [[2, 0.3], [0.3, 1]])", "[y, x] ~ multi_student_t(5, [a, b], [[2, 0.3], [0.3, 1]])",
+        "[n, k] ~ multinomial([exp(a), 1])", "[s, t] ~ dirichlet([exp(a), 2])", "y ~ normal(a, 1)\nx ~ normal(b, 1)",
+    ] {
+        agrees("a ~ normal(0, 1)\nb ~ normal(0, 1)\n$line", csv, if line.ends_with("normal(b, 1)") { 8 } else { 4 })?
+    }
+    agrees("a ~ normal(0, 1)\ny ~ multi_normal(a, kernel(x, exp_quad(1, 1) + white(1)))", csv, 0)?
+}
+
+test "blank cells are not left out twice" {
+    let csv = "y,x,z\n1.5,0.2,1\n,1.1,2\n0.5,,3\n3.1,0.9,4\n"
+    agrees("a ~ normal(0, 1)\ny ~ normal(a, 1)", csv, 3)?
+    agrees("a ~ normal(0, 1)\nz ~ normal(a, 1)", csv, 4)?
+}
+
+test "too many rows, or rows that hang together, are said to be so" {
+    let m = compile("a ~ normal(0, 1)\ny ~ multi_normal(a, kernel(x, exp_quad(1, 1) + white(1)))", "y,x\n1,1\n2,2\n")?
+    assert std.text.contains(m.outline().why, "one draw across all of its rows")
+    let csv = "y\n"
+    for i in 0..MAX_POINTS + 1 { csv.push("${i % 7}\n") }
+    let big = compile("a ~ normal(0, 1)\ny ~ normal(a, 1)", csv)?
+    let r = big.outline()
+    assert !r.on && r.width() == 0 && std.text.contains(r.why, "more than 5000")
+}
+
+test "leaving a row out agrees with fitting without it" {
+    // A normal mean with known spread, where every left-out density has a closed form.
+    let ys: [f64] = [1.0, 2.0, 3.0, 2.0, 4.0, 0.5, 2.5, 6.0]
+    let csv = "y\n"
+    for y in ys { csv.push("$y\n") }
+    let all: Vec<f64> = []
+    let width: u64 = 0
+    for c in 1..=4 {
+        let m = compile("mu ~ normal(0, 2)\ny ~ normal(mu, 1.5)", csv)?
+        width = m.outline().width()
+        let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: c, draws: 4000 }) else { return assert false }
+        for x in r.records { all.push(x) }
+    }
+    let s = ppl.loo.score(all, width)
+    let want: f64 = 0.0
+    for i in 0..ys.len() {
+        let (precision, pull): (f64, f64) = (0.25, 0.0)
+        for j in 0..ys.len() {
+            if j == i { continue }
+            precision += 1.0 / 2.25
+            pull += ys[j] / 2.25
+        }
+        let (mean, spread) = (pull / precision, std.f64.sqrt(1.0 / precision + 2.25))
+        let z = (ys[i] - mean) / spread
+        let lp = -0.5 * z * z - std.f64.ln(spread) - ppl.special.LN_SQRT_2PI
+        assert std.f64.abs(s.each[i] - lp) < 0.03
+        want += lp
+    }
+    assert std.f64.abs(s.total - want) < 0.06
+    assert s.size > 0.5 && s.size < 1.5
+}
+
+test "a prior that fights the data is noticed" {
+    for t in [("mu ~ normal(0, 100)", false), ("mu ~ normal(10, 0.5)", true)] {
+        let m = compile("${t.0}\ny ~ normal(mu, 1)", "y\n1\n2\n3\n2\n")?
+        let width = m.outline().width()
+        let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { draws: 4000 }) else { return assert false }
+        let n = r.records.len() / width
+        assert n == 4000
+        let found: Vec<f64> = []
+        for part in 0..2u64 {
+            let lp: Vec<f64> = []
+            for i in 0..n { lp.push(r.records[i * width + part]) }
+            let .Some((up, down)) = ppl.loo.nudged(lp) else { return assert false }
+            found.push(ppl.loo.sensitivity(r.draws, up, down))
+        }
+        assert (found[0] > 0.05) == t.1
+        assert found[1] > 0.05
+    }
+}
+
+test "models are weighted by the blend that predicts best" {
+    // Each is right about its own half.
+    let half = ppl.loo.stacked([[-1.0f64, -1.0, -5.0, -5.0], [-5.0f64, -5.0, -1.0, -1.0]])
+    assert std.f64.abs(half[0] - 0.5) < 0.000001
+    // The same model twice shares what it earns, and one that is worse everywhere gets nothing.
+    let three = ppl.loo.stacked([[-1.0f64, -2.0, -1.5], [-1.0f64, -2.0, -1.5], [-9.0f64, -9.0, -9.0]])
+    assert std.f64.abs(three[0] - 0.5) < 0.000001 && three[2] < 0.000001
+    // Against trying every weight.
+    let r = ppl.nuts.Rng.new(4)
+    let a: Vec<f64> = []
+    let b: Vec<f64> = []
+    for _ in 0..60 {
+        a.push(-1.0 - std.f64.abs(r.normal()))
+        b.push(-1.2 - 0.8 * std.f64.abs(r.normal()))
+    }
+    let (best, place) = (-std.f64.INFINITY, 0.0f64)
+    for s in 0..1001u64 {
+        let w = s.to_f64() / 1000.0
+        let sum: f64 = 0.0
+        for i in 0..60u64 { sum += std.f64.ln(w * std.f64.exp(a[i]) + (1.0 - w) * std.f64.exp(b[i])) }
+        if sum > best {
+            best = sum
+            place = w
+        }
+    }
+    assert std.f64.abs(ppl.loo.stacked([a, b])[0] - place) < 0.002
+}

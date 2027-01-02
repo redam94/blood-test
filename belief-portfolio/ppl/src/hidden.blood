@@ -1,0 +1,103 @@
+/// A state nobody sees that moves from row to row, and outcomes that depend on it.
+///
+/// Every path through the states is counted, so none has to be sampled: once forward and once back along
+/// the rows gives the density, its slopes, and how likely each state was in each row.
+namespace ppl.hidden
+
+const NONE: u64 = ppl.graph.NONE
+
+/// One pass over the rows. Kept between passes, so that a gradient asks for no memory.
+@derive(std.Default)
+pub struct Pass {
+    /// How likely each row's outcome is in each state, against the best state for that row.
+    pub likely: Vec<f64> = []
+    /// Log of what each row was measured against.
+    pub best: Vec<f64> = []
+    /// Slopes of the log density of each row in each state.
+    pub bits: Vec<ppl.dist.Part> = []
+    /// Chance of each state from the rows before, and with this row as well.
+    pub ahead: Vec<f64> = []
+    pub sofar: Vec<f64> = []
+    /// What the rows after say about each state.
+    pub after: Vec<f64> = []
+    /// Log density of each row given the ones before it.
+    pub says: Vec<f64> = []
+}
+
+pub fn Pass.room(mut p: Pass, n: u64, k: u64) {
+    if p.best.len() < n {
+        p.best = Vec.filled<f64>(n, 0.0)
+        p.says = Vec.filled<f64>(n, 0.0)
+    }
+    if p.likely.len() < n * k {
+        p.likely = Vec.filled<f64>(n * k, 0.0)
+        p.ahead = Vec.filled<f64>(n * k, 0.0)
+        p.sofar = Vec.filled<f64>(n * k, 0.0)
+        p.after = Vec.filled<f64>(n * k, 0.0)
+        p.bits = Vec.filled<ppl.dist.Part>(n * k, ppl.dist.Part { lp: 0.0 })
+    }
+}
+
+priv fn total(xs: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for x in xs { sum += x }
+    sum
+}
+
+/// Go through the rows. `before` holds the row before each in its own series, or `NONE` where one starts. `likely` and
+/// `best` are already filled in. Returns the log density.
+pub fn Pass.forward(mut p: Pass, n: u64, k: u64, start: [f64], move_: [f64], before: [u64]) -> f64 {
+    let lp: f64 = 0.0
+    for x in start { if !(x >= 0.0) { return -std.f64.INFINITY } }
+    for x in move_ { if !(x >= 0.0) { return -std.f64.INFINITY } }
+    let first = total(start)
+    for i in 0..n {
+        let here = i * k
+        if before[i] == NONE {
+            for j in 0..k { p.ahead[here + j] = start[j] / first }
+        } else {
+            for j in 0..k { p.ahead[here + j] = 0.0 }
+            for a in 0..k {
+                let w = p.sofar[before[i] * k + a] / total(move_[a * k..(a + 1) * k])
+                for j in 0..k { p.ahead[here + j] += w * move_[a * k + j] }
+            }
+        }
+        let sum: f64 = 0.0
+        for j in 0..k {
+            p.sofar[here + j] = p.ahead[here + j] * p.likely[here + j]
+            sum += p.sofar[here + j]
+        }
+        if !(sum > 0.0) { return -std.f64.INFINITY }
+        for j in 0..k { p.sofar[here + j] /= sum }
+        p.says[i] = std.f64.ln(sum) + p.best[i]
+        lp += p.says[i]
+    }
+    lp
+}
+
+/// Come back through the rows after `forward`. Fills `after`, scaled so that it times `sofar` is the chance of each state
+/// given every row. With `slopes`, also adds the slopes along the chances of moving.
+pub fn Pass.back(mut p: Pass, n: u64, k: u64, move_: [f64], before: [u64], mut slopes: [f64]) {
+    for i in 0..n * k { p.after[i] = 1.0 }
+    let i = n
+    while i > 0 {
+        i -= 1
+        let past = before[i]
+        if past == NONE { continue }
+        let scale = std.f64.exp(p.best[i] - p.says[i])
+        for a in 0..k {
+            let row = total(move_[a * k..(a + 1) * k])
+            let sum: f64 = 0.0
+            for j in 0..k {
+                let on = p.likely[i * k + j] * p.after[i * k + j] * scale
+                sum += move_[a * k + j] * on
+                if slopes.len() > 0 { slopes[a * k + j] += p.sofar[past * k + a] * on / row }
+            }
+            p.after[past * k + a] = sum / row
+            if slopes.len() > 0 {
+                let back = p.sofar[past * k + a] * sum / (row * row)
+                for j in 0..k { slopes[a * k + j] -= back }
+            }
+        }
+    }
+}

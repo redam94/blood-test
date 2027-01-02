@@ -1,0 +1,119 @@
+namespace ppl
+
+priv fn gap_close(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 0.000000001 * (1.0 + std.f64.abs(b)) }
+
+priv fn gap_normal(y: f64, mean: f64, sd: f64) -> f64 { -0.9189385332046727 - std.f64.ln(sd) - 0.5 * (y - mean) * (y - mean) / (sd * sd) }
+
+priv fn gap_message(src: str, csv: str) -> str {
+    try {
+        let _ = compile(src, csv)?
+        ""
+    } catch { Bad { message, .. } => message }
+}
+
+/// The log density and gradient at `q`.
+priv fn gap_score(src: str, csv: str, q: [f64]) -> Vec<f64> fails { Bad } {
+    let m = compile(src, csv)?
+    assert m.graph.size == q.len()
+    let out = Vec.filled<f64>(q.len(), 0.0)
+    let lp = m.graph.gradient(q, mut out)
+    out.push(lp)
+    out
+}
+
+test "a blank outcome counts for nothing in the fit" {
+    let q: Vec<f64> = [0.4, -0.7, 0.2]
+    let model = "a ~ normal(0, 1)\nt[g] ~ normal(0, 1)\n"
+    for line in ["y ~ normal(a + x * t[g], 2)", "y ~ student_t(4, a + x * t[g], 2)", "y ~ poisson_log(a + x * t[g])", "y ~ binomial_logit(9, a + x * t[g])"] {
+        let gappy = gap_score("$model$line", "g,x,y\nu,1,3\nv,2,\nv,3,5\nu,4,NA\n", q)?
+        let whole = gap_score("$model$line", "g,x,y\nu,1,3\nv,3,5\n", q)?
+        for i in 0..4 { assert gap_close(gappy[i], whole[i]) }
+    }
+}
+
+test "rows keep their place around a blank outcome" {
+    // The dark third week still passes carryover to the fourth.
+    let m = compile("a ~ normal(0, 1)\ny ~ normal(a * adstock(x, 0.5), 1)", "x,y\n1,1\n2,2\n4,\n0,3\n")?
+    let grad: Vec<f64> = [0.0]
+    let lp = m.graph.gradient([1.0], mut grad)
+    let want = -4.0 * 0.9189385332046727 - 0.5 - 0.5 * 0.0 - 0.5 * 0.25 - 0.5 * 0.140625
+    assert gap_close(lp, want)
+}
+
+test "a blank predictor with a model becomes a parameter" {
+    let m = compile("m ~ normal(0, 1)\nx ~ normal(m, 2)\ny ~ normal(3 * x, 1)", "x,y\n1,1\n,2\n3,4\n")?
+    assert m.labels == ["m", "x[row 2]"]
+    let grad = Vec.filled<f64>(2, 0.0)
+    let got = m.graph.gradient([0.5, 0.6], mut grad)
+    assert gap_close(got, gap_normal(0.5, 0.0, 1.0) + gap_normal(1.0, 0.5, 2.0) + gap_normal(0.6, 0.5, 2.0) + gap_normal(3.0, 0.5, 2.0) + gap_normal(1.0, 3.0, 1.0) + gap_normal(2.0, 1.8, 1.0) + gap_normal(4.0, 9.0, 1.0))
+    assert gap_close(grad[1], (0.5 - 0.6) / 4.0 + 3.0 * (2.0 - 1.8))
+}
+
+test "filled values stay inside their support" {
+    let cases: Vec<(str, f64, f64)> = [("half_normal(1)", 0.0, 1000000.0), ("beta(2, 2)", 0.0, 1.0), ("uniform(0.1, 0.9)", 0.1, 0.9), ("lognormal(0, 1)", 0.0, 1000000.0)]
+    for t in cases {
+        let m = compile("x ~ ${t.0}\na ~ normal(0, 1)\ny ~ normal(a * x, 1)", "x,y\n0.5,1\n,2\n")?
+        let zs: Vec<f64> = [-3.0, 0.0, 3.0]
+        for z in zs {
+            let out: Vec<f64> = []
+            m.report([z, 0.0], mut out)
+            assert out[1] > t.1 && out[1] < t.2
+        }
+    }
+}
+
+test "blanks that cannot be handled are explained" {
+    let csv = "g,x,y,k,e\na,1,1,2,\n,,2,NA,\nb,3,3,1,\n"
+    for t in [
+        ("a ~ normal(0, 1)\ny ~ normal(a * x, 1)", "x is blank in 1 row, first in data row 2"),
+        ("t[g] ~ normal(0, 1)", "g is blank in data row 2"),
+        ("t[k] ~ normal(0, 1)", "k is blank in data row 2"),
+        ("a ~ normal(0, 1)\ne ~ normal(a, 1)", "e has no values"),
+        ("a ~ normal(0, 1)\nlog(x) ~ normal(a, 1)", "x is blank"),
+        ("x ~ normal(0, 1)\nx ~ normal(0, 2)\n", "already has a model"),
+    ] {
+        let got = gap_message(t.0, csv)
+        if !std.text.contains(got, t.1) { let _ = dbg(got.clone()) }
+        assert std.text.contains(got, t.1)
+    }
+}
+
+test "a column nobody uses may have blanks" {
+    let m = compile("a ~ normal(0, 1)\ny ~ normal(a, 1)", "y,note\n1,\n2,fine\n")?
+    assert m.graph.size == 1
+}
+
+test "a row of nothing but tabs keeps its place" {
+    for sep in [",", "\t"] {
+        let m = compile("a ~ normal(0, 1)\ny ~ normal(a, 1)", std.text.replace("x,y\n4,4\n,\n0,1\n,\n,\n", ",", sep))?
+        // Tab-only lines at the very end are what spreadsheets leave behind.
+        assert m.rows == (if sep == "," { 5 } else { 3 })
+        assert m.sites[0].blanks[0] == 1
+    }
+}
+
+test "a quoted space is blank" {
+    let m = compile("a ~ normal(0, 1)\ny ~ normal(a, 1)", "y\n1\n\" \"\n2\n")?
+    assert m.sites[0].blanks == [1]
+}
+
+test "a blank inside an expression on the left says what works" {
+    assert std.text.contains(gap_message("a ~ normal(0, 1)\nlog(y) ~ normal(a, 1)", "y\n1\nNA\n"), "on the left by itself")
+}
+
+test "filled blanks are listed after everything else" {
+    let m = compile("x ~ normal(0, 1)\na ~ normal(0, 1)\ny ~ normal(a * x, 1)", "x,y\n1,1\n,2\n")?
+    assert m.labels == ["a", "x[row 2]"]
+    let out: Vec<f64> = []
+    m.report([0.25, 0.75], mut out)
+    assert out == [0.75, 0.25]
+}
+
+test "a file from a spreadsheet keeps its quoted commas" {
+    let t = Table.parse("shop,note,sales\n\"Leeds, North\",\"said \"\"yes\"\"\",3\nYork,,4\n")?
+    assert t.columns[0].text == ["Leeds, North", "York"]
+    assert t.columns[1].text[0] == "said \"yes\""
+    assert t.columns[2].numbers == [3.0, 4.0]
+    let s = Table.parse("a;b\n1;2\n")?
+    assert s.columns[1].numbers == [2.0]
+}

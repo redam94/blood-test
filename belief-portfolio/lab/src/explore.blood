@@ -1,0 +1,360 @@
+/// A look at the data before any model: what the outcome is like, what goes with it, which columns
+/// repeat each other and where the blanks are.
+namespace lab.app
+
+const TILES: u64 = 12
+const GRID: u64 = 10
+
+/// How strongly a column goes with the outcome, from 0 to 1, and which way.
+@derive(Copy)
+priv struct Tie { i: u64, strength: f64, slope: f64, sure: bool, bends: bool }
+
+/// How many standard errors from nothing a pattern must be. Many columns get tried, so it is strict.
+const CLEAR: f64 = 2.8
+
+priv fn by_first(mut xs: Vec<(f64, u64)>) {
+    std.slice.sort_unstable_by(mut xs, { (p: (f64, u64), q: (f64, u64)) -> Ordering => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } })
+}
+
+/// Places in order from 1, with ties sharing their average.
+priv fn ranks(xs: [f64]) -> Vec<f64> {
+    let order: Vec<(f64, u64)> = []
+    for i in 0..xs.len() { order.push((xs[i], i)) }
+    by_first(mut order)
+    let out = Vec.filled<f64>(xs.len(), 0.0)
+    let i: u64 = 0
+    while i < order.len() {
+        let j = i
+        while j < order.len() && order[j].0 == order[i].0 { j += 1 }
+        for k in i..j { out[order[k].1] = (i + j + 1).to_f64() / 2.0 }
+        i = j
+    }
+    out
+}
+
+priv fn correlation(xs: [f64], ys: [f64]) -> f64 {
+    let (mx, sx) = mean_sd(xs)
+    let (my, sy) = mean_sd(ys)
+    if xs.len() < 3 || !(sx > 0.0 && sy > 0.0) { return 0.0 }
+    let r: f64 = 0.0
+    for k in 0..xs.len() { r += (xs[k] - mx) * (ys[k] - my) / (xs.len() - 1).to_f64() / sx / sy }
+    r
+}
+
+/// How much of the spread in `ys` lies between groups, less what chance alone would give, and how
+/// many standard errors that is from nothing.
+priv fn between(groups: [u64], most: u64, ys: [f64]) -> (f64, f64) {
+    let n = ys.len()
+    let used = Vec.filled<bool>(most, false)
+    let count: u64 = 0
+    for g in groups {
+        if !used[g] { count += 1 }
+        used[g] = true
+    }
+    if count < 2 || n <= count { return (0.0, 0.0) }
+    let (mean, sd) = mean_sd(ys)
+    if !(sd > 0.0) { return (0.0, 0.0) }
+    let sum = Vec.filled<f64>(most, 0.0)
+    let size = Vec.filled<f64>(most, 0.0)
+    for i in 0..n {
+        sum[groups[i]] += ys[i]
+        size[groups[i]] += 1.0
+    }
+    let inside: f64 = 0.0
+    for i in 0..n {
+        let gap = ys[i] - sum[groups[i]] / size[groups[i]]
+        inside += gap * gap
+    }
+    let left = inside / (n - count).to_f64() / (sd * sd)
+    // An F test, by the Wilson-Hilferty approximation, which allows for the number of groups.
+    let (d1, d2) = ((count - 1).to_f64(), (n - count).to_f64())
+    let rest = std.f64.max(inside / (sd * sd * (n - 1).to_f64()), 0.000000000001)
+    let f = std.f64.max(1.0 - rest, 0.0) / d1 / (rest / d2)
+    let (e1, e2) = (2.0 / (9.0 * d1), 2.0 / (9.0 * d2))
+    let root = std.f64.pow(f, 1.0 / 3.0)
+    let z = ((1.0 - e2) * root - (1.0 - e1)) / std.f64.sqrt(e2 * root * root + e1)
+    (std.f64.sqrt(std.f64.clamp(1.0 - left, 0.0, 1.0)), z)
+}
+
+/// Rows where both columns hold a number.
+priv fn both(xs: [f64], ys: [f64]) -> (Vec<f64>, Vec<f64>) {
+    let a: Vec<f64> = []
+    let b: Vec<f64> = []
+    for i in 0..std.num.min(xs.len(), ys.len()) {
+        if !std.f64.is_finite(xs[i]) || !std.f64.is_finite(ys[i]) { continue }
+        a.push(xs[i])
+        b.push(ys[i])
+    }
+    (a, b)
+}
+
+/// The average of `ys` in up to 10 even slices along `xs`.
+priv fn steps(xs: [f64], ys: [f64]) -> (Vec<f64>, Vec<f64>) {
+    let order: Vec<(f64, u64)> = []
+    for i in 0..xs.len() { order.push((xs[i], i)) }
+    by_first(mut order)
+    let n = order.len()
+    let slices = std.num.min(n / 6, 10)
+    let px: Vec<f64> = []
+    let py: Vec<f64> = []
+    let from: u64 = 0
+    for s in 0..slices {
+        let to = (s + 1) * n / slices
+        // Rows with the same value stay together.
+        while to < n && to > 0 && order[to].0 == order[to - 1].0 { to += 1 }
+        if to <= from { continue }
+        let (x, y) = (0.0f64, 0.0f64)
+        for k in from..to {
+            x += order[k].0 / (to - from).to_f64()
+            y += ys[order[k].1] / (to - from).to_f64()
+        }
+        px.push(x)
+        py.push(y)
+        from = to
+    }
+    (px, py)
+}
+
+/// How column `i` goes with column `y`, if the two can be compared at all.
+pub fn App.tie(a: App, i: u64, y: u64) -> Option<Tie> {
+    let c = a.table.columns[i]
+    let ys = a.table.columns[y].numbers.clone()
+    if c.numbers.len() == 0 {
+        let (names, _, index) = levels(c)
+        if names.len() < 2 || names.len() > MAX_LEVELS || names.len() * 2 > a.table.rows { return .None }
+        let groups: Vec<u64> = []
+        let kept: Vec<f64> = []
+        for r in 0..ys.len() {
+            if !std.f64.is_finite(ys[r]) { continue }
+            groups.push(index[r])
+            kept.push(ys[r])
+        }
+        let (strength, z) = between(groups, names.len(), ranks(kept))
+        return .Some(Tie { i, strength, slope: 0.0, sure: z > CLEAR && strength >= 0.1, bends: false })
+    }
+    let (px, py) = both(c.numbers, ys)
+    if px.len() < 5 { return .None }
+    let (rx, ry) = (ranks(px), ranks(py))
+    let slope = correlation(rx, ry)
+    let slices = std.num.min(px.len() / 6, 6)
+    let bent: f64 = 0.0
+    let bend = false
+    if slices >= 3 {
+        let groups: Vec<u64> = []
+        for r in rx { groups.push(std.num.min(((r - 1.0) / px.len().to_f64() * slices.to_f64()).to_u64(), slices - 1)) }
+        let (much, z) = between(groups, slices, ry)
+        bent = much
+        bend = z > CLEAR && std.f64.abs(slope) < 0.7 * bent
+    }
+    let strength = if bend { bent } else { std.f64.abs(slope) }
+    let straight = std.f64.abs(slope) * std.f64.sqrt((px.len() - 1).to_f64()) > CLEAR
+    .Some(Tie { i, strength, slope, sure: (straight || bend) && strength >= 0.1, bends: bend })
+}
+
+/// For putting ties in order: the ones that chance could explain come last.
+priv fn weight(t: Tie) -> f64 { t.strength + (if t.sure { 1.0 } else { 0.0 }) }
+
+pub fn App.tile(a: App, t: Tie, y: u64) -> str {
+    let c = a.table.columns[t.i]
+    let ys = a.table.columns[y].numbers.clone()
+    let (y0, y1) = ends(ys)
+    let px: Vec<f64> = []
+    let py: Vec<f64> = []
+    let body = ""
+    let step = ys.len() / 400 + 1
+    if c.numbers.len() == 0 {
+        // Groups in order of their average, which shows a pattern that the alphabet hides.
+        let (names, _, index) = levels(c)
+        let sum = Vec.filled<f64>(names.len(), 0.0)
+        let size = Vec.filled<f64>(names.len(), 0.0)
+        for r in 0..ys.len() {
+            if !std.f64.is_finite(ys[r]) { continue }
+            sum[index[r]] += ys[r]
+            size[index[r]] += 1.0
+        }
+        let order: Vec<(f64, u64)> = []
+        for k in 0..names.len() { order.push((if size[k] > 0.0 { sum[k] / size[k] } else { y0 }, k)) }
+        by_first(mut order)
+        let spot = Vec.filled<f64>(names.len(), 0.0)
+        for k in 0..order.len() { spot[order[k].1] = (k.to_f64() + 0.5) / names.len().to_f64() }
+        for r in 0..ys.len() {
+            if r % step != 0 { continue }
+            px.push(spot[index[r]] + 0.6 / names.len().to_f64() * (std.f64.fract(r.to_f64() * 0.618) - 0.5))
+            py.push(place(ys[r], y0, y1))
+        }
+        for k in 0..order.len() {
+            let w = 0.4 / names.len().to_f64()
+            let x = (k.to_f64() + 0.5) / names.len().to_f64()
+            let h = place(order[k].0, y0, y1)
+            body.push(line([x - w, x + w], [h, h], "trend"))
+        }
+    } else {
+        let (x0, x1) = ends(c.numbers)
+        for r in 0..ys.len() {
+            if r % step != 0 { continue }
+            px.push(place(c.numbers[r], x0, x1))
+            py.push(place(ys[r], y0, y1))
+        }
+        let (kx, ky) = both(c.numbers, ys)
+        let (sx, sy) = steps(kx, ky)
+        for k in 0..sx.len() {
+            sx[k] = place(sx[k], x0, x1)
+            sy[k] = place(sy[k], y0, y1)
+        }
+        if sx.len() > 1 { body.push(line(sx, sy, "trend")) }
+    }
+    let told = if !t.sure { "no clear pattern" } else if c.numbers.len() == 0 { "differs by group" } else if t.bends { "bends" } else if t.slope > 0.0 { "rises together" } else { "falls as it rises" }
+    "<li><button type=\"button\" id=\"tile${t.i}\" data-act=\"plot-x\" data-n=\"${t.i}\" aria-pressed=\"${a.plot_x == t.i}\" data-faint=\"${!t.sure}\"><code>${escape(c.name)}</code><svg viewBox=\"0 0 600 300\" preserveAspectRatio=\"none\" aria-hidden=\"true\">${dots(px, py, "dot")}$body</svg><span>$told</span></button></li>"
+}
+
+/// The outcome by itself: its shape, its middle half and every row.
+pub fn App.cloud(a: App, y: u64) -> str {
+    let c = a.table.columns[y]
+    let sorted: Vec<f64> = []
+    for x in c.numbers {
+        if std.f64.is_finite(x) { sorted.push(x) }
+    }
+    let name = c.name.clone()
+    if sort_of(c) == .YesNo { return "<p class=\"note\">${escape(name)} is yes or no: ${figure(100.0 * mean_sd(sorted).0)}% are ones.</p>" }
+    if sorted.len() < 3 { return "" }
+    std.slice.sort_f64(mut sorted)
+    let (low, high) = ends(sorted)
+    let shape = smooth(sorted, low, high, 80)
+    let top = "M0 150"
+    for i in 0..shape.len() { top.push("L${point(600.0 * (i.to_f64() + 0.5) / shape.len().to_f64(), 150.0 - 140.0 * shape[i])}") }
+    let (q1, q2, q3) = (ppl.diagnose.quantile(sorted, 0.25), ppl.diagnose.quantile(sorted, 0.5), ppl.diagnose.quantile(sorted, 0.75))
+    let at: Vec<str> = []
+    for q in [q1, q2, q3] { at.push(std.text.fmt_f64_fixed(600.0 * place(q, low, high), 1)) }
+    let box = "<path class=\"half\" d=\"M${at[0]} 178H${at[2]}\"/><path class=\"middle\" d=\"M${at[1]} 166V190\"/>"
+    let px: Vec<f64> = []
+    let py: Vec<f64> = []
+    let marks: Vec<(f64, f64, str)> = []
+    let odd: Vec<str> = []
+    let far: u64 = 0
+    let reach = 3.0 * (q3 - q1)
+    let step = c.numbers.len() / SHOWN_DOTS + 1
+    for r in 0..c.numbers.len() {
+        let x = c.numbers[r]
+        if !std.f64.is_finite(x) { continue }
+        if reach > 0.0 && (x < q1 - reach || x > q3 + reach) {
+            far += 1
+            if odd.len() < 5 { odd.push("row ${r + 1} (${figure(x)})") }
+        }
+        if r % step != 0 { continue }
+        px.push(place(x, low, high))
+        py.push(0.04 + 0.26 * std.f64.fract(r.to_f64() * 0.618))
+        if marks.len() < MARKS { marks.push((px[px.len() - 1], py[py.len() - 1], "row ${r + 1}: ${figure(x)}")) }
+    }
+    let told = if far == 0 { "No row is far from the rest." } else { "Far from the rest: ${std.text.join(odd, ", ")}${if far > odd.len() { " and ${far - odd.len()} more" } else { "" }}. Check these before you believe them." }
+    let chart = framed("<path class=\"band\" d=\"${top}L600 150Z\"/>$box${dots(px, py, if px.len() > 300 { "dot small" } else { "dot" })}", name, "", (figure(low), figure(high)), ("", ""), "How $name is spread, with one dot for each row")
+    "<div class=\"cloud\">${legible(chart, [low, high, 0.0, 0.0], marks)}</div><p class=\"note\">Half of the rows lie on the thick bar, and the tick is the middle one. $told</p>"
+}
+
+/// Which numeric columns move together.
+pub fn App.grid(a: App) -> str {
+    let own: Vec<u64> = []
+    for i in 0..a.table.columns.len() {
+        if own.len() < GRID && a.table.columns[i].numbers.len() > 0 && mean_sd(a.table.columns[i].numbers).1 > 0.0 { own.push(i) }
+    }
+    if own.len() < 3 { return "" }
+    let head = "<th></th>"
+    for j in 0..own.len() - 1 { head.push("<th scope=\"col\">${escape(a.table.columns[own[j]].name)}</th>") }
+    let body = ""
+    let best: f64 = 0.0
+    let which = ""
+    for i in 1..own.len() {
+        let name = a.table.columns[own[i]].name.clone()
+        body.push("<tr><th scope=\"row\">${escape(name)}</th>")
+        for j in 0..own.len() - 1 {
+            if j >= i {
+                body.push("<td></td>")
+                continue
+            }
+            let (xs, ys) = both(a.table.columns[own[i]].numbers, a.table.columns[own[j]].numbers)
+            let r = correlation(ranks(xs), ranks(ys))
+            if std.f64.abs(r) > best {
+                best = std.f64.abs(r)
+                which = "${escape(name)} and ${escape(a.table.columns[own[j]].name)}"
+            }
+            body.push("<td class=\"${if r < 0.0 { "down" } else { "with" }}\" style=\"--much:${std.text.fmt_f64_fixed(60.0 * std.f64.abs(r), 0)}%\">${figure(r)}</td>")
+        }
+        body.push("</tr>")
+    }
+    let told = if best > 0.8 { "$which nearly repeat each other, so a model will struggle to tell their effects apart." } else { "No two columns repeat each other." }
+    "<section><h3>Which columns move together</h3><div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Rank correlations\"><table class=\"grid\"><thead><tr>$head</tr></thead><tbody>$body</tbody></table></div><p class=\"note\">Rank correlation, from −1 to 1: blue rises together, orange moves in opposite ways. $told</p></section>"
+}
+
+/// Where the blanks are, row by row, and whether they come with an unusual outcome.
+pub fn App.blanks(a: App, y: u64) -> str {
+    let rows = ""
+    let notes = ""
+    for i in 0..a.table.columns.len() {
+        let c = a.table.columns[i]
+        if c.gaps.len() == 0 || c.numbers.len() == 0 { continue }
+        let d = ""
+        for r in c.gaps { d.push("M${std.text.fmt_f64_fixed(600.0 * (r.to_f64() + 0.5) / a.table.rows.to_f64(), 1)} 0V20") }
+        rows.push("<li><code>${escape(c.name)}</code><svg viewBox=\"0 0 600 20\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><path d=\"$d\"/></svg><span>${c.gaps.len()} blank</span></li>")
+        if i == y || y >= a.table.columns.len() { continue }
+        let gone: Vec<f64> = []
+        for r in c.gaps { gone.push(a.table.columns[y].numbers[r]) }
+        let (own, _) = mean_sd(gone)
+        let (all, sd) = mean_sd(a.table.columns[y].numbers)
+        if gone.len() >= 3 && sd > 0.0 && std.f64.abs(own - all) > 3.0 * sd / std.f64.sqrt(gone.len().to_f64()) {
+            notes.push(" Where ${escape(c.name)} is blank, ${escape(a.table.columns[y].name)} averages ${figure(own)} against ${figure(all)} overall, so the blanks may not be chance.")
+        }
+    }
+    if rows.len() == 0 { return "" }
+    "<section><h3>Where the blanks are</h3><ul class=\"holes\">$rows</ul><p class=\"note\">First row on the left, last on the right. A cluster means something happened there.$notes</p></section>"
+}
+
+/// The column the exploration is about: the outcome, or the first that holds numbers.
+pub fn App.about(a: App) -> u64 {
+    let n = a.table.columns.len()
+    if a.plot_y < n && a.table.columns[a.plot_y].numbers.len() > 0 { return a.plot_y }
+    for i in 0..n {
+        if a.table.columns[i].numbers.len() > 0 { return i }
+    }
+    n
+}
+
+/// Look first at whatever goes with the outcome most.
+pub fn App.strongest(mut a: App) {
+    let y = a.about()
+    let best: f64 = 0.0
+    for i in 0..a.table.columns.len() {
+        if i == y || y >= a.table.columns.len() { continue }
+        if a.tie(i, y) is .Some(t) {
+            if weight(t) > best {
+                best = weight(t)
+                a.plot_x = i
+            }
+        }
+    }
+}
+
+pub fn App.explore(a: App) -> str {
+    let n = a.table.columns.len()
+    let y = a.about()
+    if n == 0 { return "<p class=\"note\">There is no data to explore.</p>" }
+    if y == n { return "<p class=\"note\">No column holds only numbers, so there is nothing to draw yet.</p>" }
+    let ties: Vec<Tie> = []
+    let order: Vec<(f64, u64)> = []
+    for i in 0..n {
+        if i == y { continue }
+        if a.tie(i, y) is .Some(t) {
+            order.push((-weight(t), ties.len()))
+            ties.push(t)
+        }
+    }
+    by_first(mut order)
+    let tiles = ""
+    for k in 0..std.num.min(order.len(), TILES) { tiles.push(a.tile(ties[order[k].1], y)) }
+    let picks = ""
+    for i in 0..n {
+        if a.table.columns[i].numbers.len() > 0 { picks.push(option(i, a.table.columns[i].name, i == y)) }
+    }
+    let rest = if order.len() > TILES { " The $TILES strongest of ${order.len()}." } else { "" }
+    let name = escape(a.table.columns[y].name)
+    let goes = if tiles.len() == 0 { "" } else { "<section><h3>What goes with $name</h3><p class=\"note\">Strongest first.$rest The line follows the average. Choose one to see it larger.</p><ul class=\"tiles\">$tiles</ul><div id=\"closer\">${a.pair_plot()}</div></section>" }
+    "<p class=\"picks\"><label>Explore <select id=\"plot-y\" data-act=\"plot-y\">$picks</select></label></p>${a.cloud(y)}$goes${a.grid()}${a.blanks(y)}"
+}

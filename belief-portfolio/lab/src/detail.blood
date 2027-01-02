@@ -1,0 +1,543 @@
+/// A closer look at the result: one quantity, its family, another beside it, and the fit over the data.
+namespace lab.app
+
+/// Every finite draw of quantity `j`, chain by chain.
+pub fn App.quantity(a: App, j: u64) -> Vec<f64> {
+    let width = a.labels.len()
+    let out: Vec<f64> = []
+    for c in a.chains {
+        let i = j
+        while i < c.len() {
+            out.push(c[i])
+            i += width
+        }
+    }
+    out
+}
+
+/// Where to begin and end an axis for quantity `j`: nearly all of its draws, with a little room.
+priv fn span(sorted: [f64]) -> (f64, f64) {
+    let low = ppl.diagnose.quantile(sorted, 0.001)
+    let high = ppl.diagnose.quantile(sorted, 0.999)
+    let room = 0.05 * (high - low)
+    if room == 0.0 { room = 0.5 }
+    (low - room, high + room)
+}
+
+const STACKS: u64 = 30
+
+/// The posterior as 100 dots, each worth 1%, with the prior behind.
+pub fn App.stack(a: App) -> str {
+    let sorted = a.quantity(a.focus)
+    std.slice.sort_f64(mut sorted)
+    if sorted.len() == 0 || !std.f64.is_finite(sorted[0] + sorted[sorted.len() - 1]) { return "" }
+    let (low, high) = span(sorted)
+    let cols = STACKS.to_f64()
+    let count = Vec.filled<u64>(STACKS, 0)
+    let spots: Vec<(u64, u64, bool)> = []
+    let most: u64 = 12
+    for i in 0..100u64 {
+        let x = ppl.diagnose.quantile(sorted, (i.to_f64() + 0.5) / 100.0)
+        let c = std.num.min((std.f64.clamp(place(x, low, high), 0.0, 1.0) * cols).to_u64(), STACKS - 1)
+        spots.push((c, count[c], x > a.above))
+        count[c] += 1
+        most = std.num.max(most, count[c])
+    }
+    let ox: Vec<f64> = []
+    let oy: Vec<f64> = []
+    let ux: Vec<f64> = []
+    let uy: Vec<f64> = []
+    for s in spots {
+        let x = (s.0.to_f64() + 0.5) / cols
+        let y = (s.1.to_f64() + 0.5) / most.to_f64()
+        if s.2 { ox.push(x) } else { ux.push(x) }
+        if s.2 { oy.push(y) } else { uy.push(y) }
+    }
+    let before = a.before_data(a.focus)
+    let back = ""
+    if before.len() > 50 {
+        // On the same footing as the dots: the prior's percent in each stack's width.
+        let shape = smooth(before, low, high, STACKS)
+        let peak: f64 = 0.0
+        let sum: f64 = 0.0
+        let within: f64 = 0.0
+        for x in before { within += if x >= low && x <= high { 100.0 / before.len().to_f64() } else { 0.0 } }
+        for h in shape { sum += h }
+        peak = if sum > 0.0 { within / sum } else { 0.0 }
+        back = "M0 300"
+        for i in 0..STACKS { back.push("L${point(600.0 * (i.to_f64() + 0.5) / cols, 300.0 - 300.0 * std.f64.min(1.0, shape[i] * peak / most.to_f64()))}") }
+        back = "<path class=\"prior\" d=\"${back}L600 300Z\"/>"
+    }
+    let cut = place(a.above, low, high)
+    let at = if cut > 0.0 && cut < 1.0 { "<path class=\"cut\" d=\"M${point(600.0 * cut, 0.0)}V300\"/>" } else { "" }
+    let class = if most > 20 { " tight" } else { "" }
+    let name = a.labels[a.focus].clone()
+    let body = "$back${dots(ux, uy, "bead under$class")}${dots(ox, oy, "bead$class")}$at"
+    let key = if back.len() > 0 { "<p class=\"key\"><span><i class=\"now\"></i>1% of the posterior</span><span><i class=\"past\"></i>prior</span></p>" } else { "" }
+    "$key${legible(framed(body, name, "", (figure(low), figure(high)), ("", ""), "The posterior of $name as 100 dots, each worth 1%"), [low, high, 0.0, 0.0], [])}"
+}
+
+/// A number rounded to about a tenth of a spread.
+priv fn tidy(x: f64, sd: f64) -> f64 {
+    if !(sd > 0.0) { return x }
+    let size = std.f64.floor(std.f64.log10(sd)) - 1.0
+    let places: u64 = if size < 0.0 { std.f64.min(-size, 12.0).to_u64() } else { 0 }
+    try { std.num.parse_f64(std.text.fmt_f64_fixed(x, places))? } catch { std.Malformed { .. } => x }
+}
+
+/// Start the cut-off somewhere worth asking about: zero if the draws reach it, or else near the middle.
+pub fn App.recut(mut a: App) {
+    a.above = 0.0
+    let sorted = a.quantity(a.focus)
+    std.slice.sort_f64(mut sorted)
+    let b = a.briefs[a.focus]
+    if sorted.len() == 0 || !(b.sd > 0.0) { return }
+    let (low, high) = span(sorted)
+    if low < 0.0 && high > 0.0 { return }
+    a.above = tidy(b.mean, b.sd)
+}
+
+/// How the two quantities being looked at differ, draw by draw.
+pub fn App.gap(a: App) -> str {
+    let xs = a.quantity(a.focus)
+    let ys = a.quantity(a.against)
+    for j in 0..xs.len() { xs[j] -= ys[j] }
+    for x in xs { if !std.f64.is_finite(x) { return "" } }
+    let (one, two) = (escape(a.labels[a.focus]), escape(a.labels[a.against]))
+    let s = ppl.diagnose.summarize(xs, a.chains.len())
+    if s.still { return "<p><code>$one</code> minus <code>$two</code> is ${figure(s.mean)} in every draw.</p>" }
+    "<p><code>$one</code> minus <code>$two</code> is <strong>${figure(s.mean)}</strong> on average, and 94% likely to be between <strong>${figure(s.low)}</strong> and <strong>${figure(s.high)}</strong>. There is a <strong>${share_above(xs, 0.0)}</strong> chance that <code>$one</code> is the larger.</p>"
+}
+
+/// The chance of being above the chosen value, in words.
+pub fn App.chance(a: App) -> str { share_above(a.quantity(a.focus), a.above) }
+
+priv fn share_above(xs: [f64], cut: f64) -> str {
+    let over: f64 = 0.0
+    for x in xs { over += if x > cut { 1.0 / xs.len().to_f64() } else { 0.0 } }
+    if over >= 0.9995 { "more than 99.9%" } else if over <= 0.0005 { "less than 0.1%" } else { "${std.text.fmt_f64_fixed(100.0 * over, 1)}%" }
+}
+
+/// The name before the bracket, for quantities that come in families.
+priv fn family(label: str) -> str {
+    if std.text.contains(label, "[") { std.text.split(label, "[")[0].clone() } else { "" }
+}
+
+/// A family whose members are numbered, such as a trend by day, drawn in that order.
+pub fn App.curve(a: App, name: str, own: [u64]) -> Option<str> {
+    let points: Vec<(f64, u64)> = []
+    for j in own {
+        let key = std.text.replace(std.text.split(a.labels[j], "[")[1].clone(), "]", "")
+        let x = try { std.num.parse_f64(key)? } catch { std.Malformed { .. } => return .None }
+        if !std.f64.is_finite(x) { return .None }
+        points.push((x, j))
+    }
+    if points.len() < 8 { return .None }
+    std.slice.sort_unstable_by(mut points, { (p: (f64, u64), q: (f64, u64)) -> Ordering => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } })
+    let along: Vec<f64> = []
+    let all: Vec<f64> = []
+    for p in points {
+        along.push(p.0)
+        all.push(a.briefs[p.1].low)
+        all.push(a.briefs[p.1].high)
+    }
+    let (x0, x1) = ends(along)
+    let (y0, y1) = ends(all)
+    let across: Vec<f64> = []
+    let up: Vec<f64> = []
+    let top = ""
+    let under = ""
+    for i in 0..points.len() {
+        let b = a.briefs[points[i].1]
+        across.push(place(along[i], x0, x1))
+        up.push(place(b.mean, y0, y1))
+        top.push("${if i == 0 { "M" } else { "L" }}${point(600.0 * across[i], 300.0 - 300.0 * place(b.high, y0, y1))}")
+    }
+    let i = points.len()
+    while i > 0 {
+        i -= 1
+        under.push("L${point(600.0 * across[i], 300.0 - 300.0 * place(a.briefs[points[i].1].low, y0, y1))}")
+    }
+    let chart = framed("<path class=\"band\" d=\"$top${under}Z\"/>${line(across, up, "")}", "in order", name, (figure(x0), figure(x1)), (figure(y0), figure(y1)), "The mean of $name and its 94% range, in order")
+    .Some("<h3>All of <code>${escape(name)}</code>, in order</h3>$chart<p class=\"note\">The line is the mean, and the band holds the middle 94% at each point.</p>")
+}
+
+pub fn App.forest(a: App) -> str {
+    let name = family(a.labels[a.focus])
+    if name.len() == 0 { return "" }
+    let own: Vec<u64> = []
+    for j in 0..a.labels.len() {
+        if family(a.labels[j]) == name && std.f64.is_finite(a.briefs[j].mean) { own.push(j) }
+    }
+    if own.len() < 3 { return "" }
+    if a.curve(name, own) is .Some(chart) { return chart }
+    let order: Vec<(f64, u64)> = []
+    for j in own { order.push((-a.briefs[j].mean, j)) }
+    std.slice.sort_unstable_by(mut order, { (p: (f64, u64), q: (f64, u64)) -> Ordering => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } })
+    let all: Vec<f64> = []
+    for j in own {
+        all.push(a.briefs[j].low)
+        all.push(a.briefs[j].high)
+    }
+    let (low, high) = ends(all)
+    let zero = place(0.0, low, high)
+    let mark = if zero > 0.0 && zero < 1.0 { "<u style=\"left:${std.text.fmt_f64_fixed(100.0 * zero, 1)}%\"></u>" } else { "" }
+    let rows = ""
+    for t in 0..std.num.min(order.len(), 40) {
+        let j = order[t].1
+        let b = a.briefs[j]
+        let left = 100.0 * place(b.low, low, high)
+        let wide = 100.0 * (b.high - b.low) / (high - low)
+        let hill = ""
+        if order.len() <= 16 {
+            let shape = smooth(a.quantity(j), low, high, 80)
+            let d = "M0 30"
+            for i in 0..shape.len() { d.push("L${point(600.0 * (i.to_f64() + 0.5) / 80.0, 30.0 - 28.0 * shape[i])}") }
+            hill = "<svg viewBox=\"0 0 600 30\" preserveAspectRatio=\"none\"><path d=\"${d}L600 30Z\"/></svg>"
+        }
+        rows.push("<li><button type=\"button\" id=\"f$j\" data-act=\"focus\" data-n=\"$j\" aria-pressed=\"${j == a.focus}\">${escape(a.labels[j])}</button><i aria-hidden=\"true\">$hill$mark<b style=\"left:${std.text.fmt_f64_fixed(left, 1)}%;width:${std.text.fmt_f64_fixed(wide, 1)}%\"></b><em style=\"left:${std.text.fmt_f64_fixed(100.0 * place(b.mean, low, high), 1)}%\"></em></i><span>${figure(b.low)} to ${figure(b.high)}</span></li>")
+    }
+    let more = if order.len() > 40 { "<p class=\"note\">The 40 highest of ${order.len()}.</p>" } else { "" }
+    "<h3>All of <code>${escape(name)}</code>, highest first</h3><ul class=\"forest${if order.len() <= 16 { " hills" } else { "" }}\">$rows</ul>$more"
+}
+
+pub fn App.detail(a: App) -> str {
+    let width = a.labels.len()
+    let xs = a.quantity(a.focus)
+    let name = a.labels[a.focus].clone()
+    let sorted = xs.clone()
+    for x in xs {
+        if !std.f64.is_finite(x) { return "<h2>${escape(name)}</h2><p class=\"note\">Some draws have no finite value, so there is nothing to draw.</p>" }
+    }
+    std.slice.sort_f64(mut sorted)
+    let picks = ""
+    for j in 0..std.num.min(width, 500) { picks.push(option(j, a.labels[j], j == a.focus)) }
+    let head = "<p class=\"picks\"><label>Quantity <select id=\"focus\" data-act=\"focus\">$picks</select></label></p>"
+    if sorted[0] == sorted[sorted.len() - 1] { return "$head<p>Always ${figure(sorted[0])}, in every draw.</p>" }
+    let b = a.briefs[a.focus]
+    let (low, high) = span(sorted)
+    let pair = if width > 1 {
+        let ys = a.quantity(a.against)
+        let (mx, sx) = mean_sd(xs)
+        let (my, sy) = mean_sd(ys)
+        let r: f64 = 0.0
+        for k in 0..xs.len() { r += (xs[k] - mx) * (ys[k] - my) / (xs.len() - 1).to_f64() / sx / sy }
+        let others = ""
+        for j in 0..std.num.min(width, 500) {
+            if j != a.focus { others.push(option(j, a.labels[j], j == a.against)) }
+        }
+        let told = if !std.f64.is_finite(r) { "" } else if std.f64.abs(r) < 0.1 { "They hardly move together (correlation ${figure(r)})." } else if r > 0.0 { "They rise together (correlation ${figure(r)})." } else { "When one is higher the other tends to be lower (correlation ${figure(r)})." }
+        "<div><p class=\"picks\"><label>Beside <select id=\"against\" data-act=\"against\">$others</select></label></p><div class=\"gap\">${a.gap()}</div>${a.pairs(a.focus, a.against)}<p class=\"note\">$told</p></div>"
+    } else { "" }
+    """
+    $head
+    <p class="big"><strong>${figure(b.mean)}</strong> on average, and 94% likely to be between <strong>${figure(b.low)}</strong> and <strong>${figure(b.high)}</strong>.</p>
+    <p class="picks"><label>Chance it is above <input id="above" data-act="above" type="text" inputmode="decimal" size="6" value="${plainly(a.above)}"></label> <strong id="chance">${a.chance()}</strong></p>
+    <div class="pair"><div><div id="dots">${a.stack()}</div><p class="slide"><input id="cut" type="range" data-act="cut" min="$low" max="$high" step="${(high - low) / 200.0}" value="${std.f64.clamp(a.above, low, high)}" aria-label="Move the cut-off"></p></div>$pair</div>
+    ${a.forest()}
+    """
+}
+
+/// The column that makes the most telling horizontal axis: the first predictor in the model.
+pub fn App.first_predictor(a: App) -> u64 {
+    for i in 0..a.uses.len() {
+        if a.uses[i] == 1 && a.table.columns[i].numbers.len() > 0 && a.table.columns[i].gaps.len() == 0 && sort_of(a.table.columns[i]) != .YesNo { return i }
+    }
+    ROW_ORDER
+}
+
+/// The most charts that one fit is split into.
+const CHARTS: u64 = 16
+
+/// Point the fit at the columns it is best seen along and split by. An example says which.
+pub fn App.lay_out(mut a: App) {
+    a.fit_x = a.first_predictor()
+    a.fit_by = ROW_ORDER
+    a.fit_view = BEST
+    if !a.mine { a.as_example() }
+}
+
+/// Draw the fit the way the example asks for, whatever has been done to its model.
+pub fn App.as_example(mut a: App) {
+    if a.example >= a.examples.len() { return }
+    let e = a.examples[a.example].clone()
+    a.fit_view = e.view
+    for i in 0..a.table.columns.len() {
+        if a.table.columns[i].name == e.along { a.fit_x = i }
+        if a.table.columns[i].name == e.by && a.splits(i) { a.fit_by = i }
+    }
+}
+
+/// Whether a column has few enough groups to give each its own chart.
+pub fn App.splits(a: App, i: u64) -> bool {
+    if i >= a.table.columns.len() { return false }
+    // A chart for each value of the outcome would say nothing.
+    for s in a.sites { if s.name == a.table.columns[i].name { return false } }
+    let n = levels(a.table.columns[i]).0.len()
+    n >= 2 && n <= CHARTS && n < a.table.rows
+}
+
+priv fn takeaway() -> str {
+    "<p class=\"take\">Download <button type=\"button\" class=\"text\" data-act=\"save\" data-n=\"0\">summary</button> <button type=\"button\" class=\"text\" data-act=\"save\" data-n=\"1\">every draw</button> <button type=\"button\" class=\"text\" data-act=\"save\" data-n=\"2\">model</button></p>"
+}
+
+/// A cell that a spreadsheet will read back as one value.
+priv fn quoted(s: str) -> str { "\"${std.text.replace(s, "\"", "\"\"")}\"" }
+
+pub fn App.save(mut a: App, what: u64) {
+    if what == 2 { return a.send("file", "model.txt", a.model.clone()) }
+    if what == 3 {
+        let svg = a.picture(false)
+        return a.send("file", "model.svg", move svg)
+    }
+    if what == 4 {
+        let dot = a.dot()
+        return a.send("file", "model.dot", move dot)
+    }
+    let width = a.labels.len()
+    if a.chains.len() < a.made.chains || width == 0 || a.briefs.len() != width { return }
+    let out = ""
+    if what == 0 {
+        out.push("quantity,mean,sd,low_3,high_97,rhat,effective_draws\n")
+        for j in 0..width {
+            let b = a.briefs[j]
+            out.push("${quoted(a.labels[j])},${b.mean},${b.sd},${b.low},${b.high},${b.rhat},${b.ess}\n")
+        }
+        return a.send("file", "summary.csv", move out)
+    }
+    let bad = Vec.filled<bool>(a.chains.len() * (a.chains[0].len() / width), false)
+    for t in a.lost { if t < bad.len() { bad[t] = true } }
+    let row: u64 = 0
+    out.push("chain,draw,diverged")
+    for name in a.labels { out.push(",${quoted(name)}") }
+    out.push("\n")
+    for c in 0..a.chains.len() {
+        for t in 0..a.chains[c].len() / width {
+            out.push("${c + 1},${t + 1},${if bad[row] { "1" } else { "0" }}")
+            row += 1
+            for j in 0..width { out.push(",${a.chains[c][t * width + j]}") }
+            out.push("\n")
+        }
+    }
+    a.send("file", "draws.csv", move out)
+}
+
+/// Something on the page was used. `n` says which one, and `value` is what it now holds.
+pub fn App.act(mut a: App, act: str, n: u64, value: str) {
+    let number = try { std.num.parse_f64(value)? } catch { std.Malformed { .. } => std.f64.NAN }
+    let chosen = if number >= 0.0 && number <= ROW_ORDER.to_f64() { number.to_u64() } else { 0 }
+    let columns = a.table.columns.len()
+    let width = a.labels.len()
+    let fitted = a.whole()
+    if act == "example" { return a.open(n) }
+    if act == "save" { return a.save(n) }
+    if act == "side" { return a.turn(n) }
+    if act == "go" { return a.go(n) }
+    if act == "recover" { return a.recover() }
+    if act == "channel" || act == "purse" || act == "reach" || act == "plan-spend" { return a.budget(act, n, chosen) }
+    if act == "recipe" {
+        a.recipe = recipe_of(value)
+        a.restep = true
+        return a.send("recipe", "", value.clone())
+    }
+    if act == "tables" {
+        a.restep = true
+        return a.take_tables(value)
+    }
+    if act == "other" { return a.add_table(value, n) }
+    if act.starts_with("fit-") && act != "fit-x" && act != "fit-site" && act != "fit-by" && act != "fit-view" || act == "fits" { return a.tend_fits(act, n, value) }
+    if act == "try" || act == "source" { return a.tend(act, n, value) }
+    if act == "tool" || act == "part" || act == "column" || act == "step-edit" || act == "peek" || act == "take" { return a.tend(act, n, value) }
+    if act.starts_with("step-") { return a.tend(act, n, value) }
+    if act == "wide" {
+        a.wide = !a.wide
+        return a.chart()
+    }
+    if act == "shelf" { return a.sketch_shelf() }
+    if act == "ink" {
+        a.typed = true
+        return a.paint_code(value)
+    }
+    // Typing is saved letter by letter, before it has been read. `n` is 1 for the data and 0 for the model.
+    if act == "draft" {
+        let e = a.examples[a.example].clone()
+        if a.mine && !a.changed { a.send("draft", "", "Pasted rows") } else if a.mine || value != (if n == 1 { e.data } else { e.model }) { a.send("draft", "", "${e.name}, changed") }
+        return
+    }
+    if act == "words" { return a.complete(value, n == 1) }
+    if act == "fix" { return a.cure(n) }
+    if act == "line" {
+        if a.step != MODEL || a.side != 0 {
+            a.maker = 0
+            a.go(MODEL)
+        }
+        return a.send("goto", "$n", "")
+    }
+    if act == "piece" {
+        a.chosen = if n == a.chosen || n >= a.pieces.len() { NONE } else { n }
+        a.chart()
+        let model = a.model.clone()
+        return a.paint_code(model)
+    }
+    if act == "set" {
+        a.plan.set(n, number)
+        return a.tuned()
+    }
+    if act == "plain" {
+        a.plan = Plan {}
+        return a.tuned()
+    }
+    if act == "plan" {
+        a.plan = plan_of(value)
+        return a.settle()
+    }
+    if act == "adapt" {
+        a.plan = a.made
+        a.plan.set(1, 2.0 * a.made.warmup.to_f64())
+        a.plan.set(2, 4.0 * a.made.draws.to_f64())
+        a.plan.local = true
+        a.plan.micro = false
+        return a.tuned()
+    }
+    if act == "full" {
+        a.plan.quick = false
+        return a.tuned()
+    }
+    if act == "careful" {
+        a.plan = a.made
+        a.plan.set(1, 2.0 * a.made.warmup.to_f64())
+        a.plan.set(2, 2.0 * a.made.draws.to_f64())
+        a.plan.set(3, 0.98)
+        return a.tuned()
+    }
+    if act == "view" { a.view = std.num.min(n, CLEAN) }
+    if act == "plot-x" { a.plot_x = if value.len() > 0 { chosen } else { std.num.min(n, ROW_ORDER) } }
+    if act == "plot-y" && chosen < columns {
+        a.plot_y = chosen
+        a.strongest()
+    }
+    if act == "outcome" && chosen < columns {
+        // The two swap places, so that nothing is lost.
+        if a.roles[chosen] == .Predictor && a.outcome < columns { a.roles[a.outcome] = .Predictor }
+        a.outcome = chosen
+        a.roles[chosen] = .Leave
+    }
+    if act == "role" && n < columns { a.roles[n] = match chosen { 1 => .Predictor, 2 => .Group, 3 => .Curve, 4 => .Drift, 5 => .Carry, 6 => .Varied, _ => .Leave } }
+    if act == "write" {
+        a.author()
+        let (model, data) = (a.written.clone(), a.raw.clone())
+        a.send("value", "#model", model.clone())
+        let _ = a.edit(model, data)
+        return
+    }
+    if act == "plot-x" || act == "plot-y" {
+        if a.stage == 1 || fitted { a.fill(6) }
+        return
+    }
+    if act == "likely" { a.likely = chosen }
+    if act == "sure" { a.sure = std.num.min(chosen, 2) }
+    if act == "outcome" { a.likely = usual(a.table, a.outcome) }
+    if act == "outcome" || act == "role" || act == "likely" || act == "sure" {
+        // Follow the form for as long as nobody has touched the code.
+        if a.mine && (a.written == a.model || a.model.trim().len() == 0) {
+            a.author()
+            let (model, data) = (a.written.clone(), a.raw.clone())
+            a.send("value", "#model", model.clone())
+            let _ = a.edit(model, data)
+            return
+        }
+        return a.show_data()
+    }
+    if act == "view" { return a.show_data() }
+    if act == "watch-x" { a.watch_x = chosen }
+    if act == "watch-y" { a.watch_y = chosen }
+    if act == "watch-x" || act == "watch-y" { a.framed = false }
+    let ahead = a.stage == 1 && (a.has(6) || a.has(4))
+    if act == "tab" && (fitted || ahead) {
+        if a.has(n) {
+            a.step = step_of(n)
+            a.show(n)
+            a.note_visit()
+            a.steer()
+        }
+        return
+    }
+    if (act == "flip" || act == "prior-site") && a.prior_fits.len() > 0 && (fitted || ahead) {
+        if act == "prior-site" {
+            a.fit_site = std.num.min(chosen, std.num.min(a.sites.len(), ppl.FITTED) - 1)
+            return a.fill(4)
+        }
+        if !a.drawable(a.fit_site) { return }
+        a.flip += 1
+        let html = a.book()
+        return a.send("html", "#book", move html)
+    }
+    if !fitted { return }
+    if act == "guess" || act == "round" {
+        if act == "guess" && (a.guess != NONE || n >= PANELS) { return }
+        if act == "round" { a.round += 1 }
+        a.guess = if act == "guess" { n } else { NONE }
+        let html = a.lineup()
+        return a.send("html", "#lineup", move html)
+    }
+    if act == "cut" {
+        if !std.f64.is_finite(number) { return }
+        a.above = tidy(number, a.briefs[a.focus].sd)
+        let html = a.stack()
+        a.send("html", "#dots", move html)
+        a.send("value", "#above", plainly(a.above))
+        let told = a.chance()
+        return a.send("text", "#chance", move told)
+    }
+    if act == "inspect" {
+        if chosen < width {
+            if chosen == a.against { a.against = a.focus }
+            a.focus = chosen
+            a.recut()
+        }
+        let html = a.detail()
+        a.send("html", "#detail", move html)
+        return a.fill(5)
+    }
+    if act == "main" { return a.judge_by(chosen) }
+    if act == "fit-view" {
+        a.fit_view = if n <= FORESEEN { n } else { BEST }
+        let html = a.fitted()
+        return a.send("html", "#fitted", move html)
+    }
+    if act == "fit-by" {
+        a.fit_by = if a.splits(chosen) { chosen } else { ROW_ORDER }
+        let html = a.fitted()
+        return a.send("html", "#fitted", move html)
+    }
+    if act == "fit-x" || act == "fit-site" {
+        if act == "fit-x" {
+            a.fit_x = chosen
+            a.fit_view = ALONG
+        } else { a.fit_site = std.num.min(chosen, std.num.min(a.sites.len(), ppl.FITTED) - 1) }
+        let html = a.fitted()
+        a.send("html", "#fitted", move html)
+        a.guess = NONE
+        return a.fill(2)
+    }
+    if act == "focus" {
+        let j = if value.len() > 0 { chosen } else { n }
+        if j < width {
+            if j == a.against { a.against = a.focus }
+            a.focus = j
+            a.recut()
+        }
+        if a.step != RESULTS || a.tab != 1 {
+            a.tab = 1
+            a.go(RESULTS)
+        }
+    } else if act == "against" {
+        if chosen < width { a.against = chosen }
+    } else if act == "above" {
+        if std.f64.is_finite(number) { a.above = number }
+    } else {
+        return
+    }
+    let html = a.detail()
+    a.send("html", "#detail", move html)
+}

@@ -1,0 +1,102 @@
+namespace lab.inside
+
+test "slopes with a change summed out are the average over its values" {
+    let s = Inside.new()
+    for (a, b) in [(1.1f64, 1.1f64), (1.6, 0.6), (-1.5, 2.9), (0.2, 1.9)] {
+        let g = s.shares(a, b)
+        for j in 0..2u64 { assert std.f64.abs(g[j] - g[j + 2]) < 0.0000001 * (1.0 + std.f64.abs(g[j])) }
+    }
+    let n: u64 = 0
+    let _ = s.shares(1.1, 1.1)
+    while s.uphill() && n < 2000 { n += 1 }
+    assert n > 5 && n < 2000
+    assert s.more.rates[0] > s.more.rates[1] + 0.5
+}
+
+test "five draws with slopes give the shape, but for stretches too mild to keep" {
+    let s = Inside.new()
+    let kept: u64 = 0
+    let (both, better) = (0u64, 0u64)
+    for _ in 0..20u64 {
+        for rho in [0.7f64, 0.9, 0.99] {
+            let out = s.learn(rho, 5, true)
+            if out[3] == 2.0 {
+                assert out[2] < 1.02
+                both += 1
+                if out[1] > out[2] { better += 1 }
+            }
+            // Leaving out a variance of up to 2 costs at most its root, on each side.
+            assert out[2] < 2.0
+            if rho > 0.8 { kept += out[3].to_u64() }
+            assert out[2] < out[0]
+        }
+        assert s.learn(0.3, 90, true)[3] == 0.0
+    }
+    let _ = dbg("kept $kept of 80")
+    assert kept > 70
+    if better != both { let _ = dbg("$better of $both") }
+    assert better == both
+}
+
+test "a guided effect looks the same to the sampler however much is known" {
+    let s = Inside.new()
+    for rows in [1u64, 5, 60] {
+        for sd in [0.1f64, 1.0, 3.0] {
+            let out = s.guide(rows, sd)
+            if !(std.f64.abs(out[1] - 1.0) < 0.2) { let _ = dbg("$rows $sd ${out[0]} ${out[1]}") }
+            assert std.f64.abs(out[1] - 1.0) < 0.2
+        }
+    }
+    let (least, most) = (9.0f64, 0.0f64)
+    for rows in 1..=60u64 {
+        for k in 2..=60u64 {
+            let sd = 0.05 * k.to_f64()
+            let out = s.guide(rows, sd)
+            let own = out[1]
+            let sum: f64 = 0.0
+            for i in 0..rows { sum += SALES[i % 10].to_f64() }
+            let most_likely = rows.to_f64() * std.f64.exp(out[2])
+            assert std.f64.abs(sum - most_likely - out[2] / (sd * sd)) < 0.000001 * (1.0 + sum)
+            assert std.f64.abs(out[3] - most_likely - 1.0 / (sd * sd)) < 0.000001 * out[3]
+            least = std.f64.min(least, own)
+            most = std.f64.max(most, own)
+        }
+    }
+    if !(least > 0.8 && most < 1.25) { let _ = dbg("$least $most") }
+    assert least > 0.8 && most < 1.25
+}
+
+test "the better form depends on how much data there is" {
+    let s = Inside.new()
+    let first = true
+    while s.form(first) { first = false }
+    for k in 0..5u64 {
+        let (written, other) = s.more.forms[k]
+        if k < 3 { assert other > written } else { assert written > other }
+    }
+}
+
+test "a quick look is trusted over a bell and not over a funnel" {
+    let s = Inside.new()
+    // Later climbs start from the same four places again.
+    for start in 0..6u64 {
+        for target in 0..2u64 {
+            let n = s.look(target, start)
+            assert n > 3
+            if target == 0 { assert s.more.reach < 0.7 } else { assert s.more.reach > 0.7 }
+            for i in 0..n + 2 { s.stage(i) }
+        }
+    }
+    for p in s.patches { assert !std.text.contains(p.value, "NaN") && !std.text.contains(p.value, "inf") }
+}
+
+test "one path is the same path in the bowl and in the funnel" {
+    let s = Inside.new()
+    s.twins()
+    for _ in 0..8 {
+        s.twin_again()
+        for p in s.patches { assert !std.text.contains(p.value, "Diverged</b> after") || p.target != "#twin-told" }
+    }
+    s.aim(2, 0.5, 0.5)
+    s.nudge(2, 0.1, 0.1)
+}

@@ -1,0 +1,416 @@
+/// Quantities that follow one another in time.
+namespace ppl
+
+/// The places of a group's levels in time: by number where the column has numbers, else as they come.
+/// Also whether the steps between them are all alike.
+pub fn Parser.timeline(p: Parser, shape: u64) -> (Vec<u64>, bool) {
+    let n = p.size(shape)
+    let out: Vec<u64> = []
+    let even = true
+    if shape < GROUPS || shape >= PLAIN || p.source_of(shape).len() > 0 || p.table.columns[p.groups[shape - GROUPS].column].numbers.len() == 0 {
+        for i in 0..n { out.push(i) }
+        return (out, even)
+    }
+    let g = p.groups[shape - GROUPS]
+    let where = Vec.filled<f64>(n, 0.0)
+    for i in 0..g.index.len() { where[g.index[i]] = p.table.columns[g.column].numbers[i] }
+    let pairs: Vec<(f64, u64)> = []
+    for i in 0..n { pairs.push((where[i], i)) }
+    std.slice.sort_unstable_by(mut pairs, { (a: (f64, u64), b: (f64, u64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    for i in 0..n {
+        out.push(pairs[i].1)
+        if i >= 2 { even = even && std.f64.abs((pairs[i].0 - pairs[i - 1].0) - (pairs[1].0 - pairs[0].0)) < 0.000001 * std.f64.abs(pairs[1].0 - pairs[0].0) }
+    }
+    (out, even)
+}
+
+/// `f[week] ~ random_walk(sd)` or `f[week] ~ ar(rho, sd)`, a series for each column of a matrix.
+pub fn Parser.series(mut p: Parser, t: Token, at: Token, move name: str, shape: u64, walk: bool) fails { Bad } {
+    let usage = if walk { "random_walk(sd)" } else { "ar(rho, sd)" }
+    let n = p.size(shape)
+    let m = p.size(p.wide)
+    let none = ppl.graph.NONE
+    let zero = p.g.number(0.0)
+    let one = p.g.number(1.0)
+    if n < 2 { fail bad_at(t, "$usage needs at least two steps.") }
+    let free = if walk { n - 1 } else { n }
+    if p.g.size + free * m > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE parameters.") }
+    let rho = one
+    if !walk {
+        rho = p.single(.Any, usage)?
+        if !p.g.nodes[rho].live && !(std.f64.abs(p.g.v[rho][0]) < 1.0) { fail bad_at(at, "In ar(rho, sd), rho must be between -1 and 1. For a rho of 1, use random_walk(sd).") }
+        p.eat(44, "and an sd, as in ar(rho, sd)")?
+    }
+    let sd = p.single(.Positive, usage)?
+    p.eat(41, "to close ${if walk { "random_walk" } else { "ar" }}")?
+    let word = p.peek()
+    let loose = word.kind == .Name && p.text(word) == "noncentered"
+    if loose { let _ = p.next() }
+    // How spread out the series is before anything is known, and at its first step.
+    let start = sd
+    if !walk {
+        let square = p.g.unary(.Square, rho)
+        let rest = p.g.binary(.Sub, one, square)
+        let root = p.g.unary(.Sqrt, rest)
+        start = p.g.binary(.Div, sd, root)
+    }
+    let runs: Vec<u64> = []
+    for _ in 0..m {
+        let z = p.g.input(free)
+        let later: Vec<u64> = []
+        for i in 1..n { later.push(if walk { i - 1 } else { i }) }
+        let rest = p.g.lookup(z, later)
+        let first = if walk { zero } else { p.g.lookup(z, [0]) }
+        if loose {
+            p.g.density(.Normal, z, zero, one, none)
+            let head = if walk { zero } else { p.g.binary(.Mul, first, start) }
+            let steps = p.g.binary(.Mul, rest, sd)
+            let all = p.g.gather_of(.Stack, [head, steps])
+            runs.push(p.g.binary(.Adstock, all, rho))
+        } else {
+            let f = if walk { p.g.gather_of(.Stack, [zero, z]) } else { z }
+            let before: Vec<u64> = []
+            for i in 1..n { before.push(i - 1) }
+            let past = p.g.lookup(f, move before)
+            let mean = p.g.binary(.Mul, past, rho)
+            if !walk { p.g.density(.Normal, first, zero, start, none) }
+            p.g.density(.Normal, rest, mean, sd, none)
+            runs.push(f)
+        }
+    }
+    let (order, even) = p.timeline(shape)
+    if !even { p.notes.push("${p.over(shape)} is not evenly spaced. $name takes each value as one step after the last.") }
+    let place = Vec.filled<u64>(n * m, 0)
+    for i in 0..n {
+        for j in 0..m { place[order[i] * m + j] = j * n + i }
+    }
+    let all = if m == 1 { runs[0] } else { p.g.gather_of(.Stack, move runs) }
+    let node = p.g.lookup(all, move place)
+    let v = p.matrix(t, node, shape, p.wide)?
+    p.reports.push(Report { name: name.clone(), val: v })
+    p.symbols.push(Symbol { name, val: v, role: .Parameter })
+}
+
+/// `cumsum(x)`, along rows, a vector or a group's levels in time. The name and bracket are behind.
+pub fn Parser.running(mut p: Parser, t: Token, x: Val) -> Val fails { Bad } {
+    if x.shape == ONE || x.cols != ONE { fail bad_at(t, "cumsum adds up one value for each row, or along a vector.") }
+    let one = p.g.number(1.0)
+    let (order, _) = p.timeline(x.shape)
+    let back = Vec.filled<u64>(order.len(), 0)
+    for i in 0..order.len() { back[order[i]] = i }
+    let sorted = p.g.lookup(x.node, move order)
+    let sums = p.g.binary(.Adstock, sorted, one)
+    let node = p.g.lookup(sums, move back)
+    p.made(t, node, x.shape)?
+}
+
+/// Below this many rows, a series is too short to carry anything along.
+const SHORTEST: u64 = 2
+
+/// `y ~ hidden_markov(start, move, dist(...), dist(...), series)`, from its name on.
+pub fn Parser.hidden(mut p: Parser, t: Token, y: Val, move name: str, gaps: [u64], blank: bool) fails { Bad } {
+    let usage = "hidden_markov(start, move, dist(...), dist(...))"
+    let none = ppl.graph.NONE
+    let word = p.next()
+    let _ = p.next()
+    if p.g.nodes[y.node].live || y.shape == ONE || y.cols != ONE { fail bad_at(t, "hidden_markov explains one column of outcomes from the data.") }
+    for i in p.i..p.tokens.len() {
+        let w = p.tokens[i]
+        if blank && w.kind == .Name && p.text(w) == name && !(marks(p.tokens[i - 1], 40) && p.text(p.tokens[i - 2]) == "in_state") { fail bad_at(w, "$name has blanks, and hidden_markov predicts those only after each draw. So $name can't be used here.") }
+    }
+    let n = p.g.len(y.node)
+    let (start, k) = p.weights(ONE, usage)?
+    p.eat(44, "and the chances of moving, as in $usage")?
+    let at = p.peek()
+    let m = p.sum()?
+    if m.shape == ONE || m.cols == ONE || p.size(m.shape) != k || p.size(m.cols) != k { fail bad_at(at, "The chances of moving are a $k by $k matrix, with a row for the state now and a column for the next, such as move[$k, $k] ~ dirichlet(1).") }
+    if !p.g.nodes[m.node].live {
+        for r in 0..k {
+            let sum: f64 = 0.0
+            for x in p.g.v[m.node][r * k..(r + 1) * k] { sum += if x >= 0.0 { x } else { std.f64.NAN } }
+            if !(sum > 0.0) { fail bad_at(at, "Chances of moving can't be negative, and each row needs one above zero.") }
+        }
+    }
+    let parts: Vec<ppl.graph.Part> = []
+    let info = ppl.dist.Info { dist: .Point, support: .Real, arity: 1, needs: [.Any, .Any, .Any] }
+    let named = false
+    let by = ONE
+    while marks(p.peek(), 44) {
+        let _ = p.next()
+        let c = p.peek()
+        if c.kind == .Name && !marks(p.look(1), 40) {
+            let _ = p.next()
+            if y.shape != ROWS { fail bad_at(c, "$name is in a source, which is taken as one series.") }
+            by = p.group(c)?
+            break
+        }
+        let one = p.call(y.shape, name)?
+        if one.weights != none || one.limits.form != .Plain { fail bad_at(c, "Only plain distributions can go inside hidden_markov.") }
+        if one.info.dist != .Point {
+            if named && one.info.support != info.support { fail bad_at(c, "The states need to cover the same kind of values, and ${ppl.dist.usage(one.info.dist)} doesn't match ${ppl.dist.usage(info.dist)}.") }
+            info = one.info
+            named = true
+        }
+        parts.push(ppl.graph.Part { dist: one.info.dist, args: one.args })
+    }
+    let close = p.peek()
+    p.eat(41, "to close hidden_markov")?
+    if !named || parts.len() != k { fail bad_at(word, "There are $k states, so hidden_markov needs $k distributions, but it has ${parts.len()}.") }
+    if info.support == .Range { fail bad_at(word, "uniform can't be part of hidden_markov. A wide normal or a beta does a similar job.") }
+    let before = Vec.filled<u64>(n, none)
+    if by == ONE {
+        for i in 1..n { before[i] = i - 1 }
+        if y.shape == ROWS { p.leaking(word, close, "carries its state over from") }
+    } else {
+        let many = p.size(by)
+        if many == n && n > 1 { fail bad_at(close, "That column is different in every row, so there would be no moves to learn from. Name the column that says which series a row belongs to, such as a store.") }
+        let last = Vec.filled<u64>(many, none)
+        for i in 0..n {
+            let own = p.groups[by - GROUPS].index[i]
+            before[i] = last[own]
+            last[own] = i
+        }
+    }
+    p.mixes.push(parts.clone())
+    let c = Call { info, args: [none, none, none], k, parts: p.mixes.len() - 1, hidden: true }
+    p.reading = y.shape
+    p.inspect(t, name, y, c)?
+    // With the priors alone the states know nothing of the data.
+    let seen = if p.prior { p.g.fixed(Vec.filled<f64>(n, std.f64.NAN)) } else { y.node }
+    p.g.mute = p.prior
+    let states = p.g.hidden(y.node, start, m.node, move parts, before.clone(), seen)
+    p.g.mute = false
+    let rest: Vec<u64> = []
+    let says: Vec<u64> = []
+    for i in 0..n * k { rest.push(i) }
+    for i in 0..n { says.push(2 * n * k + i) }
+    c.weights = p.g.lookup(states, move rest)
+    p.watch(name.clone(), c, y.node, gaps, blank, [])
+    let last = p.sites.len() - 1
+    p.sites[last].chain = .Some(Chain { start, step: m.node, before: move before, says: p.g.lookup(states, move says) })
+    p.chains.push((name.clone(), states, y, k))
+    p.reading = ONE
+    if blank {
+        p.notes.push("$name is blank in ${if gaps.len() == 1 { "1 row" } else { "${gaps.len()} rows" }}, which will be predicted.")
+        for i in 0..p.table.columns.len() { if p.table.columns[i].name == name { p.symbols[i].open = false } }
+    }
+}
+
+/// `in_state(y, 2)`: for each row, how likely it is that the hidden state behind `y` was the second.
+pub fn Parser.in_state(mut p: Parser, t: Token) -> Val fails { Bad } {
+    let _ = p.next()
+    let c = p.next()
+    let name = p.text(c)
+    for (own, node, y, k) in p.chains {
+        if c.kind != .Name || own != name { continue }
+        for x in p.stale { if x == name { fail bad_at(c, "$name is drawn from what this do changes, so its states would be different too.") } }
+        p.eat(44, "and which state, as in in_state($name, 2)")?
+        let at = p.next()
+        let s = if at.kind == .Number { at.number } else { 0.0 }
+        if !(s >= 1.0 && s <= k.to_f64() && s == std.f64.floor(s)) { fail bad_at(at, "Write which state as a whole number from 1 to $k.") }
+        p.eat(41, "to close in_state")?
+        let n = p.g.len(y.node)
+        let index: Vec<u64> = []
+        for i in 0..n { index.push((n + i) * k + s.to_u64() - 1) }
+        p.apart.push((t, node, 0, 0))
+        return p.made(t, p.g.lookup(node, move index), y.shape)?
+    }
+    fail bad_at(c, "in_state needs a column that a line above explains with hidden_markov, as in in_state(sales, 2).")
+}
+
+/// Whether a column could be a clock: numbers, or text that starts with one, such as a date.
+priv fn dated(c: Column) -> bool {
+    if c.numbers.len() > 0 { return true }
+    for s in c.text {
+        let owned = std.bytes.of_str(s)
+        let b = owned.view_of()
+        if b.len() == 0 || !is_digit(b[0]) { return false }
+    }
+    c.text.len() > 0
+}
+
+/// Whether every value is a year, which splits one series into parts and is no series of its own.
+priv fn yearly(c: Column) -> bool {
+    if c.numbers.len() == 0 { return false }
+    for x in c.numbers { if !(x >= 1900.0 && x <= 2100.0 && x == std.f64.floor(x)) { return false } }
+    true
+}
+
+/// Which value each row has, counted as they come, and how many there are. Nothing for a blank, or past `most`.
+priv fn ranks(c: Column, most: u64) -> Option<(Vec<u64>, u64)> {
+    let seen: Map<str, u64> = Map.new()
+    let out: Vec<u64> = []
+    let n: u64 = 0
+    for s in c.text {
+        if s.len() == 0 { return .None }
+        if seen.get_cloned(s) is .Some(at) { out.push(at) } else {
+            if n == most { return .None }
+            seen.insert(s.clone(), n)
+            out.push(n)
+            n += 1
+        }
+    }
+    .Some((move out, n))
+}
+
+/// The column that splits the rows into several series over the same times, such as a region with a row for each week.
+/// The times have to run forward within each, and most of them have to come back in the next.
+pub fn Table.series_by(t: Table) -> Option<u64> {
+    let .Some((g, _)) = t.panels() else { return .None }
+    .Some(g)
+}
+
+/// The column that tells the time: the one those series share, or one that only goes up from row to row.
+pub fn Table.clock(t: Table) -> Option<u64> {
+    if t.panels() is .Some((_, when)) { return .Some(when) }
+    for i in 0..t.columns.len() {
+        let c = t.columns[i]
+        if !dated(c) || c.gaps.len() > 0 || t.rows < 2 { continue }
+        let up = true
+        for r in 1..t.rows {
+            up = if c.numbers.len() > 0 { c.numbers[r - 1] <= c.numbers[r] } else { c.text[r - 1] <= c.text[r] }
+            if !up { break }
+        }
+        if up && c.text[0] != c.text[t.rows - 1] { return .Some(i) }
+    }
+    .None
+}
+
+/// Which series each row belongs to, and when it was.
+priv fn Table.panels(t: Table) -> Option<(u64, u64)> {
+    let whens: Vec<(u64, Vec<u64>, u64)> = []
+    for i in 0..t.columns.len() {
+        if !dated(t.columns[i]) { continue }
+        if ranks(t.columns[i], t.rows / 2) is .Some((at, n)) { if n >= 3 { whens.push((i, move at, n)) } }
+    }
+    if whens.len() == 0 { return .None }
+    for g in 0..t.columns.len() {
+        if yearly(t.columns[g]) { continue }
+        let .Some((group, many)) = ranks(t.columns[g], std.num.min(MAX_SIZE, t.rows / SHORTEST)) else { continue }
+        if many < 2 { continue }
+        let number = dated(t.columns[g])
+        for w in whens {
+            if w.0 == g || (number && many >= w.2) { continue }
+            let c = t.columns[w.0]
+            let last = Vec.filled<u64>(many, t.rows)
+            let size = Vec.filled<u64>(many, 0)
+            let good = true
+            for i in 0..t.rows {
+                let k = group[i]
+                if last[k] < t.rows { good = good && (if c.numbers.len() > 0 { c.numbers[last[k]] < c.numbers[i] } else { c.text[last[k]] < c.text[i] }) }
+                if !good { break }
+                last[k] = i
+                size[k] += 1
+            }
+            for s in size { good = good && s >= SHORTEST }
+            // Each time comes back at least twice on average.
+            if good && t.rows >= 2 * w.2 { return .Some((g, w.0)) }
+        }
+    }
+    .None
+}
+
+/// Note a call that runs from the end of one series into the start of the next.
+priv fn Parser.leaking(mut p: Parser, t: Token, close: Token, what: str) {
+    if p.panel.is_none() { p.panel = .Some(p.table.series_by()) }
+    let .Some(.Some(g)) = p.panel else { return }
+    for f in p.leaks { if f.line == t.line && f.col == t.col { return } }
+    let name = p.table.columns[g].name.clone()
+    let same = t.line == close.line
+    let fix = if same { "${p.src[t.at..close.at]}, $name)" } else { "" }
+    p.leaks.push(Flaw { line: t.line, col: t.col, end: if same { t.col + close.end - t.at } else { t.col + t.end - t.at }, message: "Each $name has rows of its own here, but this ${what} one $name to the next. Name the column to start afresh in each.", fix })
+}
+
+/// `adstock(x, rate)` or `adstock(x, rate, store)`: what is left of earlier rows, in the same store if one is named.
+pub fn Parser.carried(mut p: Parser, t: Token, x: Val) -> Val fails { Bad } {
+    p.eat(44, "and a rate, as in adstock(spend, rate)")?
+    let at = p.peek()
+    let rate = p.sum()?
+    let by = ONE
+    let c = p.peek()
+    if marks(c, 44) {
+        let _ = p.next()
+        c = p.next()
+        by = p.group(c)?
+    }
+    let close = p.peek()
+    p.eat(41, "to close adstock")?
+    if x.shape != ROWS || x.cols != ONE { fail bad_at(t, "adstock carries effects from row to row, so its first argument must have one value for each row.") }
+    if rate.shape != ONE || rate.cols != ONE { fail bad_at(at, "The rate must be a single number.") }
+    if by == ONE {
+        p.leaking(t, close, "carries over from")
+        let node = p.g.binary(.Adstock, x.node, rate.node)
+        return p.made(t, node, ROWS)?
+    }
+    let n = p.table.rows
+    let many = p.size(by)
+    if many == n && n > 1 { fail bad_at(c, "${p.text(c)} is different in every row, so nothing would ever carry over. Name the column that says which series a row belongs to, such as a store.") }
+    let rows: Vec<Vec<u64>> = []
+    for _ in 0..many { rows.push([]) }
+    for i in 0..n { rows[p.groups[by - GROUPS].index[i]].push(i) }
+    // One series after another, then every row back in its place.
+    let runs: Vec<u64> = []
+    let back = Vec.filled<u64>(n, 0)
+    let done: u64 = 0
+    for own in rows {
+        for i in own {
+            back[i] = done
+            done += 1
+        }
+        let part = p.g.lookup(x.node, own.clone())
+        runs.push(p.g.binary(.Adstock, part, rate.node))
+    }
+    let all = p.g.gather_of(.Stack, move runs)
+    let node = p.g.lookup(all, move back)
+    p.made(t, node, ROWS)?
+}
+
+/// `lag(x, first)` or `lag(x, first, store)`: the row before, in the same store if one is named.
+pub fn Parser.earlier(mut p: Parser, t: Token, x: Val) -> Val fails { Bad } {
+    let usage = "lag(x, first)"
+    if x.shape != ROWS || x.cols != ONE { fail bad_at(t, "lag looks back one row, so it needs one value for each row.") }
+    p.eat(44, "and a value for the first row, as in $usage")?
+    let at = p.peek()
+    let first = p.sum()?
+    if first.cols != ONE || (first.shape != ONE && first.shape != ROWS) { fail bad_at(at, "In $usage, first is a single number or one for each row.") }
+    let n = p.table.rows
+    let index: Vec<u64> = []
+    let opens: Vec<f64> = []
+    let last: Vec<u64> = []
+    let by = ONE
+    if marks(p.peek(), 44) {
+        let _ = p.next()
+        let c = p.next()
+        by = p.group(c)?
+    }
+    let close = p.peek()
+    p.eat(41, "to close lag")?
+    if by == ONE { p.leaking(t, close, "looks back from") }
+    let count = if by == ONE { 1u64 } else { p.size(by) }
+    for _ in 0..count { last.push(n) }
+    for i in 0..n {
+        let g = if by == ONE { 0u64 } else { p.groups[by - GROUPS].index[i] }
+        opens.push(if last[g] == n { 1.0 } else { 0.0 })
+        index.push(if last[g] == n { 0 } else { last[g] })
+        last[g] = i
+    }
+    let past = p.g.lookup(x.node, move index)
+    let from = p.g.fixed(move opens)
+    let node = p.g.gather_of(.Choose, [from, first.node, past])
+    p.made(t, node, ROWS)?
+}
+
+/// Whether the rest of this line names a column, and only inside `lag(`.
+pub fn Parser.looks_back(p: Parser, name: str) -> (bool, bool) {
+    let found = false
+    let safe = true
+    let k = p.i
+    while k < p.tokens.len() && p.tokens[k].kind != .Line && p.tokens[k].kind != .End {
+        if p.tokens[k].kind == .Name && p.text(p.tokens[k]) == name {
+            found = true
+            safe = safe && k >= 2 && marks(p.tokens[k - 1], 40) && p.tokens[k - 2].kind == .Name && p.text(p.tokens[k - 2]) == "lag" && marks(p.tokens[k + 1], 44)
+        }
+        k += 1
+    }
+    (found, safe)
+}

@@ -1,0 +1,110 @@
+namespace ppl
+
+test "a normal's shape is learned from few draws" {
+    // Three coordinates with variances 1, 4 and 9, the first two correlated 0.95.
+    let l: [f64; 9] = [1.0, 0.0, 0.0, 1.9, 0.6244997998398398, 0.0, 0.0, 0.0, 3.0]
+    let r = ppl.nuts.Rng.new(5)
+    let q: Vec<f64> = []
+    let g: Vec<f64> = []
+    let det = 4.0 - 1.9 * 1.9
+    for _ in 0..12 {
+        let z: [f64; 3] = [r.normal(), r.normal(), r.normal()]
+        let x: [f64; 3] = [l[0] * z[0], l[3] * z[0] + l[4] * z[1], l[8] * z[2]]
+        for v in x { q.push(v) }
+        g.push(-(4.0 * x[0] - 1.9 * x[1]) / det)
+        g.push(-(x[1] - 1.9 * x[0]) / det)
+        g.push(-x[2] / 9.0)
+    }
+    let .Some(s) = ppl.shape.learn(q, g, 3) else { return assert false }
+    let want: [f64; 9] = [1.0, 1.9, 0.0, 1.9, 4.0, 0.0, 0.0, 0.0, 9.0]
+    let out: Vec<f64> = [0.0, 0.0, 0.0]
+    for j in 0..3u64 {
+        let p: Vec<f64> = [0.0, 0.0, 0.0]
+        p[j] = 1.0
+        s.apply(p, mut out)
+        for i in 0..3u64 {
+            if !(std.f64.abs(out[i] - want[i * 3 + j]) < 0.02) { let _ = dbg("$i $j ${out[i]}") }
+            assert std.f64.abs(out[i] - want[i * 3 + j]) < 0.02
+        }
+        assert std.f64.abs(s.energy(p) - out[j]) < 0.000001
+        // Bending by the root twice is bending once, and under undoes over.
+        let v = p.clone()
+        s.bend(mut v, true, false)
+        s.bend(mut v, true, false)
+        s.bend(mut v, false, true)
+        for i in 0..3u64 { assert std.f64.abs(v[i] - p[i]) < 0.000001 }
+    }
+}
+
+test "learning directions keeps the answers and walks shorter paths" {
+    // Fifteen coordinates pulled together, which a scale for each cannot fix.
+    let src = "b[15] ~ multi_normal(0, S)"
+    let row: str = "S = 0.001 * identity(15) + [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1] @ transpose([1,1,1,1,1,1,1,1,1,1,1,1,1,1,1])\n"
+    let cost: [u64; 2] = [0, 0]
+    for joint in [false, true] {
+        let m = compile("$row$src", "")?
+        let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 2, draws: 8000, joint }) else { return assert false }
+        assert r.divergences == 0
+        let cross: f64 = 0.0
+        let own: f64 = 0.0
+        for t in 0..8000u64 {
+            own += r.draws[15 * t] * r.draws[15 * t] / 8000.0
+            cross += r.draws[15 * t] * r.draws[15 * t + 7] / 8000.0
+        }
+        assert std.f64.abs(own - 1.001) < 0.15
+        assert std.f64.abs(cross - 1.0) < 0.15
+        cost[if joint { 1u64 } else { 0u64 }] = r.gradients
+    }
+    assert cost[1] * 5 < cost[0] * 3
+}
+
+test "directions are taken up only when draws that were not used to find them agree" {
+    // Two that rise and fall together among eight: one long way and one thin one.
+    let r = ppl.nuts.Rng.new(5)
+    let q: Vec<f64> = []
+    let g: Vec<f64> = []
+    let (w, v) = (std.f64.sqrt(1.95), std.f64.sqrt(0.05))
+    for _ in 0..100 {
+        let (a, b) = (r.normal(), r.normal())
+        for x in [(w * a + v * b) * 0.7071067811865476, (w * a - v * b) * 0.7071067811865476] { q.push(x) }
+        for y in [(a / w + b / v) * 0.7071067811865476, (a / w - b / v) * 0.7071067811865476] { g.push(-y) }
+        for _ in 0..6 {
+            let x = r.normal()
+            q.push(x)
+            g.push(-x)
+        }
+    }
+    let .Some(t) = ppl.shape.proven(q, g, 8) else { return assert false }
+    assert t.shape.stretch.len() == 2 && t.most > 4.0 && t.gap < 0.1 * t.plain
+    // Gradients that follow no rule confirm nothing.
+    let noise: Vec<f64> = []
+    for _ in 0..800 { noise.push(r.normal()) }
+    if ppl.shape.proven(q, noise, 8) is .Some(u) { assert u.gap > 0.35 * u.plain }
+}
+
+priv fn second_of_three(d: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for t in 0..d.len() / 3 { sum += d[3 * t + 1] }
+    sum / (d.len() / 3).to_f64()
+}
+
+const LINE: str = "a ~ normal(0, 50)\nb ~ normal(0, 50)\ns ~ half_normal(5)\ny ~ normal(a + b * x, s)"
+
+test "a chain that is free to choose does, and otherwise changes nothing" {
+    let csv = "x,y\n"
+    let r = ppl.nuts.Rng.new(9)
+    for i in 0..60 {
+        let x = 40.0 + 5.0 * r.normal()
+        csv.push("$x,${3.0 + 0.5 * x + r.normal()}\n")
+    }
+    let m = ppl.compile(LINE, csv)?
+    let .Some(was) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 3 }) else { return assert false }
+    let .Some(now) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 3, choose: true }) else { return assert false }
+    assert now.turned && !was.turned && now.gradients * 2 < was.gradients && now.divergences == 0
+    assert std.f64.abs(second_of_three(was.draws) - second_of_three(now.draws)) < 0.02
+    // Nothing to gain here: the same draws, to the last digit.
+    let plain = ppl.compile("a ~ normal(0, 1)\nb ~ normal(0, 3)\nc ~ normal(1, 1)", "")?
+    let .Some(one) = ppl.nuts.run(mut plain, ppl.nuts.Settings { seed: 4 }) else { return assert false }
+    let .Some(two) = ppl.nuts.run(mut plain, ppl.nuts.Settings { seed: 4, choose: true }) else { return assert false }
+    assert !two.turned && one.draws == two.draws
+}

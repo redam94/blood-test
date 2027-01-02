@@ -1,0 +1,264 @@
+/// What the tutorial shows of a finished fit: a verdict, a picture and the estimates.
+namespace lab.app
+
+/// Whether a fit can be trusted, and what its checks found.
+pub fn App.short_verdict(a: App) -> (bool, str) {
+    let worst: f64 = 1.0
+    for b in a.briefs { if std.f64.is_finite(b.rhat) { worst = std.f64.max(worst, b.rhat) } }
+    let good = a.ledger.len() > 0 && a.ledger[a.ledger.len() - 1].good
+    let n = a.kept_draws()
+    let lost = if a.lost.len() == 0 { "None of the $n draws diverged" } else if a.lost.len() == 1 { "1 of $n draws diverged" } else { "${a.lost.len()} of $n draws diverged" }
+    (good, "$lost, and the largest <span class=\"whole\">R-hat</span> is ${std.text.fmt_f64_fixed(worst, 3)}${if worst >= 1.01 { ", where under 1.01 is wanted" } else { "" }}.")
+}
+
+pub fn App.kept_draws(a: App) -> u64 {
+    let n: u64 = 0
+    for c in a.chains { n += c.len() / std.num.max(a.labels.len(), 1) }
+    n
+}
+
+/// Every draw of one quantity, chain after chain.
+priv fn App.column(a: App, j: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for c in a.chains {
+        let i = j
+        while i < c.len() {
+            out.push(c[i])
+            i += a.labels.len()
+        }
+    }
+    out
+}
+
+pub fn App.labelled(a: App, name: str) -> u64 {
+    for j in 0..a.labels.len() { if a.labels[j] == name { return j } }
+    NONE
+}
+
+/// A posterior, with the prior behind it on the same scale.
+priv fn twin(xs: [f64], before: [f64]) -> str {
+    let sorted = xs.to_vec()
+    std.slice.sort_f64(mut sorted)
+    let (a, b) = (ppl.diagnose.quantile(sorted, 0.002), ppl.diagnose.quantile(sorted, 0.998))
+    if !(b > a) { return "" }
+    let (low, high) = (a - 0.6 * (b - a), b + 0.6 * (b - a))
+    let bins: u64 = 90
+    let shapes: Vec<Vec<f64>> = []
+    let top: f64 = 0.0
+    for k in 0..2u64 {
+        let from = if k == 0 { before.to_vec() } else { xs.to_vec() }
+        let count = Vec.filled<f64>(bins, 0.0)
+        for x in from {
+            let at = (x - low) / (high - low) * bins.to_f64()
+            if at >= 0.0 && at < bins.to_f64() { count[at.to_u64()] += 1.0 / from.len().to_f64() }
+        }
+        // The prior has fewer draws in view, so it is smoothed more.
+        let wide: u64 = if k == 0 { 14 } else { 5 }
+        let out: Vec<f64> = []
+        for i in 0..bins {
+            let (sum, weight): (f64, f64) = (0.0, 0.0)
+            for j in std.num.max(i, wide) - wide..std.num.min(i + wide + 1, bins) {
+                let d = (i.to_f64() - j.to_f64()) / wide.to_f64()
+                let w = std.f64.exp(-3.0 * d * d)
+                sum += w * count[j]
+                weight += w
+            }
+            out.push(sum / weight)
+            top = std.f64.max(top, sum / weight)
+        }
+        shapes.push(out)
+    }
+    if !(top > 0.0) { return "" }
+    let drawn: Vec<str> = []
+    for s in shapes {
+        let d = ""
+        for i in 0..bins { d.push("${if i == 0 { "M" } else { "L" }}${point((i.to_f64() + 0.5) / bins.to_f64() * 240.0, 39.0 - s[i] / top * 36.0)}") }
+        drawn.push(d)
+    }
+    "<svg class=\"twin\" viewBox=\"0 0 240 42\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><path class=\"was\" d=\"${drawn[0]}L239 39L1 39Z\"/><path class=\"is\" d=\"${drawn[1]}L239 39L1 39Z\"/></svg>"
+}
+
+/// The estimates, each with its prior behind it.
+pub fn App.lesson_table(a: App, before: [f64], most: u64) -> str {
+    let width = a.labels.len()
+    let rows = ""
+    // What the model works out is what was asked for, so it comes first.
+    let order: Vec<u64> = []
+    for turn in 0..2u64 {
+        for j in 0..width {
+            let name = ppl.head(std.text.replace(a.labels[j], "[", "("))
+            let worked = false
+            for p in a.pieces { worked = worked || (p.stand == .Derived && p.name == name) }
+            if worked == (turn == 0) { order.push(j) }
+        }
+    }
+    for k in 0..std.num.min(order.len(), most) {
+        let j = order[k]
+        let b = a.briefs[j]
+        let was: Vec<f64> = []
+        let i = j
+        while i < before.len() {
+            if std.f64.is_finite(before[i]) { was.push(before[i]) }
+            i += width
+        }
+        rows.push("<tr><th scope=\"row\">${std.text.replace(std.text.replace(escape(a.labels[j]), " ", "&nbsp;"), "[", "<wbr>[")}</th><td>${twin(a.column(j), was)}</td><td><b>${figure(b.mean)}</b></td><td>${figure(b.low)} to ${figure(b.high)}</td></tr>")
+    }
+    let more = if width > most { "<p class=\"note\">And ${width - most} more.</p>" } else { "" }
+    "<div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Estimates\"><table class=\"found\"><thead><tr><th scope=\"col\">Quantity</th><th scope=\"col\"><span class=\"whole\"><i class=\"was\"></i>Before the data</span> <span class=\"whole\"><i class=\"is\"></i>After</span></th><th scope=\"col\">Average</th><th scope=\"col\">94% range</th></tr></thead><tbody>$rows</tbody></table></div>$more"
+}
+
+/// The picture that makes a lesson's point, or nothing if its model no longer has what the picture needs.
+pub fn App.lesson_picture(a: App, which: u64, before: [f64]) -> str {
+    match which {
+        0 => a.only_figure(),
+        1 => a.belief(before),
+        2 => a.levels("level", "shop", "sales", "ads"),
+        3 => a.neck(),
+        _ => "",
+    }
+}
+
+/// Whether a quantity is there and takes more than one value.
+pub fn App.moves(a: App, name: str) -> bool {
+    let j = a.labelled(name)
+    j < a.briefs.len() && a.briefs[j].sd > 0.0
+}
+
+/// The hill that the draws of two quantities make.
+pub fn App.hill_of(a: App, id: str, j: u64, k: u64, still: bool) -> Option<lab.scene.Scene> {
+    if !a.whole() || j >= a.labels.len() || k >= a.labels.len() || j == k { return .None }
+    let (xs, ys) = (a.quantity(j), a.quantity(k))
+    let pairs: Vec<f64> = []
+    for i in 0..xs.len() {
+        pairs.push(xs[i])
+        pairs.push(ys[i])
+    }
+    lab.scene.hill(id, move pairs, a.chains.len(), [a.labels[j].clone(), a.labels[k].clone()], still)
+}
+
+priv fn App.numbers(a: App, name: str) -> Vec<f64> {
+    for c in a.table.columns { if c.name == name { return c.numbers.clone() } }
+    []
+}
+
+/// Where the picture of belief begins and ends. It stays put, so that what moves is the belief.
+const SALES_MOST: f64 = 100.0
+
+/// How plausible each value is, smoothed by a share of its own spread, for `bins` places from 0 to `SALES_MOST`.
+priv fn hill(xs: [f64], bins: u64) -> Vec<f64> {
+    let s = ppl.diagnose.summarize(xs, 1)
+    let each = SALES_MOST / bins.to_f64()
+    let wide = std.f64.clamp(0.3 * s.sd / each, 0.8, 16.0)
+    let count = Vec.filled<f64>(bins, 0.0)
+    for x in xs {
+        let at = std.f64.floor(x / each)
+        if at >= 0.0 && at < bins.to_f64() { count[at.to_u64()] += 1.0 / xs.len().to_f64() }
+    }
+    let out: Vec<f64> = []
+    for i in 0..bins {
+        let (sum, weight): (f64, f64) = (0.0, 0.0)
+        for j in 0..bins {
+            let d = (i.to_f64() - j.to_f64()) / wide
+            if d * d > 16.0 { continue }
+            let w = std.f64.exp(-0.5 * d * d)
+            sum += w * count[j]
+            weight += w
+        }
+        out.push(sum / weight)
+    }
+    out
+}
+
+/// The typical week before and after the data, over the weeks themselves.
+priv fn App.belief(a: App, before: [f64]) -> str {
+    let ys = a.numbers("sales")
+    let j = a.labelled("typical")
+    let was: Vec<f64> = []
+    let i = j
+    while j != NONE && i < before.len() {
+        if std.f64.is_finite(before[i]) { was.push(before[i]) }
+        i += a.labels.len()
+    }
+    if ys.len() == 0 || was.len() == 0 { return "" }
+    let bins: u64 = 120
+    let (old, new) = (hill(was, bins), hill(a.column(j), bins))
+    let top: f64 = 0.0
+    for x in old { top = std.f64.max(top, x) }
+    for x in new { top = std.f64.max(top, x) }
+    if !(top > 0.0) { return "" }
+    let body = ""
+    for k in 0..2u64 {
+        let d = "M0.0 276.0"
+        for i in 0..bins { d.push("L${point((i.to_f64() + 0.5) / bins.to_f64() * 600.0, 276.0 - (if k == 0 { old[i] } else { new[i] }) / top * 256.0)}") }
+        body.push("<path class=\"${if k == 0 { "was" } else { "is" }}\" d=\"${d}L600.0 276.0Z\"/>")
+    }
+    let (xs, up): (Vec<f64>, Vec<f64>) = ([], [])
+    for y in ys {
+        xs.push(y / SALES_MOST)
+        up.push(0.035)
+    }
+    body.push(dots(xs, up, "dot seen"))
+    "<div class=\"belief\">${framed(body, "sales in a typical week", "", ("0", "100"), ("", ""), "How plausible each level of sales was before the data and is after them, with the five weeks as dots")}</div><p class=\"note\">Grey is what you believed before the data, and red is after. White dots are the five weeks. Drag the picture sideways to move your guess.</p>"
+}
+
+/// How far across a value falls, in hundredths.
+priv fn across(x: f64, low: f64, high: f64) -> str { std.text.fmt_f64_fixed(100.0 * place(x, low, high), 2) }
+
+/// One row for each group: its own average, and what the model makes of it.
+priv fn App.levels(a: App, name: str, group: str, outcome: str, reason: str) -> str {
+    let ys = a.numbers(outcome)
+    let xs = a.numbers(reason)
+    let j = a.labelled("per_ad")
+    if ys.len() == 0 || j == NONE { return "" }
+    let slope = a.briefs[j].mean
+    let words: Vec<str> = []
+    for c in a.table.columns { if c.name == group { words = c.text.clone() } }
+    if words.len() != ys.len() { return "" }
+    let names: Vec<str> = []
+    for w in words { if !names.contains(w) { names.push(w.clone()) } }
+    let raw: Vec<f64> = []
+    let count: Vec<u64> = []
+    let all: Vec<f64> = []
+    for w in names {
+        let (sum, n): (f64, u64) = (0.0, 0)
+        for i in 0..ys.len() {
+            if words[i] != w { continue }
+            sum += ys[i] - slope * xs[i]
+            n += 1
+        }
+        let k = a.labelled("$name[$w]")
+        if k == NONE { return "" }
+        raw.push(sum / n.to_f64())
+        count.push(n)
+        all.push(sum / n.to_f64())
+        all.push(a.briefs[k].low)
+        all.push(a.briefs[k].high)
+    }
+    let (low, high) = ends(all)
+    let rows = ""
+    for i in 0..names.len() {
+        let b = a.briefs[a.labelled("$name[${names[i]}]")]
+        rows.push("<li><span>${escape(names[i])} <small>${count[i]} weeks</small></span><div><s style=\"left:${across(b.low, low, high)}%;right:${std.text.fmt_f64_fixed(100.0 - 100.0 * place(b.high, low, high), 2)}%\"></s><i class=\"own\" style=\"left:${across(raw[i], low, high)}%\"></i><i style=\"left:${across(b.mean, low, high)}%\"></i></div></li>")
+    }
+    "<ul class=\"levels\" role=\"img\" aria-label=\"Each shop's own average against the model's estimate\">$rows</ul><p class=\"note\">Rings are each shop's own average with the effect of ads taken off. Dots and bars are the model's estimate and its 94% range.</p>"
+}
+
+/// Two unknowns against each other, where the second sets how far the first may stray.
+priv fn App.neck(a: App) -> str {
+    let (j, k) = (a.labelled("theta[A]"), a.labelled("tau"))
+    if j == NONE || k == NONE { return "" }
+    let xs = a.column(j)
+    let ys: Vec<f64> = []
+    for y in a.column(k) { ys.push(std.f64.log10(y)) }
+    let (x0, x1, y0, y1) = (-20.0f64, 45.0f64, -2.0f64, 2.0f64)
+    let (fx, fy, rx, ry): (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [], [])
+    for i in 0..xs.len() { if i % 3 == 0 {
+        fx.push(place(xs[i], x0, x1))
+        fy.push(place(ys[i], y0, y1))
+    } }
+    for i in a.lost { if i < xs.len() {
+        rx.push(place(xs[i], x0, x1))
+        ry.push(place(ys[i], y0, y1))
+    } }
+    "${framed("${dots(fx, fy, "small")}${dots(rx, ry, "lost")}", "theta[A], the effect at school A", "tau", ("\u{2212}20", "45"), ("0.01", "100"), "Draws of tau against the effect at school A, with the ones that diverged in amber")}<p class=\"note\">Every dot is a draw, and amber ones diverged. Where tau is small the effects have almost no room, and that narrow neck is where a sampler gets stuck.</p>"
+}

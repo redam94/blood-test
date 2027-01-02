@@ -1,0 +1,101 @@
+namespace ppl
+
+/// Share of draws at or below three points, against scipy's distribution functions.
+test "simulated draws follow their distributions" {
+    let cases: Vec<(ppl.dist.Dist, [f64; 3], [f64; 3], [f64; 3])> = [
+        (.Normal, [1.3, 2.1, 0.0], [-1.3912582876436608, 1.3, 3.991258287643661], [0.10000000000000009, 0.5, 0.9]),
+        (.HalfNormal, [2.1, 0.0, 0.0], [0.26388882839565575, 1.4164284754117717, 3.454192616598091], [0.10000000000000009, 0.49999999999999994, 0.8999999999999999]),
+        (.StudentT, [3.5, 0.4, 2.1], [-2.9108108707864515, 0.4, 3.7108108707864513], [0.09999999999999999, 0.5, 0.9]),
+        (.StudentT, [0.7, 0.0, 1.0], [-5.0099479596464045, 0.0, 5.009947959646406], [0.10000000000000002, 0.5, 0.9]),
+        (.Cauchy, [0.4, 2.1, 0.0], [-6.063135428068033, 0.4, 6.863135428068035], [0.09999999999999998, 0.5, 0.9]),
+        (.HalfCauchy, [2.1, 0.0, 0.0], [0.3326073246815262, 2.0999999999999996, 13.258878180817588], [0.1, 0.49999999999999994, 0.9]),
+        (.Laplace, [0.4, 2.1, 0.0], [-2.9798196161116106, 0.4, 3.7798196161116113], [0.1, 0.5, 0.9]),
+        (.LogNormal, [0.4, 0.8, 0.0], [0.5351323109712219, 1.4918246976412703, 4.158861057096871], [0.10000000000000009, 0.5, 0.8999999999999999]),
+        (.Exponential, [0.7, 0.0, 0.0], [0.15051502236832331, 0.990210257942779, 3.2894072757057797], [0.10000000000000002, 0.5, 0.9]),
+        (.Gamma, [2.5, 0.7, 0.0], [1.1502199906873734, 3.1081858507825197, 6.597397785557944], [0.1, 0.5, 0.9]),
+        (.Gamma, [0.05, 2.0, 0.0], [0.0000000000000000000029223160286432526, 0.0000002786939220373128, 0.038158556954594525], [0.09999999999999995, 0.49999999999999994, 0.8999999999999999]),
+        (.InvGamma, [2.5, 0.7, 0.0], [0.15157491370143752, 0.32173108302009645, 0.8693989046411879], [0.10000000000000002, 0.5, 0.8999999999999999]),
+        (.Beta, [2.5, 0.7, 0.0], [0.4761226346936252, 0.841502178841484, 0.9860477260295457], [0.09999999999999994, 0.5000000000000002, 0.9]),
+        (.Beta, [0.02, 0.03, 0.0], [0.000001, 0.5, 0.999999], [0.45558018283721113, 0.6000927148013271, 0.7354708297758766]),
+        (.Uniform, [-1.0, 4.0, 0.0], [-0.5, 1.5, 3.5], [0.1, 0.5, 0.9]),
+        (.Bernoulli, [0.3, 0.0, 0.0], [0.0, 0.0, 1.0], [0.7, 0.7, 1.0]),
+        (.BernoulliLogit, [0.8, 0.0, 0.0], [0.0, 1.0, 1.0], [0.3100255188723875, 1.0, 1.0]),
+        (.Binomial, [10.0, 0.3, 0.0], [1.0, 3.0, 5.0], [0.1493083458999999, 0.6496107184000002, 0.9526510126000001]),
+        (.Binomial, [1000.0, 0.013, 0.0], [9.0, 13.0, 18.0], [0.16408577050837286, 0.5730461300436286, 0.9314629958565861]),
+        (.Binomial, [100000.0, 0.6, 0.0], [59801.0, 60000.0, 60199.0], [0.100066142309841, 0.501201739503238, 0.9011112678386756]),
+        (.BinomialLogit, [40.0, -0.8, 0.0], [9.0, 12.0, 16.0], [0.16064400643877152, 0.522190514004759, 0.9169867171003397]),
+        (.Poisson, [2.7, 0.0, 0.0], [1.0, 3.0, 5.0], [0.24866039713707408, 0.7140921756162112, 0.9432683336983988]),
+        (.Poisson, [34.0, 0.0, 0.0], [27.0, 34.0, 42.0], [0.1305656533751897, 0.5454410625814616, 0.9236631623053181]),
+        (.Poisson, [5000.0, 0.0, 0.0], [4909.0, 5000.0, 5091.0], [0.100028469685051, 0.5037611677708467, 0.9018973225417534]),
+        (.PoissonLog, [5.1, 0.0, 0.0], [148.0, 164.0, 181.0], [0.11148869648698023, 0.520069820636527, 0.9121794891510091]),
+        (.NegBinomial, [2.7, 1.9, 0.0], [0.0, 2.0, 6.0], [0.1863768475415859, 0.5711265703898456, 0.9157580504137603]),
+        (.NegBinomial, [300.0, 0.4, 0.0], [2.0, 109.0, 848.0], [0.11877440380870986, 0.5013516886801845, 0.9001357421273981]),
+    ]
+    let n: u64 = 40000
+    let r = ppl.nuts.Rng.new(21)
+    for t in cases {
+        let (d, args, cuts, want) = t
+        let below: [f64; 3] = [0.0, 0.0, 0.0]
+        for _ in 0..n {
+            let x = ppl.draw.one(d, args[0], args[1], args[2], mut r)
+            for k in 0..3 {
+                if x <= cuts[k] { below[k] += 1.0 / n.to_f64() }
+            }
+        }
+        for k in 0..3 { assert std.f64.abs(below[k] - want[k]) < 0.000001 + 4.5 * std.f64.sqrt(want[k] * (1.0 - want[k]) / n.to_f64()) }
+    }
+}
+
+test "impossible arguments give NaN and huge ones still finish" {
+    let r = ppl.nuts.Rng.new(4)
+    let bad: Vec<f64> = [std.f64.NAN, std.f64.INFINITY, -1.0]
+    for x in bad {
+        assert std.f64.is_nan(ppl.draw.one(.Poisson, x, 0.0, 0.0, mut r))
+        assert std.f64.is_nan(ppl.draw.one(.Binomial, x, 0.5, 0.0, mut r))
+        assert std.f64.is_nan(ppl.draw.one(.Binomial, 5.0, x, 0.0, mut r))
+        assert !std.f64.is_finite(ppl.draw.one(.Gamma, x, 1.0, 0.0, mut r))
+        assert !std.f64.is_finite(ppl.draw.one(.NegBinomial, 3.0, x, 0.0, mut r))
+        assert !(ppl.draw.one(.Beta, x, 1.0, 0.0, mut r) >= 0.0)
+    }
+    assert std.f64.is_nan(ppl.draw.one(.Normal, 0.0, -1.0, 0.0, mut r))
+    assert std.f64.is_nan(ppl.draw.one(.Normal, 0.0, std.f64.NAN, 0.0, mut r))
+    let big = std.f64.exp(600.0)
+    assert std.f64.abs(ppl.draw.one(.Poisson, big, 0.0, 0.0, mut r) / big - 1.0) < 0.001
+    assert std.f64.abs(ppl.draw.one(.Binomial, big, 0.25, 0.0, mut r) / big - 0.25) < 0.001
+}
+
+test "a blank outcome is predicted from the posterior" {
+    // The posterior of mu is known exactly, so the prediction is too: its variance adds 3 squared.
+    let m = compile("mu ~ normal(0, 2)\ny ~ normal(mu, 3)\n", "y\n1\n2\nNA\n3\n2\n4\n")?
+    assert m.sites[0].blanks == [2]
+    assert m.notes == ["y is blank in 1 row, which will be predicted."]
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 2, draws: 20000 }) else { return assert false }
+    let v = 1.0 / (0.25 + 5.0 / 9.0)
+    assert r.predictions.len() == 20000
+    let s = ppl.diagnose.summarize(r.predictions, 4)
+    assert std.f64.abs(s.mean - 12.0 / 9.0 * v) < 0.1
+    assert std.f64.abs(s.sd / std.f64.sqrt(v + 9.0) - 1.0) < 0.03
+    // 200 simulated data sets, one statement.
+    assert r.checks.len() == 200 * (STATS + BINS)
+}
+
+test "a data set is reduced to its shape" {
+    let m = compile("a ~ normal(0, 1)\nk ~ poisson_log(a)\nw ~ bernoulli_logit(a)\ny ~ normal(a, 1)", "k,w,y\n0,1,1\n3,0,2\n,1,4\n5,0,9\n0,1,9\n")?
+    let out: Vec<f64> = []
+    m.sites[0].measure(m.sites[0].seen, mut out)
+    assert out.len() == STATS + BINS
+    assert out[0] == 2.0 && std.f64.abs(out[1] - std.f64.sqrt(6.0)) < 0.000000001
+    assert out[2] == 0.5 && out[3] == 5.0
+    // Whole numbers get a bar each.
+    assert m.sites[0].width == 1.0 && m.sites[0].low == 0.0
+    assert out[4] == 0.5 && out[4 + 3] == 0.25 && out[4 + 5] == 0.25
+    for s in m.sites {
+        let shape: Vec<f64> = []
+        s.measure(s.seen, mut shape)
+        let sum: f64 = 0.0
+        for x in shape[STATS..STATS + BINS] { sum += x }
+        assert std.f64.abs(sum - 1.0) < 0.000000001
+    }
+    m.sites[2].measure([-50.0, 80.0, 1.0, 2.0], mut out)
+    assert out[STATS + BINS + 2] == -50.0 && out[STATS + BINS + 3] == 80.0
+}

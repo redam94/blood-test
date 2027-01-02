@@ -1,0 +1,231 @@
+/// How well fits predict rows they have not seen, against each other, and how much the priors matter.
+namespace lab.app
+
+/// A quantity that moves this much when a prior or the likelihood is nudged is worth a look.
+const LEANS: f64 = 0.05
+/// Quantities to list.
+const LISTED: u64 = 12
+
+/// Put every chain's records to use: a score for each value left out.
+pub fn App.judge(mut a: App) {
+    a.score = ppl.loo.Score {}
+    if a.record.spots.len() < 2 { return }
+    a.score = ppl.loo.score(a.records, a.record.width())
+}
+
+/// How well one outcome of one fit is predicted.
+priv struct Rated {
+    name: str
+    /// The same values in the same rows give the same mark, so that only like is set against like.
+    mark: f64
+    each: Vec<f64>
+    total: f64
+    error: f64
+    size: f64
+    /// How many values can't be trusted.
+    weak: u64
+    /// How many rows were scored. A kept fit can come back without the scores themselves.
+    n: u64
+}
+
+/// One fit: its model, its scores and what came of it. See `fits.blood`.
+priv struct Entry {
+    model: str
+    rated: Vec<Rated>
+    id: u64 = 0
+    /// Given by the visitor. A fit without one is forgotten in time.
+    name: str = ""
+    /// Which fit of this visit it was, counting from 1, or 0 if it was kept earlier.
+    serial: u64 = 0
+    /// A mark for the data it was fitted to.
+    stamp: u64 = 0
+    plan: Plan = Plan {}
+    lost: u64 = 0
+    draws: u64 = 0
+    rhat: f64 = 1.0
+    ess: f64 = 0.0
+    good: bool = false
+    came: Vec<Est> = []
+}
+
+/// The score of a single outcome. The parts of a model that explain other columns stay out of it, since their size
+/// depends on how those columns are measured.
+priv fn App.rate(a: App, head: u64) -> Rated {
+    let out = Rated { name: a.called(head), mark: 0.0, each: [], total: 0.0, error: 0.0, size: 0.0, weak: 0, n: 0 }
+    if a.score.each.len() != a.record.spots.len() { return out }
+    for i in 0..a.record.spots.len() {
+        let spot = a.record.spots[i]
+        if spot.site != head { continue }
+        out.each.push(a.score.each[i])
+        out.total += a.score.each[i]
+        out.size += a.score.gains[i]
+        out.weak += if a.score.shapes[i] <= a.score.limit { 0 } else { 1 }
+        let k: u64 = 0
+        // Columns modelled together are left out together.
+        while head + k < a.sites.len() {
+            let next = a.sites[head + k]
+            if k > 0 && !next.follows() { break }
+            let y = next.values[spot.row]
+            out.mark = out.mark * 0.6180339887498949 + y * (1.0 + spot.row.to_f64() * 0.0009765625) + 0.31 * (k + 1).to_f64()
+            out.mark -= std.f64.floor(out.mark / 1048576.0) * 1048576.0
+            k += 1
+        }
+    }
+    out.n = out.each.len()
+    let zero = Vec.filled<f64>(out.each.len(), 0.0)
+    out.error = if out.each.len() < 2 { std.f64.NAN } else { ppl.loo.apart(out.each, zero).1 }
+    out
+}
+
+/// Keep this fit's scores for the next one to be set against.
+pub fn App.enter(mut a: App) {
+    let rated: Vec<Rated> = []
+    for head in a.heads() { rated.push(a.rate(head)) }
+    let t = a.tried[a.tried.len() - 1].clone()
+    a.serial += 1
+    a.issued += 1
+    let loose: u64 = 1
+    for e in a.ledger { if e.name.len() == 0 { loose += 1 } }
+    let kept: Vec<Entry> = []
+    for e in a.ledger {
+        // The oldest without a name makes way.
+        if e.name.len() == 0 && loose > REMEMBERED {
+            loose -= 1
+            continue
+        }
+        kept.push(e.clone())
+    }
+    kept.push(Entry { model: a.model.clone(), rated, id: a.issued, serial: a.serial, stamp: stamp(a.data), plan: a.made, lost: t.lost, draws: t.draws, rhat: t.rhat, ess: t.ess, good: a.good, came: a.summed_up() })
+    a.ledger = move kept
+    a.tried[a.tried.len() - 1].id = a.issued
+    a.show_fits()
+}
+
+priv fn spots(n: u64) -> str { if n == 1 { "1 row" } else { "$n rows" } }
+
+pub fn App.unseen(a: App) -> str {
+    let title = "<h3>Rows it hasn't seen</h3>"
+    if a.record.why.len() > 0 { return "$title<p class=\"note\">Leaving rows out one at a time isn't possible here. ${escape(a.record.why)}</p>" }
+    let main = a.main()
+    if main == NONE || a.score.each.len() < 2 { return "" }
+    let s = a.rate(main)
+    let many = a.heads().len() > 1
+    if s.each.len() < 2 { return if many { "$title<p class=\"note\"><code>${escape(s.name)}</code> has too few rows to leave any out.</p>" } else { "" } }
+    if !std.f64.is_finite(s.total) { return "$title<p class=\"note\">Some draws make an observed value impossible, so this can't be worked out.</p>" }
+    let order: Vec<(f64, u64)> = []
+    for i in 0..a.score.shapes.len() {
+        if a.record.spots[i].site == main && !(a.score.shapes[i] <= a.score.limit) { order.push((a.score.shapes[i], i)) }
+    }
+    std.slice.sort_unstable_by(mut order, { (p: (f64, u64), q: (f64, u64)) -> Ordering => if p.0 > q.0 { .Less } else if p.0 < q.0 { .Greater } else { .Equal } })
+    let rows: Vec<str> = []
+    for p in order {
+        if rows.len() == 5 { break }
+        let spot = a.record.spots[p.1]
+        rows.push("${spot.row + 1}")
+    }
+    let trust = if order.len() == 0 { "Every row's part in this can be trusted." } else {
+        "<b class=\"bad\">${spots(order.len())} can't be trusted</b> here, because the fit leans on ${if order.len() == 1 { "it" } else { "them" }} too hard: data row ${std.text.join(rows, ", ")}${if order.len() > rows.len() { " and more" } else { "" }}. Look at ${if order.len() == 1 { "it" } else { "them" }} in Explore."
+    }
+    let head = "<p>Leaving out each row in turn, the model scores <strong>${std.text.fmt_f64_fixed(s.total, 1)}</strong>, give or take ${std.text.fmt_f64_fixed(s.error, 1)}, at predicting ${if many { "<code>${escape(s.name)}</code>" } else { "it" }}. It behaves as if it had ${std.text.fmt_f64_fixed(s.size, 1)} parameters. $trust</p>"
+    let apart = if many { " <p class=\"note\">Only <code>${escape(s.name)}</code> counts here. Each outcome has a score of its own, because adding them up would let the one measured in the smallest units decide.</p>" } else { "" }
+    "$title$head$apart${a.rivals(s)}"
+}
+
+/// Different models of the same outcome, best first.
+priv fn App.rivals(a: App, own: Rated) -> str {
+    // The newest fit of each model, by its place in the ledger and the outcome's place in it.
+    let kept: Vec<(f64, u64, u64)> = []
+    let apart: Vec<str> = []
+    let n = a.ledger.len()
+    for back in 0..n {
+        let i = n - 1 - back
+        let found = NONE
+        let near = NONE
+        for j in 0..a.ledger[i].rated.len() {
+            let r = a.ledger[i].rated[j]
+            if r.each.len() == own.each.len() && r.n == own.n && r.mark == own.mark && r.name == own.name && std.f64.is_finite(r.total) { found = j } else if ppl.find_word(r.name, 1, own.name).2 > 0 || ppl.find_word(own.name, 1, r.name).2 > 0 { near = j }
+        }
+        let seen = false
+        for k in kept { seen = seen || a.ledger[k.1].model.trim() == a.ledger[i].model.trim() }
+        if found != NONE { if !seen { kept.push((a.ledger[i].rated[found].total, i, found)) } } else if near != NONE && apart.len() < 4 {
+            let r = a.ledger[i].rated[near]
+            let why = if r.n == 0 { "has no score" } else if r.name != own.name { "explains <code>${escape(r.name)}</code>, which is on another scale" } else if r.n == own.n && r.mark == own.mark && r.each.len() == 0 { "was kept without its row scores, because there are more than $ROWS_KEPT. Open it and fit it again to compare" } else if r.n != own.n { "has ${count(r.n, "row")} of <code>${escape(r.name)}</code> where this one has ${own.each.len()}" } else { "has other values of <code>${escape(r.name)}</code>" }
+            apart.push("${if a.ledger[i].name.len() > 0 { escape(a.ledger[i].name) } else { "The one from ${a.fit_title(a.ledger[i].id)}" }} $why.")
+        }
+    }
+    let left = if apart.len() == 0 { "" } else { "<p class=\"note\">Not compared: ${std.text.join(apart, " ")}</p>" }
+    if kept.len() < 2 { return "$left<p class=\"note\">The score means little on its own. Change the model and fit again, and the two are compared here.</p>" }
+    std.slice.sort_unstable_by(mut kept, { (p: (f64, u64, u64), q: (f64, u64, u64)) -> Ordering => if p.0 > q.0 { .Less } else if p.0 < q.0 { .Greater } else { .Equal } })
+    let best = a.ledger[kept[0].1].rated[kept[0].2].each.clone()
+    let lists: Vec<Vec<f64>> = []
+    for t in kept { lists.push(a.ledger[t.1].rated[t.2].each.clone()) }
+    let shares = ppl.loo.stacked(lists)
+    let rows = ""
+    let close = false
+    for k in 0..kept.len() {
+        let t = a.ledger[kept[k].1].rated[kept[k].2].clone()
+        let (gap, error) = ppl.loo.apart(t.each, best)
+        // A gap under 4, or within two standard errors, is not worth a claim.
+        let near = k > 0 && (gap > -4.0 || -gap < 2.0 * error)
+        if k == 1 { close = near }
+        let behind = if k == 0 { "best" } else { "${std.text.fmt_f64_fixed(-gap, 1)} ± ${std.text.fmt_f64_fixed(error, 1)}${if near { ", too close to call" } else { "" }}" }
+        let bad = if t.weak > 0 { " class=\"bad\"" } else { "" }
+        rows.push("<tr><th scope=\"row\">${escape(a.fit_title(a.ledger[kept[k].1].id))}<details><summary>Model</summary><pre>${escape(a.ledger[kept[k].1].model.trim())}</pre></details></th><td>${std.text.fmt_f64_fixed(t.total, 1)}</td><td>$behind</td><td>${whole(100.0 * shares[k])}%</td><td>${std.text.fmt_f64_fixed(t.size, 1)}</td><td$bad>${t.weak}</td></tr>")
+    }
+    let told = if close { "The two best are too close to call, so choose by what makes sense." } else { "The best one predicts clearly better than the rest." }
+    "$left<div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Models of the same data\"><table class=\"rivals\"><thead><tr><th scope=\"col\">Fit</th><th scope=\"col\">Score</th><th scope=\"col\">Behind the best</th><th scope=\"col\">Share of a blend</th><th scope=\"col\">Acts like</th><th scope=\"col\">Shaky rows</th></tr></thead><tbody>$rows</tbody></table></div><p class=\"note\">$told Predicting well does not make a model right about causes.</p><p class=\"note\">Share of a blend is how much of each model to use if you averaged their predictions, chosen so that the blend predicts left-out rows best. Two models that know different things can both earn a large share. It is not the chance that a model is true, and the lab doesn't blend the predictions for you.</p>"
+}
+
+/// The draws that have a record beside them, for one quantity.
+priv fn App.beside(a: App, j: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let width = a.labels.len()
+    for c in a.chains {
+        let n = c.len() / width
+        let every = a.record.every(n)
+        let t: u64 = 0
+        while t < n {
+            out.push(c[t * width + j])
+            t += every
+        }
+    }
+    out
+}
+
+/// Which quantities would move if the priors, or the data's say, were a little stronger or weaker.
+pub fn App.leaning(a: App) -> str {
+    if !a.whole() || !a.record.on || a.observed == 0 { return "" }
+    let title = "<h3>Do the priors matter?</h3>"
+    if !a.record.prior { return "$title<p class=\"note\">Every prior here depends on another quantity, so none can be nudged on its own.</p>" }
+    let wide = a.record.width()
+    let n = a.records.len() / wide
+    if n < 100 || a.beside(0).len() != n { return "" }
+    let parts: Vec<(Vec<f64>, Vec<f64>)> = []
+    for part in 0..2u64 {
+        let lp: Vec<f64> = []
+        for t in 0..n { lp.push(a.records[t * wide + part]) }
+        let .Some(w) = ppl.loo.nudged(lp) else { return "$title<p class=\"note\">The draws are too few or too uneven to tell.</p>" }
+        parts.push(w)
+    }
+    let found: Vec<(f64, u64, f64)> = []
+    for j in 0..std.num.min(a.labels.len(), SHOWN) {
+        let xs = a.beside(j)
+        let fine = true
+        for x in xs { fine = fine && std.f64.is_finite(x) }
+        if !fine { continue }
+        found.push((ppl.loo.sensitivity(xs, parts[0].0, parts[0].1), j, ppl.loo.sensitivity(xs, parts[1].0, parts[1].1)))
+    }
+    std.slice.sort_unstable_by(mut found, { (p: (f64, u64, f64), q: (f64, u64, f64)) -> Ordering => if p.0 > q.0 { .Less } else if p.0 < q.0 { .Greater } else { .Equal } })
+    let swayed: u64 = 0
+    let rows = ""
+    for f in found {
+        if f.0 >= LEANS { swayed += 1 }
+        if f.0 < LEANS || swayed > LISTED { continue }
+        let why = if f.2 >= LEANS { "The prior and the data may disagree" } else { "The data say little, so the prior decides" }
+        rows.push("<tr><th scope=\"row\">${escape(a.labels[f.1])}</th><td>${std.text.fmt_f64_fixed(f.0, 2)}</td><td>${std.text.fmt_f64_fixed(f.2, 2)}</td><td>$why</td></tr>")
+    }
+    let how = "<p class=\"note\">Found by making the priors made of plain numbers 1% stronger and weaker, then the same for the data. A move above $LEANS counts. Priors on whole vectors, matrices and correlations are left alone.</p>"
+    if swayed == 0 { return "$title<p>Not much. Nudging the priors barely moves any of the quantities listed.</p>$how" }
+    let more = if swayed > LISTED { "<p class=\"note\">The $LISTED that move most, of $swayed.</p>" } else { "" }
+    "$title<p>They sway ${if swayed == 1 { "1 quantity" } else { "$swayed quantities" }}. That is fine if you meant those priors, so check that you did.</p><div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Pull of the priors\"><table><thead><tr><th scope=\"col\">Quantity</th><th scope=\"col\">Pull of the priors</th><th scope=\"col\">Pull of the data</th><th scope=\"col\">What it may mean</th></tr></thead><tbody>$rows</tbody></table></div>$more$how"
+}

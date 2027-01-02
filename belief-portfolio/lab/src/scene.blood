@@ -1,0 +1,256 @@
+/// Pictures in three dimensions that can be turned: one speed against a speed that changes, the two paths of WALNUTS, belief
+/// that narrows as data arrive, and the hill that a fit's draws make.
+namespace lab.scene
+
+@derive(Copy, Eq)
+pub enum Kind { Hill, Speeds, Funnel, Belief }
+
+pub struct Scene {
+    pub patches: Vec<lab.app.Patch> = []
+    /// What the page calls it. Everything it writes goes to places whose names start with this.
+    pub id: str
+    pub kind: Kind
+    pub land: lab.land.Land
+    m: Vec<ppl.Model> = []
+    flick: u64 = 0
+    pub push: [f64; 2] = [1.3, 0.9]
+    step: f64 = 0.25
+    /// How far each ball went in each leap, and the error in its energy after it.
+    far: Vec<Vec<f64>> = []
+    wrong: Vec<Vec<f64>> = []
+    rows: u64 = 0
+    told: u64 = 0xffffffff
+}
+
+const START: [f64; 2] = [-1.6, 0.35]
+const REACH: f64 = 1.1
+const DISH: str = "a ~ normal(0, 1)\nb ~ normal(0, 0.5)\n"
+const ROUND: f64 = 6.283185307179586
+const SQRT2: f64 = 1.4142135623730951
+/// The place where the two paths of WALNUTS set off, as x and v.
+const MOUTH: [f64; 2] = [1.0, 1.0]
+
+pub fn Scene.send(mut s: Scene, op: str, place: str, move value: str) { s.patches.push(lab.app.Patch { op: op.clone(), target: "#${s.id}-$place", value }) }
+
+priv fn open(id: str, kind: Kind, move land: lab.land.Land, move m: Vec<ppl.Model>) -> Scene {
+    let s = Scene { id: id.clone(), kind, land: move land, m: move m }
+    let names = s.land.names.clone()
+    s.send("text", "x", names[0].clone())
+    s.send("text", "y", names[1].clone())
+    s
+}
+
+/// An ordinary ball and one with MAMS's single speed, rolling over the same dish.
+pub fn speeds(still: bool) -> Option<Scene> {
+    let m = lab.inside.made(DISH, "g\na\n")
+    if m.len() == 0 { return .None }
+    let land = lab.land.of_model(mut m[0], ["a", "b"], [-3.4, -2.0], [3.4, 2.0], false, 0.0, false, still)
+    let s = open("speeds", .Speeds, move land, move m)
+    s.roll()
+    .Some(move s)
+}
+
+/// The funnel, with nothing on it until `show`.
+pub fn funnel(still: bool) -> Option<Scene> {
+    let m = lab.inside.made(lab.inside.FUNNEL, "g\na\n")
+    if m.len() == 0 { return .None }
+    let side = lab.inside.SIDE
+    let land = lab.land.of_model(mut m[0], ["x", "v"], [-side, lab.inside.BOTTOM], [side, lab.inside.TOP], false, 5.0, true, still)
+    // From the wide end, so that the neck lies ahead.
+    land.face(2.75, 1.0)
+    .Some(open("funnel", .Funnel, move land, move m))
+}
+
+/// What is believed about a cafe's typical week and its ads, before any week has been seen.
+pub fn belief(still: bool) -> Option<Scene> {
+    let m = lab.inside.made(held(0), weeks(0))
+    if m.len() == 0 { return .None }
+    let land = lab.land.of_model(mut m[0], ["typical", "per_ad"], [5.0, -11.0], [95.0, 11.0], true, 0.0, false, still)
+    let last = exact(1000)
+    land.crowd(1.7, [last[0].0, last[1].0])
+    land.follow(mut m[0], false)
+    land.settle()
+    let s = open("belief", .Belief, move land, move m)
+    s.know(0)
+    .Some(move s)
+}
+
+/// The hill that draws of two quantities make. `draws` holds pairs, chain after chain.
+pub fn hill(id: str, move draws: Vec<f64>, chains: u64, names: [str], still: bool) -> Option<Scene> {
+    let .Some(land) = lab.land.of_draws(move draws, chains, names, still) else { return .None }
+    .Some(open(id, .Hill, land.clone(), []))
+}
+
+/// Roll both balls for one full swing of the ordinary one.
+priv fn Scene.roll(mut s: Scene) {
+    let n = std.num.max(16, std.f64.ceil(ROUND / s.step).to_u64())
+    let usual = ppl.nuts.glimpse(mut s.m[0], START, s.push, s.step, 0.9, false, n, false)
+    // The ordinary push has a length of about the square root of 2, so this goes as far in a leap, on the whole.
+    let one = ppl.nuts.cruise(mut s.m[0], START, s.push, SQRT2 * s.step, n)
+    s.far = [hops(usual.leaps), hops(one.leaps)]
+    s.wrong = [usual.errors.clone(), one.errors.clone()]
+    s.land.balls = [lab.land.Ball { path: usual.leaps.clone(), color: lab.land.RED }, lab.land.Ball { path: one.leaps.clone(), color: lab.land.WHITE }]
+    s.land.from_q = START
+    s.land.to_q = [std.f64.clamp(START[0] + REACH * s.push[0], -3.2, 3.2), std.f64.clamp(START[1] + REACH * s.push[1], -1.9, 1.9)]
+    s.land.pushed = true
+    s.land.again()
+    s.told = 0xffffffff
+    s.send("text", "leap-now", std.text.fmt_f64_fixed(s.step, 2))
+}
+
+priv fn hops(path: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for k in 1..path.len() / 2 { out.push(std.f64.hypot(path[2 * k] - path[2 * k - 2], path[2 * k + 1] - path[2 * k - 1])) }
+    out
+}
+
+/// How far each ball has just gone, as bars, and how its energy stands.
+priv fn Scene.speedometer(mut s: Scene) {
+    let k = s.land.leap()
+    if k == s.told { return }
+    s.told = k
+    let most: f64 = 0.0
+    for xs in s.far { for x in xs { most = std.f64.max(most, x) } }
+    let out = ""
+    for i in 0..2u64 {
+        let n = s.far[i].len()
+        if n == 0 { continue }
+        let at = std.num.min(k, n - 1)
+        let error = s.wrong[i][at]
+        let word = if !(std.f64.abs(error) < 1000.0) { "flown off" } else { "energy off by ${std.text.fmt_f64_fixed(error, 3)}" }
+        out.push("<dt>${if i == 0 { "Changing speed" } else { "One speed" }}</dt><dd><i class=\"${if i == 0 { "fast" } else { "white" }}\" style=\"width:${std.text.fmt_f64_fixed(45.0 * s.far[i][at] / most, 1)}%\"></i>${lab.app.figure(s.far[i][at])} <small>$word</small></dd>")
+    }
+    s.send("html", "now", move out)
+}
+
+/// Change what the picture is about. What `what` and the numbers mean depends on the scene:
+/// for the two speeds, 0 sets the length of a leap, 1 pushes another way and 2 turns the push a little;
+/// for belief, 0 sets how many weeks have been seen.
+pub fn Scene.set(mut s: Scene, what: u64, a: f64, b: f64) {
+    match s.kind {
+        .Speeds => {
+            if what == 0 { s.step = std.f64.clamp(if std.f64.is_finite(a) { a } else { 0.25 }, 0.05, 1.5) }
+            if what == 1 {
+                s.flick += 1
+                s.push = lab.inside.push_of(s.flick)
+            }
+            if what == 2 { s.push = [calm(s.push[0] + a), calm(s.push[1] + b)] }
+            s.roll()
+        }
+        .Belief => s.know(if a > 0.0 && a < 1000.0 { a.to_u64() } else { 0 }),
+        _ => {},
+    }
+}
+
+priv fn calm(x: f64) -> f64 { std.f64.clamp(if std.f64.is_finite(x) { x } else { 0.0 }, -3.0, 3.0) }
+
+/// Push towards the place under a pixel.
+pub fn Scene.aim(mut s: Scene, x: f64, y: f64) {
+    if s.kind != .Speeds { return }
+    let .Some(q) = s.land.under(x, y) else { return }
+    s.push = [calm((q[0] - START[0]) / REACH), calm((q[1] - START[1]) / REACH)]
+    s.roll()
+}
+
+/// Lay the two paths of WALNUTS over the funnel: each is a list of v and x.
+pub fn Scene.paths(mut s: Scene, fixed: [f64], local: [f64], push: [f64; 2]) {
+    s.land.balls = [lab.land.Ball { path: swapped(fixed), color: lab.land.RED }, lab.land.Ball { path: swapped(local), color: lab.land.BLUE }]
+    s.land.from_q = MOUTH
+    let side = lab.inside.SIDE - 0.3
+    s.land.to_q = [std.f64.clamp(1.0 + lab.inside.REACH * push[1], -side, side), std.f64.clamp(1.0 + lab.inside.REACH * push[0], lab.inside.BOTTOM + 0.3, lab.inside.TOP - 0.3)]
+    s.land.pushed = true
+    s.land.again()
+}
+
+priv fn swapped(p: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for k in 0..p.len() / 2 {
+        out.push(p[2 * k + 1])
+        out.push(p[2 * k])
+    }
+    out
+}
+
+/// The model of the tutorial's sampler, or only what it says before the data.
+priv fn held(n: u64) -> str {
+    let lines = std.text.split(lab.lessons.HILL, "\n")
+    if n > 0 { lab.lessons.HILL.clone() } else { "${lines[0]}\n${lines[1]}\n" }
+}
+
+/// The ads and sales of the first `n` weeks, taken from all over the table so that every cafe has its turn.
+pub fn seen(n: u64) -> Vec<(f64, f64)> {
+    let lines = std.text.split(lab.lessons.hill_data().trim(), "\n")
+    let all = lines.len() - 1
+    let out: Vec<(f64, f64)> = []
+    for i in 0..std.num.min(n, all) {
+        let cells = std.text.split(lines[1 + (i * 17 + 3) % all], ",")
+        let (x, y) = try { (std.num.parse_f64(cells[1])?, std.num.parse_f64(cells[2])?) } catch { std.Malformed { .. } => continue }
+        out.push((x, y))
+    }
+    out
+}
+
+priv fn weeks(n: u64) -> str {
+    let out = "ads,sales\n"
+    for (x, y) in seen(n) { out.push("$x,$y\n") }
+    if n == 0 { out.push("0,0\n") }
+    out
+}
+
+/// The middle and spread of both unknowns once `n` weeks are in. Everything here is normal, so this is exact.
+pub fn exact(n: u64) -> [(f64, f64); 2] {
+    let (a, b, c): (f64, f64, f64) = (1.0 / 400.0, 0.0, 1.0 / 25.0)
+    let (u, v): (f64, f64) = (50.0 / 400.0, 0.0)
+    for (ads, sales) in seen(n) {
+        let x = ads - 5.0
+        a += 1.0 / 81.0
+        b += x / 81.0
+        c += x * x / 81.0
+        u += sales / 81.0
+        v += x * sales / 81.0
+    }
+    let det = a * c - b * b
+    [((c * u - b * v) / det, std.f64.sqrt(c / det)), ((a * v - b * u) / det, std.f64.sqrt(a / det))]
+}
+
+priv fn Scene.know(mut s: Scene, n: u64) {
+    s.rows = n
+    let m = lab.inside.made(held(n), weeks(n))
+    if m.len() == 0 { return }
+    s.land.follow(mut m[0], false)
+    let both = exact(n)
+    let ((typical, loose), (each, slack)) = (both[0], both[1])
+    s.send("text", "rows-now", if n == 0 { "none yet" } else { "$n" })
+    s.send("html", "told", "A typical week sells <b>${ends(typical, loose)}</b>, and each ad adds <b>${ends(each, slack)}</b>. Those are 94% ranges${if n == 0 { ", from the guesses alone" } else if n == 1 { ", after 1 week" } else { ", after $n weeks" }}.")
+}
+
+priv fn ends(mean: f64, sd: f64) -> str { "${lab.app.figure(mean - 1.881 * sd)} to ${lab.app.figure(mean + 1.881 * sd)}" }
+
+/// Advance and paint. Returns whether it still moves.
+pub fn Scene.frame(mut s: Scene, dt: f64, w: f64, h: f64) -> bool {
+    let moving = s.land.frame(dt, w, h)
+    for k in 0..2u64 {
+        let (x, y) = s.land.label(k)
+        s.send("place", if k == 0 { "x" } else { "y" }, spot(x, y))
+    }
+    if s.kind == .Speeds {
+        let (x, y) = s.land.tip()
+        s.send("place", "tip", spot(x, y))
+        s.speedometer()
+    }
+    if s.kind == .Hill {
+        let n = s.land.kept()
+        if n != s.told {
+            s.told = n
+            s.send("text", "kept", "$n draw${if n == 1 { "" } else { "s" }}")
+        }
+    }
+    moving
+}
+
+priv fn spot(x: f64, y: f64) -> str { "${std.text.fmt_f64_fixed(x, 1)} ${std.text.fmt_f64_fixed(y, 1)}" }
+
+pub fn Scene.turn(mut s: Scene, way: u64) {
+    let down = s.land.turn(way)
+    if way > 0 { s.send("text", "tilt", if down { "See it from the side" } else { "See it from above" }) }
+}

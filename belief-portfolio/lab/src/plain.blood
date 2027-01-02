@@ -1,0 +1,123 @@
+/// The same sums done twice: as a textbook writes them, and as the engine does them. Both are Blood, built the same way.
+///
+/// The textbook versions take one row at a time and keep nothing from one row to the next. A test holds them to the
+/// engine's answers, so what differs is only the work.
+namespace lab.plain
+
+pub const ROWS: u64 = 1000
+
+pub struct Case {
+    pub name: str
+    pub model: str
+    kind: u64
+    m: ppl.Model
+    x: Vec<f64>
+    y: Vec<f64>
+    q: Vec<f64>
+    grad: Vec<f64>
+}
+
+pub fn cases() -> Vec<Case> {
+    let out: Vec<Case> = []
+    for (kind, name, model) in [
+        (0u64, "Yes or no", "a ~ normal(0, 5)\nb ~ normal(0, 5)\ny ~ bernoulli_logit(a + b * x)\n"),
+        (1u64, "Amounts", "a ~ normal(0, 5)\nb ~ normal(0, 5)\ns ~ half_normal(5)\ny ~ normal(a + b * x, s)\n"),
+        (2u64, "Counts", "a ~ normal(0, 5)\nb ~ normal(0, 5)\ny ~ poisson_log(a + b * x)\n"),
+    ] {
+        let r = ppl.nuts.Rng.new(11 + kind)
+        let (x, y): (Vec<f64>, Vec<f64>) = ([], [])
+        let csv = "x,y\n"
+        for _ in 0..ROWS {
+            // Rounded, so that the table read back holds these very numbers.
+            let u = std.f64.round(r.normal() * 1000.0) / 1000.0
+            let eta = 0.4 + 0.7 * u
+            let v = match kind {
+                0 => if r.uniform() < ppl.special.logistic(eta) { 1.0 } else { 0.0 },
+                1 => std.f64.round((eta + 1.3 * r.normal()) * 1000.0) / 1000.0,
+                _ => std.f64.floor(std.f64.exp(eta + 0.4 * r.normal())),
+            }
+            x.push(u)
+            y.push(v)
+            csv.push("${std.text.fmt_f64_fixed(u, 3)},${std.text.fmt_f64_fixed(v, 3)}\n")
+        }
+        let made = try { Option.Some<ppl.Model>(ppl.compile(model, csv)?) } catch { ppl.Bad { .. } => Option.None<ppl.Model> }
+        let .Some(m) = made else { continue }
+        let n = m.graph.size
+        out.push(Case { name: name.clone(), model: model.clone(), kind, m: move m, x: move x, y: move y, q: Vec.filled<f64>(n, 0.25), grad: Vec.filled<f64>(n, 0.0) })
+    }
+    out
+}
+
+const HALF_LN_TWO_PI: f64 = 0.9189385332046727
+
+priv fn prior(q: f64) -> f64 { -HALF_LN_TWO_PI - std.f64.ln(5.0) - 0.5 * (q / 5.0) * (q / 5.0) }
+
+/// The log density and its slopes, row by row.
+pub fn Case.textbook(mut c: Case) -> f64 {
+    let (a, b) = (c.q[0], c.q[1])
+    let lp = prior(a) + prior(b)
+    let (da, db, ds) = (-a / 25.0, -b / 25.0, 0.0f64)
+    for i in 0..c.x.len() {
+        let eta = a + b * c.x[i]
+        let y = c.y[i]
+        let slope = match c.kind {
+            0 => {
+                let p = 1.0 / (1.0 + std.f64.exp(-eta))
+                lp += y * std.f64.ln(p) + (1.0 - y) * std.f64.ln(1.0 - p)
+                y - p
+            },
+            1 => {
+                let s = std.f64.exp(c.q[2])
+                let z = (y - eta) / s
+                lp += -HALF_LN_TWO_PI - std.f64.ln(s) - 0.5 * z * z
+                ds += z * z - 1.0
+                z / s
+            },
+            _ => {
+                let rate = std.f64.exp(eta)
+                lp += y * eta - rate - ppl.special.lgamma(y + 1.0)
+                y - rate
+            },
+        }
+        da += slope
+        db += slope * c.x[i]
+    }
+    c.grad[0] = da
+    c.grad[1] = db
+    if c.kind == 1 {
+        // The spread is moved on a log scale, and its prior is cut in half at zero.
+        let s = std.f64.exp(c.q[2])
+        lp += prior(s) + std.f64.ln(2.0) + c.q[2]
+        c.grad[2] = ds - s * s / 25.0 + 1.0
+    }
+    lp
+}
+
+pub fn Case.engine(mut c: Case) -> f64 { c.m.graph.gradient(c.q, mut c.grad) }
+
+/// Work out the slopes `times` over, somewhere new each time. Returns a number that depends on all of it.
+pub fn Case.run(mut c: Case, engine: bool, times: u64) -> f64 {
+    let sum: f64 = 0.0
+    for t in 0..times {
+        for i in 0..c.q.len() { c.q[i] = 0.25 + 0.001 * ((t + i) % 97).to_f64() }
+        sum += (if engine { c.engine() } else { c.textbook() }) + c.grad[0]
+    }
+    sum
+}
+
+test "the textbook and the engine give the same answers" {
+    let all = cases()
+    assert all.len() == 3
+    for i in 0..3u64 {
+        for t in 0..5u64 {
+            for j in 0..all[i].q.len() { all[i].q[j] = 0.3 * (t + j).to_f64() - 0.6 }
+            let a = all[i].textbook()
+            let ga = all[i].grad.clone()
+            let b = all[i].engine()
+            if std.f64.abs(a - b) > 0.0000001 * std.f64.abs(a) { let _ = dbg("$i $t $a $b") }
+            assert std.f64.abs(a - b) <= 0.0000001 * std.f64.abs(a)
+            for j in 0..ga.len() { assert std.f64.abs(ga[j] - all[i].grad[j]) <= 0.0000001 * (1.0 + std.f64.abs(ga[j])) }
+        }
+        assert all[i].run(true, 3) != 0.0
+    }
+}

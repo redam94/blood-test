@@ -1,0 +1,187 @@
+/// The tutorial: a model to change in every lesson, what fitting it gave, and the sampler drawn at work.
+///
+/// Every lesson is compiled, fitted and judged by the lab's own `App`, so what it says here is what the lab says.
+namespace lab.tour
+
+const CHAINS: u64 = 4
+/// Estimates listed under a picture.
+const LISTED: u64 = 9
+
+pub struct Tour {
+    pub patches: Vec<lab.app.Patch> = []
+    lessons: Vec<lab.lessons.Lesson>
+    app: lab.app.App
+    /// The sampler at work, or nothing if its model could not be read.
+    bowl: Vec<lab.bowl.Bowl>
+    /// What the priors alone gave for the model being finished.
+    before: Vec<f64> = []
+    told: u64 = 0xffffffff
+    chains: Vec<lab.chains.Chains> = []
+}
+
+pub fn Tour.new(still: bool) -> Tour {
+    let bowl: Vec<lab.bowl.Bowl> = []
+    if lab.bowl.new(lab.lessons.HILL, lab.lessons.hill_data(), still) is .Some(b) { bowl.push(b.clone()) }
+    let t = Tour { lessons: lab.lessons.all(), app: lab.app.App.new(), bowl: move bowl }
+    for i in 0..t.lessons.len() {
+        let model = t.lessons[i].model.clone()
+        t.send("value", "#model$i", model.clone())
+        let _ = t.edit(i, model)
+    }
+    // The graph of the first lesson, as an example of one.
+    let _ = t.app.bring(t.lessons[2].model, t.lessons[2].data)
+    let picture = t.app.picture(false)
+    t.send("html", "#drawn", move picture)
+    let rows = ""
+    for f in lab.lessons.forms() { rows.push("<tr><th scope=\"row\"><code>${lab.app.escape(f.code)}</code></th><td>${lab.app.escape(f.means)}</td></tr>") }
+    t.send("html", "#forms", move rows)
+    let code = lab.app.escape(lab.lessons.HILL.trim())
+    t.send("html", "#hill-model", move code)
+    if t.bowl.len() > 0 {
+        let names = t.bowl[0].names.clone()
+        for i in 0..names.len() { t.send("text", "#axis$i", names[i].clone()) }
+    }
+    t
+}
+
+priv fn Tour.send(mut t: Tour, op: str, target: str, move value: str) { t.patches.push(lab.app.Patch { op: op.clone(), target: target.clone(), value }) }
+
+/// The last thing the lab wanted to put in one place. It writes for its own page, which isn't here.
+priv fn Tour.wrote(t: Tour, op: str, target: str) -> str {
+    let out = ""
+    for p in t.app.patches { if p.op == op && p.target == target { out = p.value.clone() } }
+    out
+}
+
+/// Read what a lesson's model says now. Returns whether it can be fitted.
+pub fn Tour.edit(mut t: Tour, i: u64, model: str) -> bool {
+    if i >= t.lessons.len() { return false }
+    t.app.patches.clear()
+    // An empty model would have the lab write one.
+    let ready = if model.trim().len() == 0 { false } else { t.app.bring(model, t.lessons[i].data) }
+    let ink = if model.trim().len() == 0 { "" } else { t.wrote("html", "#ink") }
+    t.send("html", "#ink$i", move ink)
+    let words = if ready { "" } else if model.trim().len() == 0 { "Write a model, or start over." } else { t.wrote("text", "#status") }
+    t.send("text", "#trouble$i", move words)
+    let tries = ""
+    for k in 0..t.lessons[i].changes.len() {
+        let c = t.lessons[i].changes[k].clone()
+        tries.push("<button type=\"button\" data-try=\"$k\" aria-pressed=\"${c.model == model}\">${lab.app.escape(c.name)}</button>")
+    }
+    if model != t.lessons[i].model { tries.push("<button type=\"button\" class=\"back\" data-try=\"99\">Start over</button>") }
+    t.send("html", "#tries$i", move tries)
+    ready
+}
+
+/// Write one of a lesson's changes into its editor, or what it opened with.
+pub fn Tour.change(mut t: Tour, i: u64, k: u64) {
+    if i >= t.lessons.len() { return }
+    let model = if k < t.lessons[i].changes.len() { t.lessons[i].changes[k].model.clone() } else { t.lessons[i].model.clone() }
+    t.send("type", "#model$i", move model)
+}
+
+/// What a lesson needs to run, or to be opened in the lab.
+pub fn Tour.hand(mut t: Tour, i: u64) {
+    if i >= t.lessons.len() { return }
+    let (name, data) = (t.lessons[i].name.clone(), t.lessons[i].data.clone())
+    t.send("hand", name, move data)
+}
+
+/// A fit's chains are about to come in, for this model.
+pub fn Tour.begin(mut t: Tour, i: u64, model: str) {
+    if i >= t.lessons.len() { return }
+    t.app.patches.clear()
+    t.before = []
+    let _ = t.app.bring(model, t.lessons[i].data)
+    t.app.begin()
+}
+
+pub fn Tour.chain(mut t: Tour, draws: [f64], checks: [f64], predictions: [f64], fits: [f64], lost: [f64], capped: u64, gradients: u64, records: [f64], reach: f64) {
+    t.app.chain(draws, checks, predictions, fits, lost, capped, gradients, records, reach)
+}
+
+pub fn Tour.priors(mut t: Tour, draws: [f64]) { t.before = draws.to_vec() }
+
+/// All chains are in: show what they came to.
+pub fn Tour.finish(mut t: Tour, i: u64, ms: f64) {
+    if i >= t.lessons.len() { return }
+    t.app.finish(ms)
+    if !t.app.whole() { return }
+    let (good, words) = t.app.short_verdict()
+    let n = t.app.kept_draws()
+    let html = "<p class=\"how\" data-state=\"${if good { "ok" } else { "bad" }}\"><b>${if good { "The sampler checks pass." } else { "Don't trust these numbers yet." }}</b> $words</p>"
+    html.push(t.app.lesson_picture(t.lessons[i].picture, t.before))
+    html.push(t.app.lesson_table(t.before, LISTED))
+    html.push("<p class=\"note\">$n draws from $CHAINS chains in <b>${std.text.fmt_f64_fixed(std.f64.max(ms, 1.0), 0)} ms</b>, just now, on this device.</p>")
+    t.send("html", "#out$i", move html)
+    t.send("@data-state", "#out$i", if good { "ok" } else { "bad" })
+}
+
+/// Start four chains: on a model where they meet, or on one where they can't.
+pub fn Tour.meet(mut t: Tour, split: bool) {
+    t.chains = [lab.chains.start(split)]
+    t.lines()
+}
+
+/// A few more steps for each of them. Returns whether there are more to come.
+pub fn Tour.follow(mut t: Tour, steps: u64) -> bool {
+    if t.chains.len() == 0 { return false }
+    let more = true
+    for _ in 0..steps { if more { more = t.chains[0].tick() } }
+    t.lines()
+    more
+}
+
+priv fn Tour.lines(mut t: Tour) {
+    for i in 0..CHAINS {
+        let d = t.chains[0].line(i)
+        t.send("@d", "#trace$i", move d)
+    }
+    let words = t.chains[0].words()
+    t.send("html", "#agree", move words)
+}
+
+/// Paint the sampler at work. Returns whether it is still moving.
+pub fn Tour.frame(mut t: Tour, dt: f64, w: f64, h: f64) -> bool {
+    let places: Vec<str> = []
+    if t.bowl.len() == 0 { return false }
+    let moving = t.bowl[0].frame(dt, w, h)
+    for k in 0..2u64 {
+        let (x, y) = t.bowl[0].label(k)
+        places.push("${std.text.fmt_f64_fixed(x, 1)} ${std.text.fmt_f64_fixed(y, 1)}")
+    }
+    let kept = t.bowl[0].kept()
+    let (at, lp, slope) = t.bowl[0].here()
+    let names = t.bowl[0].names.clone()
+    let here = "${names[0]} = ${lab.app.figure(at[0])}, ${names[1]} = ${lab.app.figure(at[1])}<br>Log density ${lab.app.figure(lp)}<br>Slope ${lab.app.figure(slope[0])} and ${lab.app.figure(slope[1])}"
+    for k in 0..places.len() { t.send("place", "#axis$k", places[k].clone()) }
+    t.send("html", "#here", move here)
+    if kept != t.told {
+        t.told = kept
+        t.send("text", "#kept", "$kept draw${if kept == 1 { "" } else { "s" }} kept")
+    }
+    moving
+}
+
+pub fn Tour.touch(mut t: Tour, kind: u64, x: f64, y: f64) {
+    if t.bowl.len() > 0 { t.bowl[0].touch(kind, x, y) }
+}
+
+/// The buttons and keys of the picture: 0 again, 1 from above, 2 to 5 turned left, right, up and down.
+pub fn Tour.turn(mut t: Tour, what: u64) {
+    if t.bowl.len() == 0 { return }
+    match what {
+        0 => t.bowl[0].again(),
+        1 => {
+            let down = t.bowl[0].tilt()
+            t.send("text", "#tilt", if down { "See it from the side" } else { "See it from above" })
+        }
+        2 => t.bowl[0].turn(-0.25, 0.0),
+        3 => t.bowl[0].turn(0.25, 0.0),
+        4 => t.bowl[0].turn(0.0, 0.12),
+        _ => t.bowl[0].turn(0.0, -0.12),
+    }
+}
+
+/// The picture to draw, as words for the browser.
+pub fn Tour.drawn(t: Tour) -> Vec<u32> { if t.bowl.len() > 0 { t.bowl[0].painter.words.clone() } else { [] } }

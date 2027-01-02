@@ -1,0 +1,96 @@
+namespace lab.app
+
+/// Weekly numbers for a few shops, with a season, a level for each shop and noise, as asked.
+priv fn weekly(seed: u64, season: f64, apart: f64) -> str {
+    let r = ppl.nuts.Rng.new(seed)
+    let out = "week,shop,x,side,y\n"
+    for s in 0..4u64 {
+        for w in 0..40u64 {
+            let x = r.normal()
+            let y = 20.0 + 2.0 * x + season * std.f64.sin(w.to_f64() * 6.2832 / 52.0) + apart * (s.to_f64() - 1.5) + r.normal()
+            out.push("$w,s$s,$x,${100.0 + r.normal()},$y\n")
+        }
+    }
+    out
+}
+
+const PLAIN_LINE: str = "a ~ normal(20, 10)\nb ~ normal(0, 5)\ns ~ half_normal(5)\n"
+
+test "a missing season and missing levels are named, and the rail says so" {
+    let a = App.new()
+    let html = planned(mut a, "${PLAIN_LINE}y ~ normal(a + b * x, s)", weekly(3, 3.0, 0.0))?
+    assert std.text.contains(html, "The model misses something in the data.") && std.text.contains(html, "What is left over moves with <code>week</code>")
+    assert !std.text.contains(html, "left over differs by")
+    assert a.standing(CHECK).0 == "bad" && a.standing(CHECK).1 == "Misses something in y"
+    let levels = planned(mut a, "${PLAIN_LINE}y ~ normal(a + b * x, s)", weekly(3, 0.0, 3.0))?
+    assert std.text.contains(levels, "What is left over differs by <code>shop</code>") && !std.text.contains(levels, "left over moves with")
+    // With both in the model there is nothing to say, and that is only claimed once somebody has looked.
+    let whole = planned(mut a, "${PLAIN_LINE}c ~ normal(0, 5)\nd[shop] ~ normal(0, 5)\ny ~ normal(a + d[shop] + b * x + c * sin(week * 6.2832 / 52), s)", weekly(3, 3.0, 3.0))?
+    assert std.text.contains(whole, "The data looks like the model's.")
+    assert a.standing(CHECK).1 != "Looked at"
+    a.go(CHECK)
+    assert a.standing(CHECK).0 == "done" && a.standing(CHECK).1 == "Nothing stands out"
+}
+
+test "each outcome has a verdict and a score of its own" {
+    let a = App.new()
+    let csv = weekly(5, 0.0, 0.0)
+    let head = "${PLAIN_LINE}m ~ normal(100, 5)\n"
+    let _ = planned(mut a, "${head}y ~ normal(a, s)\nside ~ normal(m, 1)", csv)?
+    assert a.main() == 0
+    // The better model of y says less about the other column, which would swamp a sum over both.
+    let html = planned(mut a, "${head}y ~ normal(a + b * x, s)\nside ~ normal(m, 60)", csv)?
+    a.act("tab", 2, "")
+    let score = shown(a, "html", "#unseen")
+    assert std.text.contains(score, "Only <code>y</code> counts here") && std.text.contains(score, "The best one predicts clearly better")
+    assert std.text.find(score, "This fit")? < std.text.find(score, "1 fit ago")?
+    assert std.text.contains(html, "<code>y</code> looks like the model's.") && std.text.contains(html, "<code>side</code>: misses something")
+    assert a.standing(CHECK).0 == "warn" && a.standing(CHECK).1 == "Look at side"
+    // Judged by the other column, the order turns round.
+    a.act("main", 0, "1")
+    assert a.main() == 1 && a.standing(CHECK).0 == "bad"
+    let turned = shown(a, "html", "#unseen")
+    assert std.text.find(turned, "1 fit ago")? < std.text.find(turned, "This fit")?
+    assert std.text.contains(shown(a, "html", "#verdicts"), "The model misses something in <code>side</code>.")
+    // The choice holds for the next fit, and goes with the work.
+    let _ = planned(mut a, "${head}y ~ normal(a + b * x, s)\nside ~ normal(m, 1)", csv)?
+    assert a.main() == 1
+    let _ = a.bring("", SHOP)
+    assert a.mainly == "" && a.ledger.len() == 0
+}
+
+test "an outcome on another scale or with other rows gets no verdict" {
+    let a = App.new()
+    let csv = weekly(6, 0.0, 0.0)
+    let _ = planned(mut a, "${PLAIN_LINE}y ~ normal(a, s)", csv)?
+    let _ = planned(mut a, "${PLAIN_LINE}log(y) ~ normal(a / 7, s)", csv)?
+    let html = a.unseen()
+    assert std.text.contains(html, "Not compared: The one from 1 fit ago explains <code>y</code>, which is on another scale.") && !std.text.contains(html, "clearly better")
+    // Fewer rows are other data. The first fit is still there to be named, though the table has changed.
+    let lines = std.text.lines(csv)
+    let _ = planned(mut a, "${PLAIN_LINE}y ~ normal(a, s)", "${std.text.join(lines[0..60].to_vec(), "\n")}\n")?
+    assert a.ledger.len() == 3 && a.tried.len() == 1
+    let fewer = a.unseen()
+    assert std.text.contains(fewer, "has 160 rows of <code>y</code> where this one has 59")
+    // A new column changes nothing about y, so its fits are still compared.
+    let wider: Vec<str> = []
+    for l in lines { wider.push(if wider.len() == 0 { "$l,extra" } else { "$l,${wider.len()}" }) }
+    let _ = planned(mut a, "${PLAIN_LINE}y ~ normal(a + b * x, s)", "${std.text.join(wider, "\n")}\n")?
+    assert std.text.contains(a.unseen(), "The best one predicts clearly better")
+}
+
+test "a line that only fills in blanks never leads" {
+    let r = ppl.nuts.Rng.new(9)
+    let csv = "price,y\n"
+    // Prices with a far-out one that their own line can't make.
+    for i in 0..80u64 {
+        let price = if i == 40 { 90.0 } else { 9.0 + r.normal() }
+        csv.push("${if i % 20 == 3 { "" } else { "$price" }},${5.0 + 0.5 * price + r.normal()}\n")
+    }
+    let a = App.new()
+    let html = planned(mut a, "a ~ normal(0, 10)\nb ~ normal(0, 5)\ns ~ half_normal(5)\nprice ~ normal(9, 1)\ny ~ normal(a + b * price, s)", csv)?
+    assert a.sites[0].helper && a.main() == 1
+    assert std.text.contains(html, "<code>y</code> looks like the model's.") && std.text.contains(html, "<code>price</code>, which only fills in blanks: misses something")
+    assert a.standing(CHECK).0 != "bad" && a.standing(CHECK).0 != "warn"
+    assert a.outcome == 1
+}

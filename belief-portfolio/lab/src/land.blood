@@ -1,0 +1,475 @@
+/// A surface over two unknowns that can be turned, rolled on and watched as it changes shape. The heights come from a model's
+/// density or from the draws of a fit.
+namespace lab.land
+
+const EXTENT: f64 = 3.4
+/// Nodes along each unknown, and lines drawn across them.
+const GRID: u64 = 73
+const ROWS: u64 = 49
+const ACROSS: u64 = 13
+const DEPTH: f64 = 3.3
+/// Leaps a second, and hops a second.
+pub const PACE: f64 = 9.0
+const HOPS: f64 = 5.0
+/// Draws a second once the hops have been seen.
+const RAIN: f64 = 420.0
+/// Hops each chain makes before the rest of its draws fall.
+const SEEN: u64 = 26
+const PAPER: u64 = 0x0a0a0a
+pub const RED: u64 = 0xff4c60
+pub const WHITE: u64 = 0xffffff
+pub const GOLD: u64 = 0xd1bc8c
+pub const BLUE: u64 = 0x6fb7e9
+
+/// Something that moves over the surface. Each leap takes the same time, so a ball that covers more ground is faster.
+pub struct Ball {
+    pub path: Vec<f64>
+    pub color: u64
+}
+
+@derive(Copy)
+priv struct Hold {
+    x: f64
+    y: f64
+    yaw: f64
+    pitch: f64
+}
+
+pub struct Land {
+    pub names: Vec<str>
+    pub low: [f64; 2]
+    pub high: [f64; 2]
+    /// Where the nodes along the first unknown are, from 0 to 1. Narrow places need them close together.
+    nodes: Vec<f64>
+    /// The same for the second unknown.
+    ups: Vec<f64>
+    /// Height of each node from 0 to 1, now and where it is going.
+    now: Vec<f64>
+    goal: Vec<f64>
+    /// A hill instead of a bowl.
+    up: bool
+    pub balls: Vec<Ball> = []
+    /// Two numbers a draw, and the draws of each chain one after the other.
+    pub draws: Vec<f64> = []
+    pub chains: u64 = 0
+    /// Where a push starts and where it points, if there is one.
+    pub from_q: [f64; 2] = [0.0, 0.0]
+    pub to_q: [f64; 2] = [0.0, 0.0]
+    pub pushed: bool = false
+    pub clock: f64 = 0.0
+    /// The side it is seen from at first, and whenever it comes back from above.
+    home: [f64; 2] = [-0.5, 0.74]
+    yaw: f64 = -0.5
+    pitch: f64 = 0.74
+    yaw_goal: f64 = -0.5
+    pitch_goal: f64 = 0.74
+    hold: Option<Hold> = .None
+    still: bool
+    cam: lab.canvas.Camera
+    pub painter: lab.canvas.Painter
+}
+
+priv fn asinh(x: f64) -> f64 { std.f64.ln(x + std.f64.sqrt(x * x + 1.0)) }
+
+/// Evenly spaced nodes, or with `pinch` above 0 nodes that crowd towards `middle`.
+priv fn spaced(pinch: f64, middle: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let k = 2.0 * std.f64.sinh(pinch)
+    let (a, b) = (-asinh(k * middle), asinh(k * (1.0 - middle)))
+    for i in 0..GRID {
+        let t = i.to_f64() / (GRID - 1).to_f64()
+        out.push(if pinch > 0.0 { middle + std.f64.sinh(a + (b - a) * t) / k } else { t })
+    }
+    out
+}
+
+/// Crowd the nodes along both unknowns towards a place where the surface will be steep.
+pub fn Land.crowd(mut l: Land, pinch: f64, at: [f64; 2]) {
+    let (u, v) = l.share(at)
+    l.nodes = spaced(pinch, u)
+    l.ups = spaced(pinch, v)
+}
+
+/// See it from this side.
+pub fn Land.face(mut l: Land, yaw: f64, pitch: f64) {
+    l.home = [yaw, pitch]
+    l.yaw = yaw
+    l.yaw_goal = yaw
+    l.pitch = pitch
+    l.pitch_goal = pitch
+}
+
+priv fn empty(names: [str], low: [f64; 2], high: [f64; 2], up: bool, pinch: f64, still: bool) -> Land {
+    Land {
+        names: names.to_vec()
+        low
+        high
+        nodes: spaced(pinch, 0.5)
+        ups: spaced(0.0, 0.5)
+        now: Vec.filled<f64>(GRID * GRID, 0.0)
+        goal: Vec.filled<f64>(GRID * GRID, 0.0)
+        up
+        still
+        cam: lab.canvas.orbit(lab.canvas.v3(0.0, 0.0, 0.0), 0.0, 0.4, 13.0, 1.0, 1.0, 0.0)
+        painter: lab.canvas.Painter.new()
+    }
+}
+
+/// Heights that show low places as well as the peak.
+priv fn height(log: f64, top: f64) -> f64 { if std.f64.is_finite(log) { std.f64.exp((log - top) / 3.5) } else { 0.0 } }
+
+/// The surface of a model with two unknowns. `pinch` crowds the nodes of the second unknown, drawn across, to its middle.
+pub fn of_model(mut m: ppl.Model, names: [str], low: [f64; 2], high: [f64; 2], up: bool, pinch: f64, flip: bool, still: bool) -> Land {
+    let l = empty(names, low, high, up, pinch, still)
+    l.follow(mut m, flip)
+    l.now = l.goal.clone()
+    l
+}
+
+/// Let the surface grow into that of another model of the same unknowns. `flip` says the first unknown goes up the picture.
+pub fn Land.follow(mut l: Land, mut m: ppl.Model, flip: bool) {
+    let slope: Vec<f64> = [0.0, 0.0]
+    let logs: Vec<f64> = []
+    let top = -std.f64.INFINITY
+    for r in 0..GRID {
+        for c in 0..GRID {
+            let a = l.low[0] + (l.high[0] - l.low[0]) * l.nodes[c]
+            let b = l.low[1] + (l.high[1] - l.low[1]) * l.ups[r]
+            let x = m.graph.gradient(if flip { [b, a] } else { [a, b] }, mut slope)
+            logs.push(x)
+            if std.f64.is_finite(x) { top = std.f64.max(top, x) }
+        }
+    }
+    for i in 0..logs.len() { l.goal[i] = height(logs[i], top) }
+    if l.still { l.now = l.goal.clone() }
+}
+
+/// The hill that draws make: where they are thick it is high. `draws` holds pairs, chain after chain.
+pub fn of_draws(move draws: Vec<f64>, chains: u64, names: [str], still: bool) -> Option<Land> {
+    let n = draws.len() / 2
+    if n < 20 || chains == 0 { return .None }
+    let low: [f64; 2] = [0.0, 0.0]
+    let high: [f64; 2] = [0.0, 0.0]
+    let wide: [f64; 2] = [0.0, 0.0]
+    for j in 0..2u64 {
+        let xs: Vec<f64> = []
+        for i in 0..n {
+            if !std.f64.is_finite(draws[2 * i + j]) { return .None }
+            xs.push(draws[2 * i + j])
+        }
+        std.slice.sort_unstable_by(mut xs, { (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+        // A few far draws must not squeeze the rest into a corner.
+        let (a, b) = (xs[n / 200], xs[n - 1 - n / 200])
+        if !(b > a) { return .None }
+        low[j] = a - 0.22 * (b - a)
+        high[j] = b + 0.22 * (b - a)
+        // The middle half is 1.35 spreads wide.
+        let spread = std.f64.max((xs[3 * n / 4] - xs[n / 4]) / 1.35, (b - a) / 12.0)
+        wide[j] = std.f64.max(1.0, 1.1 * spread * std.f64.pow(n.to_f64(), -1.0 / 6.0) / (high[j] - low[j]) * (GRID - 1).to_f64())
+    }
+    let counts = Vec.filled<f64>(GRID * GRID, 0.0)
+    for i in 0..n {
+        let x = (draws[2 * i] - low[0]) / (high[0] - low[0]) * (GRID - 1).to_f64()
+        let y = (draws[2 * i + 1] - low[1]) / (high[1] - low[1]) * (GRID - 1).to_f64()
+        if x < 0.0 || y < 0.0 || x >= (GRID - 1).to_f64() || y >= (GRID - 1).to_f64() { continue }
+        let (c, r) = (x.to_u64(), y.to_u64())
+        let (s, t) = (x - c.to_f64(), y - r.to_f64())
+        counts[r * GRID + c] += (1.0 - s) * (1.0 - t)
+        counts[r * GRID + c + 1] += s * (1.0 - t)
+        counts[(r + 1) * GRID + c] += (1.0 - s) * t
+        counts[(r + 1) * GRID + c + 1] += s * t
+    }
+    let smooth = blur(blur(counts, wide[0], 1), wide[1], GRID)
+    let top: f64 = 0.0
+    for x in smooth { top = std.f64.max(top, x) }
+    let l = empty(names, low, high, true, 0.0, still)
+    for i in 0..smooth.len() { l.goal[i] = smooth[i] / top }
+    if still { l.now = l.goal.clone() }
+    l.draws = move draws
+    l.chains = chains
+    .Some(move l)
+}
+
+/// Spread each count over its neighbours along one way of the grid, `gap` nodes apart.
+priv fn blur(xs: [f64], wide: f64, gap: u64) -> Vec<f64> {
+    let out = Vec.filled<f64>(xs.len(), 0.0)
+    let reach = std.num.min(std.f64.ceil(3.0 * wide).to_u64(), GRID - 1)
+    let share: Vec<f64> = []
+    for k in 0..=reach { share.push(std.f64.exp(-0.5 * (k.to_f64() / wide) * (k.to_f64() / wide))) }
+    for i in 0..xs.len() {
+        if xs[i] == 0.0 { continue }
+        let at = if gap == 1 { i % GRID } else { i / GRID }
+        for k in 0..=reach {
+            if at + k < GRID { out[i + k * gap] += xs[i] * share[k] }
+            if k > 0 && at >= k { out[i - k * gap] += xs[i] * share[k] }
+        }
+    }
+    out
+}
+
+/// Skip the growing.
+pub fn Land.settle(mut l: Land) { l.now = l.goal.clone() }
+
+pub fn Land.again(mut l: Land) { l.clock = 0.0 }
+
+/// Look straight down, or from the side.
+pub fn Land.tilt(mut l: Land) -> bool {
+    let down = l.pitch_goal < 1.3
+    l.pitch_goal = if down { 1.52 } else { l.home[1] }
+    l.yaw_goal = if down { 0.0 } else { l.home[0] }
+    down
+}
+
+/// 0 play again, 1 tilt, 2 and 3 left and right, 4 and 5 up and down. Returns whether it now looks straight down.
+pub fn Land.turn(mut l: Land, way: u64) -> bool {
+    match way {
+        0 => l.again(),
+        1 => { let _ = l.tilt() },
+        2 => l.yaw_goal -= 0.25,
+        3 => l.yaw_goal += 0.25,
+        4 => l.pitch_goal = std.f64.min(1.52, l.pitch_goal + 0.12),
+        _ => l.pitch_goal = std.f64.max(0.25, l.pitch_goal - 0.12),
+    }
+    l.pitch_goal >= 1.3
+}
+
+/// The pointer: 0 moved, 1 pressed, 2 let go.
+pub fn Land.touch(mut l: Land, kind: u64, x: f64, y: f64) {
+    if kind == 1 { l.hold = .Some(Hold { x, y, yaw: l.yaw_goal, pitch: l.pitch_goal }) }
+    if kind == 2 { l.hold = .None }
+    let .Some(h) = l.hold else { return }
+    l.yaw_goal = h.yaw - (x - h.x) * 0.006
+    l.pitch_goal = std.f64.clamp(h.pitch + (y - h.y) * 0.005, 0.25, 1.52)
+}
+
+/// Which node comes before a place, and how far past it the place is.
+priv fn Land.column(l: Land, u: f64) -> (u64, f64) {
+    between(l.nodes, u)
+}
+
+priv fn between(nodes: [f64], u: f64) -> (u64, f64) {
+    let (a, b) = (0u64, GRID - 1)
+    while b - a > 1 {
+        let mid = (a + b) / 2
+        if nodes[mid] <= u { a = mid } else { b = mid }
+    }
+    (a, std.f64.clamp((u - nodes[a]) / (nodes[a + 1] - nodes[a]), 0.0, 1.0))
+}
+
+priv fn Land.level(l: Land, u: f64, v: f64) -> f64 {
+    let (c, s) = l.column(u)
+    let (r, t) = between(l.ups, std.f64.clamp(v, 0.0, 1.0))
+    let near = l.now[r * GRID + c] * (1.0 - s) + l.now[r * GRID + c + 1] * s
+    let far = l.now[(r + 1) * GRID + c] * (1.0 - s) + l.now[(r + 1) * GRID + c + 1] * s
+    near * (1.0 - t) + far * t
+}
+
+priv fn Land.spot(l: Land, u: f64, v: f64) -> (lab.canvas.V3, f64) {
+    let h = l.level(u, v)
+    (lab.canvas.v3((2.0 * u - 1.0) * EXTENT, (if l.up { 1.0 } else { -1.0 }) * DEPTH * (h - 0.5), (1.0 - 2.0 * v) * EXTENT), h)
+}
+
+priv fn Land.share(l: Land, q: [f64; 2]) -> (f64, f64) { ((q[0] - l.low[0]) / (l.high[0] - l.low[0]), (q[1] - l.low[1]) / (l.high[1] - l.low[1])) }
+
+priv fn inside(u: f64, v: f64) -> bool { u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0 }
+
+priv fn Land.over(l: Land, q: [f64; 2]) -> lab.canvas.V3 {
+    let (u, v) = l.share(q)
+    l.spot(std.f64.clamp(u, 0.0, 1.0), std.f64.clamp(v, 0.0, 1.0)).0
+}
+
+/// How long the longest ball goes on, in seconds.
+priv fn Land.long(l: Land) -> f64 {
+    let most: u64 = 0
+    for b in l.balls { most = std.num.max(most, b.path.len() / 2) }
+    most.to_f64() / PACE
+}
+
+/// How many draws are in the picture by now.
+pub fn Land.kept(l: Land) -> u64 {
+    let n = l.draws.len() / 2
+    if l.still || n == 0 { return n }
+    let hops = (l.clock * HOPS).to_u64()
+    if hops < SEEN { return std.num.min(n, hops * l.chains) }
+    std.num.min(n, SEEN * l.chains + ((l.clock - SEEN.to_f64() / HOPS) * RAIN).to_u64())
+}
+
+/// The draw that comes `k`th when all chains run at once.
+priv fn Land.draw(l: Land, k: u64) -> [f64; 2] {
+    let each = l.draws.len() / 2 / l.chains
+    let i = std.num.min(k % l.chains * each + k / l.chains, l.draws.len() / 2 - 1)
+    [l.draws[2 * i], l.draws[2 * i + 1]]
+}
+
+/// The leap each ball is on.
+pub fn Land.leap(l: Land) -> u64 { if l.still { 1000000 } else { (l.clock * PACE).to_u64() } }
+
+/// Advance by `dt` seconds and paint. Returns whether anything still moves.
+pub fn Land.frame(mut l: Land, dt: f64, w: f64, h: f64) -> bool {
+    l.clock += dt
+    let t: f64 = if l.still { 1.0 } else { 1.0 - std.f64.exp(-dt * 9.0) }
+    l.yaw += (l.yaw_goal - l.yaw) * t
+    l.pitch += (l.pitch_goal - l.pitch) * t
+    let slow: f64 = if l.still { 1.0 } else { 1.0 - std.f64.exp(-dt * 6.0) }
+    let gap: f64 = 0.0
+    for i in 0..l.now.len() {
+        let d = l.goal[i] - l.now[i]
+        gap = std.f64.max(gap, std.f64.abs(d))
+        l.now[i] += d * slow
+    }
+    // A hill stands on its ground and a bowl hangs from its rim, so look at the middle of what there is.
+    let eye = if l.up { -1.0 } else { 0.2 }
+    let dist = (if l.up { 15.0 } else { 13.8 }) * std.f64.max(1.0, 1.3 * h / std.f64.max(w, 1.0))
+    l.cam = lab.canvas.orbit(lab.canvas.v3(0.0, eye, 0.0), l.yaw, l.pitch, dist, std.f64.max(w, 1.0), std.f64.max(h, 1.0), 0.0)
+    l.painter.reset()
+    l.lines()
+    l.dots()
+    l.trails()
+    l.arrow()
+    if l.still { return false }
+    l.clock < l.long() || l.kept() < l.draws.len() / 2 || gap > 0.002 || std.f64.abs(l.yaw_goal - l.yaw) + std.f64.abs(l.pitch_goal - l.pitch) > 0.001
+}
+
+priv fn Land.lines(mut l: Land) {
+    let paper = lab.canvas.rgb(PAPER)
+    let (dim, red) = (lab.canvas.rgb(0x4a4643), lab.canvas.rgb(RED))
+    let cam = l.cam
+    for r in 0..ROWS {
+        // Half way between two nodes, where the lines are fewer than those.
+        let at = r * (GRID - 1) * 2 / (ROWS - 1)
+        let v = 0.5 * (l.ups[at / 2] + l.ups[(at + 1) / 2])
+        l.painter.lift()
+        for i in 0..GRID {
+            let (p, h) = l.spot(l.nodes[i], v)
+            let top = cam.clip(p)
+            // A wall in the background's colour hides whatever stands behind this line.
+            l.painter.vertex(top, paper.pack(1.0))
+            l.painter.vertex(cam.clip(lab.canvas.v3(p.x, p.y - 0.16, p.z)), paper.pack(1.0))
+            l.painter.to(top, dim.mix(red, std.f64.smoothstep(0.1, 0.8, h)).pack(1.0), 1.3)
+        }
+        l.painter.stroke(cam, 0.004)
+    }
+    for c in 0..ACROSS {
+        let u = l.nodes[c * (GRID - 1) / (ACROSS - 1)]
+        for i in 0..GRID {
+            let (p, h) = l.spot(u, l.ups[i])
+            l.painter.to(cam.clip(p), dim.mix(red, std.f64.smoothstep(0.1, 0.9, h)).pack(0.55), 1.0)
+        }
+        l.painter.stroke(cam, 0.003)
+    }
+}
+
+/// Draws that have landed, and the chains hopping from one to the next.
+priv fn Land.dots(mut l: Land) {
+    let n = l.kept()
+    if l.draws.len() == 0 { return }
+    let cam = l.cam
+    let (paper, kept, white) = (lab.canvas.rgb(PAPER), lab.canvas.rgb(GOLD), lab.canvas.rgb(WHITE))
+    // More than this only thickens what is already there.
+    let skip = std.num.max(1, l.draws.len() / 2 / 2000)
+    for k in 0..n {
+        if k >= SEEN * l.chains && k % skip != 0 { continue }
+        let q = l.draw(k)
+        let (u, v) = l.share(q)
+        if !inside(u, v) { continue }
+        let at = cam.clip(l.spot(u, v).0)
+        l.painter.disc(cam, at, 2.9, 8, paper.pack(1.0), 0.010)
+        l.painter.disc(cam, at, 1.9, 8, kept.pack(1.0), 0.011)
+    }
+    let t = l.clock * HOPS
+    if l.still || t >= SEEN.to_f64() || n == 0 { return }
+    let hop = t.to_u64()
+    let s = t - hop.to_f64()
+    for c in 0..l.chains {
+        let k = hop * l.chains + c
+        if k + l.chains >= l.draws.len() / 2 { continue }
+        let a = l.over(l.draw(k))
+        let b = l.over(l.draw(k + l.chains))
+        // Through the air, higher the further it goes.
+        let rise = 0.35 + 0.4 * std.f64.hypot(b.x - a.x, b.z - a.z)
+        for i in 0..=12u64 {
+            let x = s * i.to_f64() / 12.0
+            l.painter.to(cam.clip(air(a, b, rise, x)), white.pack(0.1 + 0.6 * i.to_f64() / 12.0), 1.6)
+        }
+        l.painter.stroke(cam, 0.013)
+        let here = cam.clip(air(a, b, rise, s))
+        l.painter.disc(cam, here, 6.0, 18, paper.pack(1.0), 0.014)
+        l.painter.disc(cam, here, 4.4, 18, white.pack(1.0), 0.015)
+    }
+}
+
+/// On the way from one place to another, `rise` high in the middle.
+priv fn air(a: lab.canvas.V3, b: lab.canvas.V3, rise: f64, x: f64) -> lab.canvas.V3 { lab.canvas.v3(a.x + (b.x - a.x) * x, a.y + (b.y - a.y) * x + 4.0 * rise * x * (1.0 - x), a.z + (b.z - a.z) * x) }
+
+/// Each ball, with where it has been.
+priv fn Land.trails(mut l: Land) {
+    let cam = l.cam
+    let paper = lab.canvas.rgb(PAPER)
+    for b in l.balls.clone() {
+        let n = b.path.len() / 2
+        if n == 0 { continue }
+        let color = lab.canvas.rgb(b.color)
+        let t = if l.still { (n - 1).to_f64() } else { std.f64.min((n - 1).to_f64(), l.clock * PACE) }
+        let done = t.to_u64()
+        let at = [b.path[0], b.path[1]]
+        for k in 0..=done {
+            let most = if k == done { t - done.to_f64() } else { 1.0 }
+            for j in 0..8u64 {
+                if k + 1 >= n || most == 0.0 { break }
+                let s = most * (j + 1).to_f64() / 8.0
+                at = [b.path[2 * k] + (b.path[2 * k + 2] - b.path[2 * k]) * s, b.path[2 * k + 1] + (b.path[2 * k + 3] - b.path[2 * k + 1]) * s]
+                let (u, v) = l.share(at)
+                if inside(u, v) { l.painter.to(cam.clip(l.spot(u, v).0), color.pack(0.9), 2.2) } else { l.painter.stroke(cam, 0.013) }
+            }
+        }
+        l.painter.stroke(cam, 0.013)
+        for k in 0..=done {
+            let (u, v) = l.share([b.path[2 * k], b.path[2 * k + 1]])
+            if inside(u, v) { l.painter.disc(cam, cam.clip(l.spot(u, v).0), 3.0, 10, color.pack(1.0), 0.0135) }
+        }
+        let (u, v) = l.share(at)
+        if !inside(u, v) { continue }
+        let here = cam.clip(l.spot(u, v).0)
+        l.painter.disc(cam, here, 9.0, 22, paper.pack(1.0), 0.014)
+        l.painter.disc(cam, here, 7.0, 22, color.pack(1.0), 0.015)
+    }
+}
+
+/// The plane a push lies in: level, just above where it starts.
+priv fn Land.plane(l: Land) -> f64 { l.over(l.from_q).y + 0.06 }
+
+priv fn Land.flat(l: Land, q: [f64; 2]) -> lab.canvas.V3 {
+    let (u, v) = l.share(q)
+    lab.canvas.v3((2.0 * u - 1.0) * EXTENT, l.plane(), (1.0 - 2.0 * v) * EXTENT)
+}
+
+priv fn Land.arrow(mut l: Land) {
+    if !l.pushed { return }
+    let cam = l.cam
+    let white = lab.canvas.rgb(WHITE)
+    let (a, b) = (l.flat(l.from_q), l.flat(l.to_q))
+    for k in 0..12u64 {
+        let (s, t) = (k.to_f64() / 12.0, (k.to_f64() + 0.55) / 12.0)
+        l.painter.to(cam.clip(lab.canvas.v3(a.x + (b.x - a.x) * s, a.y, a.z + (b.z - a.z) * s)), white.pack(0.9), 1.6)
+        l.painter.to(cam.clip(lab.canvas.v3(a.x + (b.x - a.x) * t, a.y, a.z + (b.z - a.z) * t)), white.pack(0.9), 1.6)
+        l.painter.stroke(cam, 0.02)
+    }
+}
+
+/// Where the head of the arrow is, in pixels.
+pub fn Land.tip(l: Land) -> (f64, f64) { l.cam.pixel(l.flat(l.to_q)) }
+
+/// The place under a pixel, in the plane of the push.
+pub fn Land.under(l: Land, x: f64, y: f64) -> Option<[f64; 2]> {
+    let .Some((px, pz)) = l.cam.ground(x, y, l.plane()) else { return .None }
+    let (u, v) = (0.5 * (px / EXTENT + 1.0), 0.5 * (1.0 - pz / EXTENT))
+    .Some([l.low[0] + (l.high[0] - l.low[0]) * std.f64.clamp(u, 0.02, 0.98), l.low[1] + (l.high[1] - l.low[1]) * std.f64.clamp(v, 0.02, 0.98)])
+}
+
+/// Where the name of each unknown belongs, in pixels.
+pub fn Land.label(l: Land, which: u64) -> (f64, f64) {
+    let y = (if l.up { -0.5 } else { 0.5 }) * DEPTH
+    l.cam.pixel(if which == 0 { lab.canvas.v3(0.0, y, EXTENT + 0.55) } else { lab.canvas.v3(EXTENT + 0.55, y, 0.0) })
+}
+
+pub fn background() -> u32 { lab.canvas.rgb(PAPER).pack(1.0) }

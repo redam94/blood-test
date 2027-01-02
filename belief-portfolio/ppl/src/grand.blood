@@ -1,0 +1,605 @@
+/// Distributions over whole vectors and matrices, and Gaussian processes.
+namespace ppl
+
+/// Distinct inputs a full Gaussian process may have. Its cost grows with their cube.
+const MAX_EXACT: u64 = 100
+/// Waves in the approximate one, and how far past the data its box reaches, in half-ranges
+/// (Riutort-Mayol, Buerkner, Andersen, Solin and Vehtari 2023).
+const WAVES: u64 = 40
+const REACH: f64 = 2.0
+/// Waves that share their scale with their prior, and how much of it.
+const SLOW: u64 = 10
+const SHARED: f64 = 0.5
+
+priv fn grand(name: str) -> bool {
+    for x in ["multi_normal", "multi_student_t", "dirichlet", "multinomial", "lkj", "wishart", "inv_wishart", "gp", "fast_gp", "random_walk", "ar", "horseshoe", "r2d2"] {
+        if x == name { return true }
+    }
+    false
+}
+
+priv fn example(name: str) -> str {
+    if name == "dirichlet" { return "p[3] ~ dirichlet([1, 1, 1])" }
+    if name == "multinomial" { return "[y1, y2, y3] ~ multinomial(p)" }
+    if name == "multi_student_t" { return "a[3] ~ multi_student_t(4, mean, covariance)" }
+    if name == "wishart" || name == "inv_wishart" { return "S[2, 2] ~ $name(4, identity(2))" }
+    if name == "gp" { return "f[week] ~ gp(exp_quad(sd, length))" }
+    if name == "fast_gp" { return "f[week] ~ fast_gp(sd, length)" }
+    if name == "random_walk" { return "f[week] ~ random_walk(sd)" }
+    if name == "ar" { return "f[week] ~ ar(rho, sd)" }
+    if name == "horseshoe" { return "b[10] ~ horseshoe(scale, slab)" }
+    if name == "r2d2" { return "b[10] ~ r2d2(share, certainty, sd)" }
+    if name == "lkj" { return "C[2, 2] ~ lkj(2) or (a[g], b[g]) ~ $TOGETHER" }
+    "(a[g], b[g]) ~ $TOGETHER or a[3] ~ multi_normal(mean, covariance)"
+}
+
+/// A single number inside a multivariate distribution.
+pub fn Parser.single(mut p: Parser, need: ppl.dist.Need, what: str) -> u64 fails { Bad } {
+    let at = p.peek()
+    let v = p.sum()?
+    if v.shape != ONE || v.cols != ONE { fail bad_at(at, "In $what, this must be a single number.") }
+    p.check(at, v, need, what)?
+    v.node
+}
+
+/// The covariance argument, as its Cholesky factor.
+pub fn Parser.covariance(mut p: Parser, k: u64, what: str) -> u64 fails { Bad } {
+    let at = p.peek()
+    let v = p.sum()?
+    let n = p.square(at, v, what)?
+    if n != k { fail bad_at(at, "This matrix is $n by $n, but the left side needs $k by $k.") }
+    p.factor(at, v, n)?
+}
+
+/// A mean for each entry of `m` draws of length `k`. One number or one vector serves every draw.
+pub fn Parser.center(mut p: Parser, shape: u64, cols: u64, m: u64, k: u64) -> u64 fails { Bad } {
+    let at = p.peek()
+    let v = p.sum()?
+    if v.shape == ONE && v.cols == ONE { return v.node }
+    if v.shape == shape && v.cols == cols { return v.node }
+    if v.cols != ONE || p.size(v.shape) != k { fail bad_at(at, "The mean needs $k entries, but this is ${p.form(v)}.") }
+    if m == 1 { return v.node }
+    let index: Vec<u64> = []
+    for i in 0..m * k { index.push(i % k) }
+    p.g.lookup(v.node, move index)
+}
+
+/// Score `m` draws of length `k`, stored one after another. `df` is NONE for a normal.
+pub fn Parser.elliptical(mut p: Parser, y: u64, mean: u64, factor: u64, df: u64, m: u64, k: u64) {
+    let none = ppl.graph.NONE
+    let gap = p.g.binary(.Sub, y, mean)
+    let upright = if m == 1 { gap } else { p.g.matrix(.Transpose, gap, none, k) }
+    let w = p.g.matrix(.Forward, factor, upright, k)
+    let size = p.g.matrix(.LogDiagonal, factor, none, k)
+    p.g.plain(size, -m.to_f64())
+    let zero = p.g.number(0.0)
+    let one = p.g.number(1.0)
+    if df == none { return p.g.density(.Normal, w, zero, one, none) }
+    let squares = p.g.unary(.Square, w)
+    let ones = p.g.fixed(Vec.filled<f64>(k, 1.0))
+    let far = p.g.matrix(.Multiply, ones, squares, k)
+    let ratio = p.g.binary(.Div, far, df)
+    let logs = p.g.unary(.Log1p, ratio)
+    let wide = p.g.number(k.to_f64())
+    let sum = p.g.binary(.Add, df, wide)
+    let part = p.g.binary(.Mul, logs, sum)
+    p.g.plain(part, -0.5)
+    let two = p.g.number(2.0)
+    let upper = p.g.binary(.Div, sum, two)
+    let lower = p.g.binary(.Div, df, two)
+    let a = p.g.unary(.Lgamma, upper)
+    let b = p.g.unary(.Lgamma, lower)
+    let pi = p.g.number(std.f64.PI)
+    let area = p.g.binary(.Mul, df, pi)
+    let c = p.g.unary(.Log, area)
+    p.g.plain(a, m.to_f64())
+    p.g.plain(b, -m.to_f64())
+    p.g.plain(c, -0.5 * (m * k).to_f64())
+}
+
+/// `name[...] ~ dist(...)` for a distribution over whole vectors or matrices.
+pub fn Parser.grandly(mut p: Parser, t: Token, at: Token, move name: str, shape: u64) fails { Bad } {
+    let kind = p.text(at)
+    let _ = p.next()
+    let _ = p.next()
+    let cols = p.wide
+    if kind == "multinomial" { fail bad_at(at, "multinomial is for observed counts, as in ${example(kind)}.") }
+    if shape == ONE || (cols == ONE && kind == "lkj") { fail bad_at(at, "$kind needs several names on the left, as in ${example(kind)}.") }
+    if kind == "random_walk" || kind == "ar" { return p.series(t, at, move name, shape, kind == "random_walk")? }
+    if kind == "horseshoe" || kind == "r2d2" { return p.shrunk(t, move name, shape, kind == "horseshoe")? }
+    if kind == "gp" || kind == "fast_gp" { return p.process(t, at, move name, shape, kind == "fast_gp")? }
+    let k = p.size(if cols == ONE { shape } else { cols })
+    let m = if cols == ONE { 1u64 } else { p.size(shape) }
+    let none = ppl.graph.NONE
+    let zero = p.g.number(0.0)
+    let one = p.g.number(1.0)
+    if p.g.size + m * k > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE parameters.") }
+    let node = none
+    let half = false
+    if kind == "multi_normal" || kind == "multi_student_t" {
+        let normal = kind == "multi_normal"
+        let df = none
+        if !normal {
+            df = p.single(.Positive, "multi_student_t(df, mean, covariance)")?
+            p.eat(44, "after the degrees of freedom")?
+        }
+        let mean = p.center(shape, cols, m, k)?
+        p.eat(44, "and a covariance matrix")?
+        let l = p.covariance(k, "The covariance")?
+        p.eat(41, "to close $kind")?
+        let free = p.peek()
+        let z = p.g.input(m * k)
+        if free.kind == .Name && p.text(free) == "noncentered" {
+            let _ = p.next()
+            if !normal { fail bad_at(free, "noncentered only works with a normal.") }
+            p.g.density(.Normal, z, zero, one, none)
+            let turned = p.g.matrix(.Transpose, l, none, k)
+            let moved = p.g.matrix(.Multiply, z, turned, k)
+            node = p.g.binary(.Add, moved, mean)
+        } else {
+            p.elliptical(z, mean, l, df, m, k)
+            node = z
+        }
+    } else if kind == "dirichlet" {
+        if k < 2 { fail bad_at(t, "dirichlet needs at least two shares.") }
+        let a = p.peek()
+        let v = p.sum()?
+        p.eat(41, "to close dirichlet")?
+        if v.cols != ONE || (v.shape != ONE && p.size(v.shape) != k) { fail bad_at(a, "dirichlet needs one number, or one for each of the $k shares.") }
+        p.check(a, v, .Positive, "dirichlet(weights)")?
+        // Break a stick: each share takes a beta-distributed part of what is left.
+        let after: Vec<u64> = []
+        for j in 0..k { after.push(if v.shape == ONE { v.node } else { p.g.lookup(v.node, [j]) }) }
+        let j = k - 1
+        while j > 0 {
+            j -= 1
+            let own = if v.shape == ONE { v.node } else { p.g.lookup(v.node, [j]) }
+            after[j] = p.g.binary(.Add, own, after[j + 1])
+        }
+        let shares: Vec<u64> = []
+        let left = one
+        for j in 0..k - 1 {
+            let own = if v.shape == ONE { v.node } else { p.g.lookup(v.node, [j]) }
+            let z = p.g.input(m)
+            p.g.volume(.Logistic, z)
+            let u = p.g.unary(.Logistic, z)
+            p.g.density(.Beta, u, own, after[j + 1], none)
+            shares.push(p.g.binary(.Mul, u, left))
+            let back = p.g.unary(.Neg, z)
+            let rest = p.g.unary(.Logistic, back)
+            left = p.g.binary(.Mul, rest, left)
+        }
+        shares.push(left)
+        let stack = p.g.gather_of(.Stack, move shares)
+        node = if m == 1 { stack } else { p.g.matrix(.Transpose, stack, none, m) }
+    } else {
+        if shape != cols || shape < PLAIN { fail bad_at(at, "$kind needs a square matrix on the left, as in ${example(kind)}.") }
+        if k < 2 || k > MAX_TOGETHER { fail bad_at(at, "$kind works from 2 by 2 up to $MAX_TOGETHER by $MAX_TOGETHER.") }
+        half = true
+        let l = none
+        if kind == "lkj" {
+            let eta = p.single(.Positive, "lkj(shape)")?
+            let parts = p.correlation(k, eta)
+            l = p.triangle(parts, k)
+        } else {
+            let usage = if kind == "wishart" { "wishart(df, scale)" } else { "inv_wishart(df, scale)" }
+            let a = p.peek()
+            let df = p.single(.Positive, usage)?
+            if p.g.known(df) is .Some(x) { if x <= (k - 1).to_f64() { fail bad_at(a, "In $usage, df must be above ${k - 1} for this size.") } }
+            p.eat(44, "and a scale matrix")?
+            let scale = p.covariance(k, "The scale")?
+            // Bartlett's factor: root chi-squares on the diagonal, standard normals below it.
+            let parts: Vec<u64> = []
+            let two = p.g.number(2.0)
+            let half_rate = p.g.number(0.5)
+            for i in 0..k {
+                for _ in 0..i {
+                    let z = p.g.input(1)
+                    p.g.density(.Normal, z, zero, one, none)
+                    parts.push(z)
+                }
+                let less = p.g.number(i.to_f64())
+                let own = p.g.binary(.Sub, df, less)
+                let shape = p.g.binary(.Div, own, two)
+                let z = p.g.input(1)
+                p.g.volume(.Exp, z)
+                let c = p.g.unary(.Exp, z)
+                p.g.density(.Gamma, c, shape, half_rate, none)
+                parts.push(p.g.unary(.Sqrt, c))
+            }
+            let bart = p.triangle(parts, k)
+            if kind == "wishart" {
+                l = p.g.matrix(.Multiply, scale, bart, k)
+            } else {
+                // With S = L LT and A the factor above, the inverse is FT F for F = A^-1 LT.
+                let up = p.g.matrix(.Transpose, scale, none, k)
+                let f = p.g.matrix(.Forward, bart, up, k)
+                l = p.g.matrix(.Transpose, f, none, k)
+            }
+        }
+        p.eat(41, "to close $kind")?
+        let turned = p.g.matrix(.Transpose, l, none, k)
+        node = p.g.matrix(.Multiply, l, turned, k)
+    }
+    let v = p.matrix(t, node, shape, cols)?
+    if half {
+        // Both halves are the same, so list one. A correlation's diagonal is always 1.
+        for i in 0..k {
+            for j in 0..(if kind == "lkj" { i } else { i + 1 }) {
+                let cell = p.g.lookup(node, [i * k + j])
+                p.reports.push(Report { name: "$name[${i + 1},${j + 1}]", val: Val { node: cell, shape: ONE } })
+            }
+        }
+    } else {
+        p.reports.push(Report { name: name.clone(), val: v })
+    }
+    p.symbols.push(Symbol { name, val: v, role: .Parameter })
+}
+
+/// A lower triangular matrix from its entries, row by row.
+pub fn Parser.triangle(mut p: Parser, parts: [u64], k: u64) -> u64 {
+    let zero = p.g.number(0.0)
+    let ids: Vec<u64> = []
+    for i in 0..k {
+        for j in 0..k { ids.push(if j <= i { parts[i * (i + 1) / 2 + j] } else { zero }) }
+    }
+    p.g.gather_of(.Stack, move ids)
+}
+
+/// Where each level of a group sits, as numbers.
+pub fn Parser.places(p: Parser, at: Token, shape: u64) -> Vec<f64> fails { Bad } {
+    let g = p.groups[shape - GROUPS]
+    let c = p.table.columns[g.column]
+    if c.numbers.len() == 0 { fail bad_at(at, "A Gaussian process needs numbers to measure distance with, and ${c.name} isn't all numbers (see data line ${c.odd}).") }
+    let out = Vec.filled<f64>(g.levels.len(), 0.0)
+    for i in 0..g.index.len() { out[g.index[i]] = c.numbers[i] }
+    out
+}
+
+/// `f[x] ~ gp(kernel)` or `f[x] ~ fast_gp(sd, length)`, both around zero.
+pub fn Parser.process(mut p: Parser, t: Token, at: Token, move name: str, shape: u64, fast: bool) fails { Bad } {
+    let usage = example(if fast { "fast_gp" } else { "gp" })
+    if shape < GROUPS || shape >= PLAIN || p.wide != ONE { fail bad_at(at, "A Gaussian process runs along one column, as in $usage.") }
+    let xs = p.places(at, shape)?
+    let n = xs.len()
+    let none = ppl.graph.NONE
+    let zero = p.g.number(0.0)
+    let one = p.g.number(1.0)
+    let node = none
+    let size = if fast { WAVES } else { n }
+    if p.g.size + size > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE parameters.") }
+    if fast {
+        let sd = p.single(.Positive, "fast_gp(sd, length)")?
+        p.eat(44, "and a length, as in fast_gp(sd, length)")?
+        let length = p.single(.Positive, "fast_gp(sd, length)")?
+        p.eat(41, "to close fast_gp")?
+        let low = std.f64.INFINITY
+        let high = -std.f64.INFINITY
+        for x in xs {
+            low = std.f64.min(low, x)
+            high = std.f64.max(high, x)
+        }
+        let edge = REACH * (if high > low { (high - low) / 2.0 } else { 1.0 })
+        let waves = Vec.with_capacity<f64>(n * WAVES)
+        for x in xs {
+            for j in 1..WAVES + 1 { waves.push(std.f64.sin(std.f64.PI * j.to_f64() * (x - (low + high) / 2.0 + edge) / (2.0 * edge)) / std.f64.sqrt(edge)) }
+        }
+        // Root of the spectral density: sd * (2 pi)^(1/4) * sqrt(length) * exp(-(length * w)^2 / 4)
+        let pace: Vec<f64> = []
+        for j in 1..WAVES + 1 {
+            let w = std.f64.PI * j.to_f64() / (2.0 * edge)
+            pace.push(-0.25 * w * w)
+        }
+        let basis = p.g.fixed(move waves)
+        let speeds = p.g.fixed(move pace)
+        let z = p.g.input(WAVES)
+        // The data usually settles the slow waves and leaves the fast ones to the prior. So the slow
+        // ones share `sd` between their prior and their weight, which suits both cases.
+        let split: Vec<f64> = []
+        let rest: Vec<f64> = []
+        for j in 0..WAVES {
+            let part: f64 = if j < SLOW { SHARED } else { 0.0 }
+            split.push(part)
+            rest.push(1.0 - part)
+        }
+        let shared = p.g.fixed(move split)
+        let others = p.g.fixed(move rest)
+        let log_sd = p.g.unary(.Log, sd)
+        let log_prior = p.g.binary(.Mul, shared, log_sd)
+        let prior = p.g.unary(.Exp, log_prior)
+        p.g.density(.Normal, z, zero, prior, none)
+        let log_rest = p.g.binary(.Mul, others, log_sd)
+        let left = p.g.unary(.Exp, log_rest)
+        let area = p.g.unary(.Square, length)
+        let power = p.g.binary(.Mul, speeds, area)
+        let fade = p.g.unary(.Exp, power)
+        let root = p.g.unary(.Sqrt, length)
+        let c = p.g.number(std.f64.sqrt(std.f64.sqrt(2.0 * std.f64.PI)))
+        let near = p.g.binary(.Mul, root, c)
+        let height = p.g.binary(.Mul, left, near)
+        let scaled = p.g.binary(.Mul, fade, height)
+        let weights = p.g.binary(.Mul, scaled, z)
+        node = p.g.matrix(.Multiply, basis, weights, WAVES)
+    } else {
+        if n > MAX_EXACT { fail bad_at(at, "${p.table.columns[p.groups[shape - GROUPS].column].name} has $n different values, and gp takes up to $MAX_EXACT. Use fast_gp(sd, length), which is an approximation.") }
+        let kernel = p.kernels(xs)?
+        p.eat(41, "to close gp")?
+        let safe = p.g.matrix(.Jitter, kernel, none, n)
+        let l = p.g.matrix(.Cholesky, safe, none, n)
+        let z = p.g.input(n)
+        p.g.density(.Normal, z, zero, one, none)
+        node = p.g.matrix(.Multiply, l, z, n)
+    }
+    let v = p.made(t, node, shape)?
+    p.reports.push(Report { name: name.clone(), val: v })
+    p.symbols.push(Symbol { name, val: v, role: .Parameter })
+}
+
+/// Kernels joined by + and *, with * first.
+pub fn Parser.kernels(mut p: Parser, xs: [f64]) -> u64 fails { Bad } {
+    p.depth += 1
+    if p.depth > MAX_DEPTH { fail bad_at(p.peek(), "This is nested too deeply.") }
+    let sum = ppl.graph.NONE
+    loop {
+        let part = p.kernel(xs)?
+        while marks(p.peek(), 42) {
+            let _ = p.next()
+            let next = p.kernel(xs)?
+            part = p.g.binary(.Mul, part, next)
+        }
+        sum = if sum == ppl.graph.NONE { part } else { p.g.binary(.Add, sum, part) }
+        if !marks(p.peek(), 43) { break }
+        let _ = p.next()
+    }
+    p.depth -= 1
+    sum
+}
+
+pub fn Parser.kernel(mut p: Parser, xs: [f64]) -> u64 fails { Bad } {
+    let t = p.next()
+    if marks(t, 40) {
+        let inner = p.kernels(xs)?
+        p.eat(41, "to close the bracket")?
+        return inner
+    }
+    let name = p.text(t)
+    if name == "white" {
+        p.eat(40, "after white")?
+        let sd = p.single(.Positive, "white(sd)")?
+        p.eat(41, "to close white")?
+        let n = xs.len()
+        p.cells += 2 * n * n
+        let cells = Vec.filled<f64>(n * n, 0.0)
+        for i in 0..n { cells[i * n + i] = 1.0 }
+        let own = p.g.fixed(move cells)
+        let variance = p.g.unary(.Square, sd)
+        return p.g.binary(.Mul, own, variance)
+    }
+    let usage = if name == "exp_quad" || name == "matern32" || name == "matern52" { "$name(sd, length)" } else if name == "periodic" { "periodic(sd, length, period)" } else if name == "linear" { "linear(sd, center)" } else { "" }
+    if usage.len() == 0 { fail bad_at(t, "Expected a kernel here: exp_quad(sd, length), matern32(sd, length), matern52(sd, length), periodic(sd, length, period), linear(sd, center) or white(sd).") }
+    p.eat(40, "after $name")?
+    let sd = p.single(.Positive, usage)?
+    p.eat(44, "between arguments. Write $usage")?
+    let a = p.single(if name == "linear" { .Any } else { .Positive }, usage)?
+    let period = ppl.graph.NONE
+    if name == "periodic" {
+        p.eat(44, "between arguments. Write $usage")?
+        period = p.single(.Positive, usage)?
+    }
+    p.eat(41, "to close $name. Write $usage")?
+    let n = xs.len()
+    p.cells += 8 * n * n
+    if p.cells > MAX_CELLS { fail bad_at(t, "This model and data together are too big for the browser.") }
+    let variance = p.g.unary(.Square, sd)
+    if name == "linear" {
+        let rows: Vec<f64> = []
+        let columns: Vec<f64> = []
+        for i in 0..n {
+            for j in 0..n {
+                rows.push(xs[i])
+                columns.push(xs[j])
+            }
+        }
+        let r = p.g.fixed(move rows)
+        let c = p.g.fixed(move columns)
+        let left = p.g.binary(.Sub, r, a)
+        let right = p.g.binary(.Sub, c, a)
+        let both = p.g.binary(.Mul, left, right)
+        return p.g.binary(.Mul, both, variance)
+    }
+    let squared = name == "exp_quad"
+    let gaps: Vec<f64> = []
+    for x in xs {
+        for y in xs { gaps.push(if squared { -0.5 * (x - y) * (x - y) } else { std.f64.abs(x - y) }) }
+    }
+    let d = p.g.fixed(move gaps)
+    let shape = if squared {
+        let area = p.g.unary(.Square, a)
+        let power = p.g.binary(.Div, d, area)
+        p.g.unary(.Exp, power)
+    } else if name == "periodic" {
+        let pi = p.g.number(std.f64.PI)
+        let pace = p.g.binary(.Div, pi, period)
+        let turn = p.g.binary(.Mul, d, pace)
+        let wave = p.g.unary(.Sin, turn)
+        let ratio = p.g.binary(.Div, wave, a)
+        let square = p.g.unary(.Square, ratio)
+        let minus = p.g.number(-2.0)
+        let power = p.g.binary(.Mul, square, minus)
+        p.g.unary(.Exp, power)
+    } else {
+        let root = p.g.number(std.f64.sqrt(if name == "matern32" { 3.0 } else { 5.0 }))
+        let pace = p.g.binary(.Div, root, a)
+        let far = p.g.binary(.Mul, d, pace)
+        let back = p.g.unary(.Neg, far)
+        let fade = p.g.unary(.Exp, back)
+        let one = p.g.number(1.0)
+        let bend = p.g.binary(.Add, far, one)
+        if name == "matern52" {
+            let square = p.g.unary(.Square, far)
+            let three = p.g.number(3.0)
+            let third = p.g.binary(.Div, square, three)
+            bend = p.g.binary(.Add, bend, third)
+        }
+        p.g.binary(.Mul, bend, fade)
+    }
+    p.g.binary(.Mul, shape, variance)
+}
+
+/// `[y1, y2] ~ dist(...)`: columns whose rows each come from one multivariate draw.
+pub fn Parser.columns(mut p: Parser) fails { Bad } {
+    let open = p.next()
+    let names: Vec<str> = []
+    let nodes: Vec<Val> = []
+    let shares: Vec<f64> = []
+    loop {
+        let t = p.peek()
+        p.left = true
+        let v = p.sum()?
+        p.left = false
+        if p.g.nodes[v.node].live { fail bad_at(t, "Only data can go in the brackets on the left of ~. This depends on a parameter.") }
+        if v.shape != ROWS || v.cols != ONE { fail bad_at(t, "Each entry here must be a column in the data.") }
+        names.push(p.src[t.at..p.peek().at].trim())
+        let own = v
+        if p.again != ppl.graph.NONE { if p.echoed(nodes.len()) is .Some(other) { own.node = other } }
+        nodes.push(own)
+        if nodes.len() > MAX_TOGETHER { fail bad_at(open, "That is more than $MAX_TOGETHER columns together.") }
+        if !marks(p.peek(), 44) { break }
+        let _ = p.next()
+    }
+    p.eat(93, "after the columns")?
+    p.eat(126, "after the columns")?
+    let k = nodes.len()
+    if k < 2 { fail bad_at(open, "List at least two columns, or write the one without brackets.") }
+    let all = p.stacked(open, nodes, ROWS)?
+    p.g.mute = p.prior
+    let y = all.node
+    let m = p.table.rows
+    let at = p.next()
+    let kind = p.text(at)
+    let none = ppl.graph.NONE
+    if at.kind != .Name || !grand(kind) || !(kind == "multi_normal" || kind == "multi_student_t" || kind == "dirichlet" || kind == "multinomial") {
+        fail bad_at(at, "Columns in brackets need multi_normal(mean, covariance), multi_student_t(df, mean, covariance), dirichlet(weights) or multinomial(chances).")
+    }
+    p.eat(40, "after $kind")?
+    let j = Joint { kind: .Normal, a: none, b: none, df: none, k, total: [] }
+    if kind == "multi_normal" || kind == "multi_student_t" {
+        if kind == "multi_student_t" {
+            j.kind = .Student
+            j.df = p.single(.Positive, "multi_student_t(df, mean, covariance)")?
+            p.eat(44, "after the degrees of freedom")?
+        }
+        j.a = p.center(ROWS, all.cols, m, k)?
+        p.eat(44, "and a covariance matrix")?
+        j.b = p.covariance(k, "The covariance")?
+        p.elliptical(y, j.a, j.b, j.df, m, k)
+    } else {
+        let a = p.peek()
+        let v = p.sum()?
+        let whole = v.shape == ROWS && v.cols != ONE && p.size(v.cols) == k
+        if !whole && (v.cols != ONE || v.shape == ROWS || p.g.len(v.node) != k) { fail bad_at(a, "$kind needs one number for each of the $k columns, or a matrix with a row for each data row.") }
+        p.check(a, v, .Positive, "$kind(weights)")?
+        j.a = v.node
+        let ones = p.g.fixed(Vec.filled<f64>(k, 1.0))
+        let sums = p.g.matrix(.Multiply, v.node, ones, k)
+        let each: f64 = if whole { 1.0 } else { m.to_f64() }
+        if kind == "multinomial" {
+            j.kind = .Multinomial
+            let logs = p.g.unary(.Log, v.node)
+            let pull = p.spread(logs, m, k, whole)
+            let hits = p.g.binary(.Mul, y, pull)
+            p.g.plain(hits, 1.0)
+            let fixed: f64 = 0.0
+            for r in 0..m {
+                let sum: f64 = 0.0
+                for x in p.g.v[y][r * k..(r + 1) * k] {
+                    if !(x >= 0.0 && x == std.f64.floor(x)) { fail bad_at(open, "multinomial needs whole numbers, zero or more, but data row ${r + 1} has $x.") }
+                    sum += x
+                    fixed -= ppl.special.lgamma(x + 1.0)
+                }
+                fixed += ppl.special.lgamma(sum + 1.0)
+                j.total.push(sum)
+            }
+            let constant = p.g.number(fixed)
+            p.g.plain(constant, 1.0)
+            let counts = p.g.fixed(j.total.clone())
+            let size = p.g.unary(.Log, sums)
+            let lost = p.g.binary(.Mul, counts, size)
+            p.g.plain(lost, -1.0)
+        } else {
+            j.kind = .Dirichlet
+            for r in 0..m {
+                let sum: f64 = 0.0
+                for x in p.g.v[y][r * k..(r + 1) * k] {
+                    if !(x > 0.0) { fail bad_at(open, "dirichlet needs shares above zero, but data row ${r + 1} has $x.") }
+                    sum += x
+                }
+                if std.f64.abs(sum - 1.0) > 0.000001 { fail bad_at(open, "dirichlet needs shares that add up to 1, but data row ${r + 1} adds up to $sum.") }
+            }
+            let one = p.g.number(1.0)
+            let less = p.g.binary(.Sub, v.node, one)
+            let pull = p.spread(less, m, k, whole)
+            let logs = p.g.unary(.Log, y)
+            let part = p.g.binary(.Mul, logs, pull)
+            p.g.plain(part, 1.0)
+            let top = p.g.unary(.Lgamma, sums)
+            let own = p.g.unary(.Lgamma, v.node)
+            p.g.plain(top, each)
+            p.g.plain(own, -each)
+        }
+    }
+    p.eat(41, "to close $kind")?
+    p.finish_line()?
+    p.g.mute = false
+    p.observed += 1
+    let support: ppl.dist.Support = if kind == "multinomial" { .Count } else if kind == "dirichlet" { .Unit } else { .Real }
+    let info = ppl.dist.Info { dist: .Normal, support, arity: 1, needs: [.Any, .Any, .Any] }
+    for c in 0..k {
+        let s = site_of(names[c].clone(), info, [none, none, none], p.g.v[nodes[c].node], [], false, [])
+        s.joint = p.joints.len()
+        s.slot = c
+        p.sites.push(move s)
+    }
+    p.joints.push(move j)
+}
+
+/// `column ~ multi_normal(mean, covariance)`, where the covariance ties every row to every other.
+pub fn Parser.whole(mut p: Parser, t: Token, y: Val, move what: str) fails { Bad } {
+    let at = p.next()
+    let kind = p.text(at)
+    p.eat(40, "after $kind")?
+    if kind != "multi_normal" && kind != "multi_student_t" { fail bad_at(at, "$kind needs several names on the left, as in ${example(kind)}.") }
+    let k = p.table.rows
+    let none = ppl.graph.NONE
+    let j = Joint { kind: .Normal, a: none, b: none, df: none, k, total: [] }
+    if kind == "multi_student_t" {
+        j.kind = .Student
+        j.df = p.single(.Positive, "multi_student_t(df, mean, covariance)")?
+        p.eat(44, "after the degrees of freedom")?
+    }
+    j.a = p.center(ROWS, ONE, 1, k)?
+    p.eat(44, "and a covariance matrix")?
+    let c = p.peek()
+    let v = p.sum()?
+    if v.shape != ROWS || v.cols != ROWS { fail bad_at(c, "$what is one column, so its covariance needs a row and a column for each data row, as in kernel(week, exp_quad(sd, length) + white(noise)). For several columns, write [y1, y2] ~ multi_normal(mean, covariance).") }
+    j.b = p.factor(c, v, k)?
+    p.eat(41, "to close $kind")?
+    p.g.mute = p.prior
+    p.elliptical(y.node, j.a, j.b, j.df, 1, k)
+    p.g.mute = false
+    p.observed += 1
+    let info = ppl.dist.Info { dist: .Normal, support: .Real, arity: 1, needs: [.Any, .Any, .Any] }
+    let s = site_of(move what, info, [none, none, none], p.g.v[y.node], [], false, [])
+    s.joint = p.joints.len()
+    s.across = true
+    p.sites.push(move s)
+    p.joints.push(move j)
+}
+
+/// Repeat a row of `k` for each of `m` rows, unless there is one for each already.
+pub fn Parser.spread(mut p: Parser, a: u64, m: u64, k: u64, whole: bool) -> u64 {
+    if whole { return a }
+    let index: Vec<u64> = []
+    for i in 0..m * k { index.push(i % k) }
+    p.g.lookup(a, move index)
+}

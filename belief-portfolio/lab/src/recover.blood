@@ -1,0 +1,146 @@
+/// Can this model recover the truth? Shown while the rounds run, and what they come to. See `ppl.recover`.
+namespace lab.app
+
+/// Rounds to run, and the fewest that say anything.
+const ROUNDS: u64 = 100
+const LEAST_ROUNDS: u64 = 20
+/// Quantities to show.
+const TESTED: u64 = 24
+/// Bars in each little chart.
+const SLOTS: u64 = 10
+/// Draws in each refit, which are ranked against only 99 places.
+const REFIT: u64 = 500
+
+/// Start, if the fit on the page is the one in the editor.
+pub fn App.recover(mut a: App) {
+    if !a.settled() || a.testing || a.barrier().is_some() { return }
+    a.trials = []
+    a.trial_lost = 0
+    a.trial_bad = 0
+    a.testing = true
+    let p = a.made
+    let ways = (if p.local { 1 } else { 0u64 }) + (if p.scaling == 1 { 2 } else { 0 }) + (if p.quick { 4 } else { 0 }) + (if p.scaling == 2 { 8 } else { 0 }) + (if p.micro { 16 } else { 0 })
+    a.send("recover", "", "$ROUNDS ${p.warmup} ${std.num.min(p.draws, REFIT)} ${p.target} ${p.depth} ${p.seed} $ways")
+    a.send("text", "#status", "Testing the fit: 0 of $ROUNDS rounds.")
+    a.show_recovery()
+}
+
+/// News of one round. `ranks` is empty when it came to nothing.
+pub fn App.trial(mut a: App, ranks: [f64], diverged: u64) {
+    if !a.testing { return }
+    if ranks.len() == a.labels.len() + 1 {
+        a.trials.push(ranks.to_vec())
+        if diverged > 0 { a.trial_bad += 1 }
+    } else { a.trial_lost += 1 }
+    a.send("text", "#status", "Testing the fit: ${a.trials.len() + a.trial_lost} of $ROUNDS rounds.")
+    a.show_recovery()
+}
+
+/// The rounds are over, or were stopped.
+pub fn App.recovered(mut a: App) {
+    if !a.testing { return }
+    a.testing = false
+    a.send("text", "#status", "Done.")
+    a.show_recovery()
+    if a.trials.len() >= LEAST_ROUNDS { a.send("text", "#live", "The test is done.") }
+}
+
+pub fn App.show_recovery(mut a: App) {
+    let html = a.recovery()
+    a.send("html", "#recovery", move html)
+}
+
+/// Why this model can't be tested, if it can't.
+priv fn App.barrier(a: App) -> Option<str> { if a.alone.len() > 0 { .Some(a.alone.clone()) } else { .None } }
+
+/// Which columns of the ranks to show: names without brackets first, then an even spread of the rest, and everything together.
+priv fn App.tested(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let rest: Vec<u64> = []
+    for j in 0..a.labels.len() {
+        if std.text.contains(a.labels[j], "[") { rest.push(j) } else if out.len() < TESTED - 1 { out.push(j) }
+    }
+    let room = std.num.min(TESTED - 1 - out.len(), rest.len())
+    for i in 0..room { out.push(rest[i * rest.len() / room]) }
+    out.push(a.labels.len())
+    out
+}
+
+/// The largest gap between some ranks and an even spread, for the size of sample.
+priv fn unevenness(mut us: Vec<f64>) -> f64 {
+    std.slice.sort_f64(mut us)
+    let n = us.len().to_f64()
+    let worst: f64 = 0.0
+    for i in 0..us.len() { worst = std.f64.max(worst, std.f64.max((i + 1).to_f64() / n - us[i], us[i] - i.to_f64() / n)) }
+    worst
+}
+
+/// How uneven luck alone makes `n` ranks, one time in `odds`.
+priv fn by_luck(n: u64, odds: f64) -> f64 {
+    let r = ppl.nuts.Rng.new(29)
+    let all: Vec<f64> = []
+    for _ in 0..4000 {
+        let us: Vec<f64> = []
+        for _ in 0..n { us.push(r.uniform()) }
+        all.push(unevenness(mut us))
+    }
+    std.slice.sort_f64(mut all)
+    ppl.diagnose.quantile(all, 1.0 - 1.0 / odds)
+}
+
+pub fn App.recovery(a: App) -> str {
+    let head = "<h2>Can the model recover the truth?</h2>"
+    if a.barrier() is .Some(why) { return "$head<p class=\"note\">This test needs outcomes it can simulate on their own. ${escape(why)}</p>" }
+    let about = "<p class=\"note\">Take one draw from the fit as if it were the truth, make new outcomes from it, and fit those together with yours. If the sampler works, the truth is as likely to land in one part of the new range as another.</p>"
+    let n = a.trials.len()
+    if n + a.trial_lost == 0 && !a.testing {
+        let p = a.made
+        let times = 50.0 * (p.warmup + std.num.min(p.draws, REFIT)).to_f64() / std.num.max(p.warmup + p.draws, 1).to_f64()
+        return "$head$about<p class=\"picks\"><button type=\"button\" id=\"recover\" class=\"quiet\" data-act=\"recover\">Test the fit</button> <span class=\"note\">$ROUNDS more fits, which take roughly ${figure(times)} times as long as this one did. You can stop early.</span></p>"
+    }
+    let done = !a.testing && n >= LEAST_ROUNDS
+    let shown = a.tested()
+    let kept: Vec<(u64, Vec<f64>)> = []
+    for j in shown {
+        let us: Vec<f64> = []
+        for t in a.trials { if std.f64.is_finite(t[j]) { us.push(t[j]) } }
+        if us.len() > 0 && us.len() * 2 >= n { kept.push((j, us)) }
+    }
+    // One false alarm in twenty for the whole table, not for each line of it.
+    let limit = if done { by_luck(n, 20.0 * kept.len().to_f64()) } else { 1.0 }
+    let rows = ""
+    let wrong: Vec<str> = []
+    for k in kept {
+        let counts = Vec.filled<u64>(SLOTS, 0)
+        let (half, most, mean, spread): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+        let m = k.1.len().to_f64()
+        for u in k.1 {
+            counts[std.num.min((u * SLOTS.to_f64()).to_u64(), SLOTS - 1)] += 1
+            if u >= 0.25 && u <= 0.75 { half += 100.0 / m }
+            if u >= 0.03 && u <= 0.97 { most += 100.0 / m }
+            mean += u / m
+            spread += (u - 0.5) * (u - 0.5) / m
+        }
+        let name = if k.0 == a.labels.len() { "Everything together" } else { a.labels[k.0].clone() }
+        let own = k.1.clone()
+        let off = done && unevenness(mut own) > limit
+        let told = if !done { "" } else if !off { "Even" } else if k.0 == a.labels.len() { "Uneven" } else if mean > 0.58 { "Fit comes out too low" } else if mean < 0.42 { "Fit comes out too high" } else if spread > 1.0 / 12.0 { "Range too narrow" } else { "Range too wide" }
+        if off { wrong.push(name.clone()) }
+        let bars = ""
+        let top = 3.0 * m / SLOTS.to_f64()
+        for i in 0..SLOTS {
+            let h = std.f64.min(1.0, counts[i].to_f64() / top) * 36.0
+            bars.push("M${point(1.0 + 12.0 * i.to_f64(), 36.0)}v-${std.text.fmt_f64_fixed(h, 1)}h10v${std.text.fmt_f64_fixed(h, 1)}z")
+        }
+        rows.push("<tr><th scope=\"row\">${escape(name)}</th><td><svg viewBox=\"0 0 120 36\" role=\"img\" aria-label=\"Where the truth fell in the range, lowest to highest\"><path class=\"bars\" d=\"$bars\"/><path class=\"flat\" d=\"M0 24H120\"/></svg></td><td>${whole(half)}%</td><td>${whole(most)}%</td><td${if off { " class=\"bad\"" } else { "" }}>$told</td></tr>")
+    }
+    let lost = if a.trial_lost == 0 { "" } else { " ${a.trial_lost} more came to nothing, because the outcomes they made couldn't be fitted." }
+    let bad = if a.trial_bad == 0 { "" } else { " ${a.trial_bad} of them had draws that diverged." }
+    let verdict = if a.testing { "<p id=\"recovery-now\">${n + a.trial_lost} of $ROUNDS rounds so far. Judge the shapes once they are in.</p>" } else if n < LEAST_ROUNDS { "<p>Only $n rounds finished, and it takes at least $LEAST_ROUNDS to say anything.$lost</p>" } else if wrong.len() == 0 {
+        "<p><strong>Yes, as far as $n rounds can tell.</strong> The truth fell evenly through every range.$lost$bad</p>"
+    } else { "<p><strong>Not reliably.</strong> Over $n rounds the truth fell unevenly for ${escape(std.text.join(wrong, ", "))}. The sampler is missing part of the answer, so try smaller steps or another form of the model.$lost$bad</p>" }
+    let again = if a.testing { "" } else { "<p class=\"picks\"><button type=\"button\" id=\"recover\" class=\"quiet\" data-act=\"recover\">Test again</button></p>" }
+    let foot = if a.labels.len() > TESTED { " Showing ${kept.len()} of ${a.labels.len() + 1}." } else { "" }
+    let table = if kept.len() == 0 { "" } else { "<div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Where the truth fell\"><table class=\"rivals recovery\"><thead><tr><th scope=\"col\">Quantity</th><th scope=\"col\">Where the truth fell</th><th scope=\"col\">In the 50% range</th><th scope=\"col\">In the 94% range</th><th scope=\"col\">Result</th></tr></thead><tbody>$rows</tbody></table></div><p class=\"note\">Each chart runs from the lowest part of the range to the highest, and the line is an even spread. Everything together is the density of the whole model, which can go wrong when no single quantity does.$foot This tests the sampler on data like yours. It can't say whether the model is a good picture of the world.</p>" }
+    "$head$about$verdict$table$again"
+}

@@ -1,0 +1,568 @@
+/// The fit over the data, drawn in the way that shows most about it, with how to read it.
+namespace lab.app
+
+/// Ways to draw a fit: whichever suits it, along a column, every row together, or against what the model expects.
+pub const BEST: u64 = 0
+const ALONG: u64 = 1
+pub const TOGETHER: u64 = 2
+const FORESEEN: u64 = 3
+
+/// Fewer rows than this say little when counted together.
+const PILE: u64 = 20
+/// When the rows' middles differ by less than this share of their ranges, the rows are all alike.
+const ALIKE: f64 = 0.085
+/// When neighbours differ by less than this share of their ranges, the bars join into a band.
+const FLOWS: f64 = 0.08
+/// Past this, a column puts the predictions in no order worth drawing. See `tangle`.
+const TANGLED: f64 = 0.8
+
+/// One row of a fit, or a few rows together: where its simulated outcomes fall, and what happened.
+@derive(Copy)
+priv struct Spot {
+    /// Which of the kept rows it is.
+    slot: u64
+    /// Where that is in the table. For rows together, how many there are.
+    row: u64
+    x: f64
+    low: f64
+    under: f64
+    mid: f64
+    over: f64
+    high: f64
+    y: f64
+}
+
+/// Spread some simulated values into a spot.
+priv fn Spot.fill(mut s: Spot, mut own: Vec<f64>) {
+    std.slice.sort_f64(mut own)
+    s.low = ppl.diagnose.quantile(own, 0.03)
+    s.under = ppl.diagnose.quantile(own, 0.25)
+    s.mid = ppl.diagnose.quantile(own, 0.5)
+    s.over = ppl.diagnose.quantile(own, 0.75)
+    s.high = ppl.diagnose.quantile(own, 0.97)
+}
+
+priv fn Spot.inside(s: Spot) -> bool { s.y >= s.low && s.y <= s.high }
+
+/// So far outside its range that luck is no excuse, however few there are.
+priv fn Spot.far(s: Spot) -> bool {
+    let wide = s.high - s.low
+    wide > 0.0 && (s.y > s.high + wide || s.y < s.low - wide)
+}
+
+/// The most of n ranges of 94% that miss by luck, 99 times in 100.
+pub fn luck(n: u64) -> u64 {
+    let p = std.f64.exp(n.to_f64() * std.f64.ln(0.94))
+    let sum = p
+    let k: u64 = 0
+    while sum < 0.99 && k < n {
+        p *= (n - k).to_f64() / (k + 1).to_f64() * 0.06 / 0.94
+        k += 1
+        sum += p
+    }
+    k
+}
+
+priv fn by_place(mut spots: Vec<Spot>) {
+    std.slice.sort_unstable_by(mut spots, { (p: Spot, q: Spot) -> Ordering => if p.x < q.x { .Less } else if p.x > q.x { .Greater } else { .Equal } })
+}
+
+/// The spots that have a place, in order.
+priv fn in_order(spots: [Spot]) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    for s in spots { if std.f64.is_finite(s.x) { out.push(s) } }
+    by_place(mut out)
+    out
+}
+
+/// How much the rows' middles differ, as a share of how wide their ranges are.
+priv fn variety(spots: [Spot]) -> f64 {
+    let mids: Vec<f64> = []
+    let wide: f64 = 0.0
+    for s in spots {
+        mids.push(s.mid)
+        wide += (s.high - s.low) / spots.len().to_f64()
+    }
+    if !(wide > 0.0) { return 1.0 }
+    mean_sd(mids).1 / wide
+}
+
+/// Rows at the same place, averaged, in order.
+priv fn stops(spots: [Spot]) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let held: f64 = 0.0
+    for s in in_order(spots) {
+        let n = out.len()
+        if n == 0 || out[n - 1].x != s.x || std.f64.is_nan(out[n - 1].y) != std.f64.is_nan(s.y) {
+            out.push(s)
+            held = 1.0
+            continue
+        }
+        held += 1.0
+        out[n - 1].low += (s.low - out[n - 1].low) / held
+        out[n - 1].under += (s.under - out[n - 1].under) / held
+        out[n - 1].mid += (s.mid - out[n - 1].mid) / held
+        out[n - 1].over += (s.over - out[n - 1].over) / held
+        out[n - 1].high += (s.high - out[n - 1].high) / held
+    }
+    out
+}
+
+/// How far the range moves from one row to the next, as a share of its width.
+priv fn jumps(spots: [Spot]) -> f64 {
+    let sorted = in_order(spots)
+    if sorted.len() < 12 { return 1.0 }
+    let (moved, wide): (f64, f64) = (0.0, 0.0)
+    for i in 1..sorted.len() {
+        let (p, q) = (sorted[i - 1], sorted[i])
+        moved += (std.f64.abs(p.low - q.low) + std.f64.abs(p.mid - q.mid) + std.f64.abs(p.high - q.high)) / 3.0
+        wide += q.high - q.low
+    }
+    if !(wide > 0.0) { return 1.0 }
+    moved / wide
+}
+
+/// How far the middle moves from one row to the next, against how far apart the middles are. In no order at
+/// all this is a little above 1, and along a column that explains the outcome it is small.
+priv fn tangle(spots: [Spot]) -> f64 {
+    let sorted = in_order(spots)
+    if sorted.len() < PILE { return 0.0 }
+    let mids: Vec<f64> = []
+    let moved: f64 = 0.0
+    for i in 0..sorted.len() {
+        mids.push(sorted[i].mid)
+        if i > 0 { moved += std.f64.abs(sorted[i].mid - sorted[i - 1].mid) / (sorted.len() - 1).to_f64() }
+    }
+    let sd = mean_sd(mids).1
+    if sd > 0.0 { moved / sd } else { 0.0 }
+}
+
+/// What the edges of a chart stand for.
+@derive(Copy)
+priv struct Room {
+    x0: f64
+    x1: f64
+    y0: f64
+    y1: f64
+}
+
+priv fn Room.x(r: Room, v: f64) -> f64 { place(v, r.x0, r.x1) }
+priv fn Room.y(r: Room, v: f64) -> f64 { place(v, r.y0, r.y1) }
+
+/// A filled band between two heights.
+priv fn reach(xs: [f64], low: [f64], high: [f64], class: str) -> str {
+    std.text.replace(ribbon(xs, low, high), "class=\"band\"", "class=\"$class\"").clone()
+}
+
+/// Bars that change little from one to the next, as a band for each stretch of rows that are blank or not.
+priv fn banded(spots: [Spot], r: Room) -> str {
+    let out = ""
+    let raw = stops(spots)
+    let all = raw.clone()
+    // The ends of a range flicker a little from row to row, because they come from a few hundred simulations.
+    for i in 0..raw.len() {
+        let (from, to) = (std.num.max(i, 2) - 2, std.num.min(i + 3, raw.len()))
+        let n = (to - from).to_f64()
+        let s = Spot { slot: raw[i].slot, row: raw[i].row, x: raw[i].x, low: 0.0, under: 0.0, mid: 0.0, over: 0.0, high: 0.0, y: raw[i].y }
+        for k in from..to {
+            s.low += raw[k].low / n
+            s.under += raw[k].under / n
+            s.mid += raw[k].mid / n
+            s.over += raw[k].over / n
+            s.high += raw[k].high / n
+        }
+        all[i] = s
+    }
+    let i: u64 = 0
+    while i < all.len() {
+        let blank = std.f64.is_nan(all[i].y)
+        let (xs, low, under, mid, over, high): (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [], [], [], [])
+        // Begin where the last stretch ended, so that there is no gap.
+        let from = if i > 0 { i - 1 } else { 0 }
+        while i < all.len() && std.f64.is_nan(all[i].y) == blank { i += 1 }
+        for k in from..i {
+            let s = all[k]
+            xs.push(r.x(s.x))
+            low.push(r.y(s.low))
+            under.push(r.y(s.under))
+            mid.push(r.y(s.mid))
+            over.push(r.y(s.over))
+            high.push(r.y(s.high))
+        }
+        let more = if blank { " ahead" } else { "" }
+        out.push("${reach(xs, low, high, "reach$more")}${reach(xs, under, over, "reach inner$more")}${line(xs, mid, "midline$more")}")
+    }
+    out
+}
+
+/// Draw spots, as bars or as a band. Also gives what to say about each. Rows put in groups are said by their unit.
+priv fn spotted(spots: [Spot], r: Room, band: bool, amber: bool, unit: str) -> (str, Vec<(f64, f64, str)>) {
+    let spans = ""
+    let cores = ""
+    let ahead = ""
+    let (mx, my): (Vec<f64>, Vec<f64>) = ([], [])
+    let (sx, sy): (Vec<f64>, Vec<f64>) = ([], [])
+    let (ox, oy): (Vec<f64>, Vec<f64>) = ([], [])
+    let marks: Vec<(f64, f64, str)> = []
+    let grouped = unit.len() > 0
+    for s in spots {
+        let x = r.x(s.x)
+        if !std.f64.is_finite(x) { continue }
+        let blank = std.f64.is_nan(s.y)
+        let d = upright(x, r.y(s.low), r.y(s.high))
+        if blank { ahead.push(d) } else {
+            spans.push(d)
+            cores.push(upright(x, r.y(s.under), r.y(s.over)))
+        }
+        mx.push(x)
+        my.push(r.y(s.mid))
+        let who = if grouped { "$unit ${figure(s.x)}, ${s.row} rows: ${percent(s.y)} were 1, model ${percent(s.low)} to ${percent(s.high)}" } else { "row ${s.row + 1}: ${if blank { "blank" } else { figure(s.y) }}, model ${figure(s.low)} to ${figure(s.high)}" }
+        marks.push((x, r.y(if blank { s.mid } else { s.y }), who))
+        if blank { continue }
+        let odd = s.far() || (amber && !s.inside())
+        if odd { ox.push(x) } else { sx.push(x) }
+        if odd { oy.push(r.y(s.y)) } else { sy.push(r.y(s.y)) }
+    }
+    let wide = if grouped { " wide" } else { "" }
+    let under = if band { banded(spots, r) } else { "<path class=\"span$wide\" d=\"$spans\"/><path class=\"span core$wide\" d=\"$cores\"/><path class=\"span ahead\" d=\"$ahead\"/>${if grouped { "" } else { dots(mx, my, "mid") }}" }
+    ("$under${dots(sx, sy, "seen$wide")}${dots(ox, oy, "seen odd$wide")}", marks)
+}
+
+priv fn percent(x: f64) -> str { "${std.text.fmt_f64_fixed(100.0 * x, 0)}%" }
+
+priv fn nearest(x: f64) -> str { std.text.fmt_f64_fixed(x, 0) }
+
+/// An upright stroke at x, between two heights from 0 to 1.
+priv fn upright(x: f64, low: f64, high: f64) -> str { "M${point(600.0 * x, 300.0 - 300.0 * low)}V${std.text.fmt_f64_fixed(300.0 - 300.0 * high, 1)}" }
+
+/// Zeros and ones put together, by what the rows share or by their place in order: the share of ones,
+/// and where the same share falls in the simulated data sets.
+priv fn App.shares(a: App, spots: [Spot], start: u64, width: u64) -> Vec<Spot> {
+    let sorted: Vec<Spot> = []
+    for s in in_order(spots) { if std.f64.is_finite(s.y) { sorted.push(s) } }
+    let n = sorted.len()
+    let out: Vec<Spot> = []
+    if n == 0 { return out }
+    let kinds: u64 = 1
+    for i in 1..n { if sorted[i].x != sorted[i - 1].x { kinds += 1 } }
+    let each = if kinds <= 12 || n / kinds >= 10 { 1 } else { n / std.num.max(2, std.num.min(12, n / 15)) + 1 }
+    let sets = a.fits.len() / width
+    let from: u64 = 0
+    while from < n {
+        let to = std.num.min(from + each, n)
+        // Rows at the same place stay together.
+        while to < n && sorted[to].x == sorted[to - 1].x { to += 1 }
+        let many = (to - from).to_f64()
+        let (x, y): (f64, f64) = (0.0, 0.0)
+        for i in from..to {
+            x += sorted[i].x / many
+            y += sorted[i].y / many
+        }
+        let own: Vec<f64> = []
+        for k in 0..sets {
+            let sum: f64 = 0.0
+            for i in from..to { sum += a.fits[k * width + start + sorted[i].slot] }
+            if std.f64.is_finite(sum) { own.push(sum / many) }
+        }
+        if own.len() > 0 {
+            let s = Spot { slot: 0, row: to - from, x, low: 0.0, under: 0.0, mid: 0.0, over: 0.0, high: 0.0, y }
+            s.fill(mut own)
+            out.push(s)
+        }
+        from = to
+    }
+    out
+}
+
+/// How many rows fall at each step of the outcome, and in how many data sets simulated from the fit.
+priv fn App.pile(a: App, spots: [Spot], start: u64, width: u64, low: f64, each: f64, bins: u64) -> Vec<Spot> {
+    let sets = a.fits.len() / width
+    let seen = Vec.filled<f64>(bins, 0.0)
+    let count = Vec.filled<f64>(bins * sets, 0.0)
+    for s in spots {
+        if std.f64.is_nan(s.y) { continue }
+        let at = (s.y - low) / each
+        if at >= 0.0 && at < bins.to_f64() { seen[at.to_u64()] += 1.0 }
+        for k in 0..sets {
+            let b = (a.fits[k * width + start + s.slot] - low) / each
+            if b >= 0.0 && b < bins.to_f64() { count[k * bins + b.to_u64()] += 1.0 }
+        }
+    }
+    let out: Vec<Spot> = []
+    for b in 0..bins {
+        let own: Vec<f64> = []
+        for k in 0..sets { own.push(count[k * bins + b]) }
+        let s = Spot { slot: b, row: b, x: low + (b.to_f64() + 0.5) * each, low: 0.0, under: 0.0, mid: 0.0, over: 0.0, high: 0.0, y: seen[b] }
+        s.fill(mut own)
+        out.push(s)
+    }
+    out
+}
+
+/// Counts as steps: the model's band, and the data as a line over it.
+priv fn stepped(pile: [Spot], r: Room, each: f64, whole: bool) -> (str, Vec<(f64, f64, str)>) {
+    let (xs, low, under, over, high, seen): (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [], [], [], [])
+    let marks: Vec<(f64, f64, str)> = []
+    for s in pile {
+        let (from, to) = (s.x - 0.5 * each, s.x + 0.5 * each)
+        for x in [from, to] {
+            xs.push(r.x(x))
+            low.push(r.y(s.low))
+            under.push(r.y(s.under))
+            over.push(r.y(s.over))
+            high.push(r.y(s.high))
+            seen.push(r.y(s.y))
+        }
+        let what = if whole && each == 1.0 { figure(s.x) } else if whole { "${figure(from + 0.5)} to ${figure(to - 0.5)}" } else { "${figure(from)} to ${figure(to)}" }
+        marks.push((r.x(s.x), r.y(s.y), "$what: ${nearest(s.y)} rows, model ${nearest(s.low)} to ${nearest(s.high)}"))
+    }
+    ("${reach(xs, low, high, "reach")}${reach(xs, under, over, "reach inner")}${line(xs, seen, "found")}", marks)
+}
+
+/// A drawing of a fit, and what goes with it.
+pub struct Drawing {
+    pub view: u64
+    pub binary: bool
+    pub charts: str = ""
+    key: str = ""
+    pub told: str = ""
+    pub why: str = ""
+}
+
+/// Draw the fit in the way asked for, or the way that suits it.
+pub fn App.sketched(a: App, asked: u64) -> Option<Drawing> {
+    if std.num.min(a.sites.len(), ppl.FITTED) == 0 || a.fits.len() == 0 { return .None }
+    let (start, width) = a.block(a.fit_site)
+    let site = a.sites[a.fit_site]
+    let rows = site.shown()
+    // Single numbers and whole-table summaries have no rows to draw.
+    if rows.len() < 3 || a.table.rows == 0 || site.values.len() != a.table.rows { return .None }
+    let binary = site.support == .Binary
+    let whole = site.support == .Count || site.support == .Category
+    let column = a.fit_x < a.table.columns.len()
+    let worded = column && a.table.columns[a.fit_x].numbers.len() == 0
+    let (across, x_name, x_ends) = a.axis(a.fit_x)
+    // Words are jittered for dots. Rows put in groups want the word itself.
+    if binary && worded { for i in 0..across.len() { across[i] = std.f64.floor(across[i] + 0.5) } }
+    let spots: Vec<Spot> = []
+    let blank: u64 = 0
+    for i in 0..rows.len() {
+        let own: Vec<f64> = []
+        let at = start + i
+        while at < a.fits.len() {
+            if std.f64.is_finite(a.fits[at]) { own.push(a.fits[at]) }
+            at += width
+        }
+        if own.len() == 0 { return .None }
+        let (mean, _) = mean_sd(own)
+        let s = Spot { slot: i, row: rows[i], x: across[rows[i]], low: mean, under: mean, mid: mean, over: mean, high: mean, y: site.values[rows[i]] }
+        if !binary { s.fill(mut own) }
+        if std.f64.is_nan(s.y) { blank += 1 }
+        spots.push(s)
+    }
+    let alike = variety(spots)
+    let view = asked
+    if view == BEST || (view == TOGETHER && binary) {
+        view = if !binary && spots.len() >= PILE && alike < ALIKE { TOGETHER } else if column && (binary || a.splits(a.fit_by) || tangle(spots) < TANGLED) { ALONG } else { FORESEEN }
+    }
+    if view == FORESEEN {
+        for i in 0..spots.len() { spots[i].x = spots[i].mid }
+        x_name = if binary { "chance the model gives" } else { "what the model expects" }
+    }
+    // One chart, or one for each group.
+    let titles: Vec<str> = []
+    let parts: Vec<Vec<Spot>> = []
+    if a.splits(a.fit_by) {
+        let by = a.table.columns[a.fit_by]
+        let (names, _, index) = levels(by)
+        for g in 0..names.len() {
+            let own: Vec<Spot> = []
+            for s in spots { if index[s.row] == g { own.push(s) } }
+            if own.len() == 0 { continue }
+            titles.push("${by.name} ${if names[g].len() == 0 { "blank" } else { names[g] }}")
+            parts.push(own)
+        }
+    } else {
+        titles.push("")
+        parts.push(spots.clone())
+    }
+    let many = a.splits(a.fit_by)
+    let (each, low, bins): (f64, f64, u64) = (1.0, 0.0, 1)
+    if view == TOGETHER {
+        // From the lowest to the highest that either the data or nearly all of the simulations reach.
+        let pool: Vec<f64> = []
+        let skip = a.fits.len() / width * rows.len() / 20000 + 1
+        let t: u64 = 0
+        for k in 0..a.fits.len() / width {
+            for i in 0..rows.len() {
+                t += 1
+                let x = a.fits[k * width + start + i]
+                if t % skip == 0 && std.f64.is_finite(x) { pool.push(x) }
+            }
+        }
+        std.slice.sort_f64(mut pool)
+        let (l, h) = (ppl.diagnose.quantile(pool, 0.003), ppl.diagnose.quantile(pool, 0.997))
+        for s in spots {
+            if std.f64.is_nan(s.y) { continue }
+            l = std.f64.min(l, s.y)
+            h = std.f64.max(h, s.y)
+        }
+        let fewest = spots.len()
+        for p in parts { fewest = std.num.min(fewest, p.len()) }
+        let steps = std.f64.clamp(1.7 * std.f64.sqrt(fewest.to_f64()), 8.0, 30.0)
+        if whole {
+            low = std.f64.floor(l) - 0.5
+            each = std.f64.ceil((h - l + 1.0) / steps)
+            bins = std.f64.ceil((std.f64.floor(h) - low + 0.5) / each).to_u64()
+        } else {
+            bins = steps.to_u64()
+            each = (h - l) / bins.to_f64() * 1.000001
+            low = l
+        }
+        if !(each > 0.0) { return .None }
+    }
+    for k in 0..parts.len() {
+        if view == TOGETHER { parts[k] = a.pile(parts[k], start, width, low, each, bins) } else if binary { parts[k] = a.shares(parts[k], start, width) }
+    }
+    // What fell inside, over every chart.
+    let (inside, seen): (u64, u64) = (0, 0)
+    let (xs, ys): (Vec<f64>, Vec<f64>) = ([], [])
+    for p in parts {
+        for s in p {
+            if !std.f64.is_finite(s.x) { continue }
+            xs.push(s.x)
+            for v in [s.low, s.high, s.y] { ys.push(v) }
+            if std.f64.is_nan(s.y) { continue }
+            seen += 1
+            if s.inside() { inside += 1 }
+        }
+    }
+    let amber = seen - inside > luck(seen)
+    let (y0, y1) = ends(ys)
+    let (x0, x1) = ends(if view == ALONG { across.clone() } else { xs.clone() })
+    let r = Room { x0, x1, y0, y1 }
+    let y_ends = (figure(y0), figure(y1))
+    let y_name = site.name.clone()
+    if view == TOGETHER {
+        r = Room { x0: low, x1: low + bins.to_f64() * each, y0: 0.0, y1 }
+        x_name = site.name.clone()
+        x_ends = if whole { (figure(low + 0.5), figure(r.x1 - 0.5)) } else { (figure(low), figure(r.x1)) }
+        y_ends = ("0", nearest(y1))
+        y_name = "rows"
+    } else if view == FORESEEN { x_ends = (figure(x0), figure(x1)) }
+    if binary {
+        r.y0 = -0.05
+        r.y1 = 1.05
+        y_ends = ("0%", "100%")
+        if view == FORESEEN {
+            r.x0 = -0.05
+            r.x1 = 1.05
+            x_ends = ("0%", "100%")
+        }
+    }
+    let flow = jumps(spots)
+    let band = view == ALONG && !binary && !worded && flow < FLOWS
+    let about = if view == TOGETHER { "How many rows of ${site.name} fall at each level, against data sets simulated from the fit" } else { "Simulated ranges and data for ${site.name} along $x_name" }
+    let unit = if !binary { "" } else if view == FORESEEN { "chance" } else if worded { "group" } else { x_name.clone() }
+    let charts = ""
+    for k in 0..parts.len() {
+        let (body, marks) = if view == TOGETHER { stepped(parts[k], r, each, whole) } else { spotted(parts[k], r, band, amber, unit) }
+        // Where the data would be if the model expected exactly what happened.
+        let even = if view == FORESEEN { "<path class=\"even\" d=\"M${point(0.0, 300.0 - 300.0 * r.y(r.x0))}L${point(600.0, 300.0 - 300.0 * r.y(r.x1))}\"/>" } else { "" }
+        let title = if many { ", ${titles[k]}" } else { "" }
+        let chart = legible(framed("$even$body", x_name, y_name, x_ends.clone(), y_ends.clone(), "$about$title"), [r.x0, r.x1, r.y0, r.y1], marks)
+        charts.push(if many { "<div><h4>${escape(titles[k])}</h4>$chart</div>" } else { chart })
+    }
+    if many { charts = "<div class=\"split\">$charts</div>" }
+    let wanted = "${nearest(0.94 * seen.to_f64())}${if whole || binary || view == TOGETHER { " or more" } else { "" }}"
+    let what = if view == TOGETHER { "The data is inside the band at $inside of $seen steps." } else if binary { "The share of ones is inside the model's range for $inside of $seen groups of rows." } else { "$inside of $seen points fall inside their own 94% range." }
+    let told = "$what If the model is right, expect about $wanted.${if amber { " More miss than luck allows, so the model gets something wrong here." } else { "" }}"
+    if many { told.push(" Every chart has the same axes: ${escape(x_name)} from ${x_ends.0} to ${x_ends.1}, and ${escape(y_name)} from ${y_ends.0} to ${y_ends.1}.") }
+    if site.values.len() > rows.len() { told.push(" Drawn for ${rows.len()} of ${site.values.len()} rows.") }
+    let data = if view == TOGETHER { "<i class=\"data thin\"></i>how many rows there are" } else if binary { "<i class=\"data\"></i>share that were 1" } else { "<i class=\"data\"></i>what happened" }
+    let ahead = if blank > 0 && view != TOGETHER && !binary { "<span><i class=\"blank\"></i>blank rows, predicted</span>" } else { "" }
+    let key = "<p class=\"key\"><span>$data</span><span><i class=\"reach\"></i>94% range from the model</span><span><i class=\"inner\"></i>middle half of it</span>$ahead</p>"
+    let why = if asked != BEST { "" } else if view == TOGETHER { "The model expects much the same of every row, so the rows are counted together." } else if view == FORESEEN && binary && mean_sd(xs).1 < 0.03 { "The model gives every row about the same chance. Draw it by a column to see whether that holds." } else if binary { "A single row is only ever 0 or 1, so rows are put in groups and counted." } else if view == FORESEEN { "No one column sets the outcome by itself, so rows run from the lowest prediction to the highest." } else { "" }
+    .Some(Drawing { view, binary, charts, key, told, why: why.clone() })
+}
+
+/// A small drawing of what to look for. It stands for no data.
+priv fn sketch(inner: str, name: str, words: str) -> str {
+    "<div class=\"sketch\"><svg viewBox=\"0 0 160 70\" aria-hidden=\"true\">$inner</svg><p><b>$name</b> $words</p></div>"
+}
+
+const STEPS_GOOD: str = "<path class=\"reach\" d=\"M4 54H20V42H36V16H52V6H68V16H84V38H100V48H116V38H132V28H144V50H156V66H144V46H132V56H116V64H100V56H84V34H68V22H52V34H36V58H20V66H4Z\"/><path class=\"found\" d=\"M4 62H20V50H36V24H52V14H68V26H84V44H100V58H116V48H132V36H144V60H156\"/>"
+const STEPS_BAD: str = "<path class=\"reach\" d=\"M4 56H20V48H36V36H52V26H68V20H100V26H116V36H132V48H144V56H156V66H144V62H132V52H116V42H100V36H68V42H52V52H36V62H20V66H4Z\"/><path class=\"found\" d=\"M4 62H20V44H36V10H52V14H68V50H84V60H100V46H116V28H132V34H144V60H156\"/>"
+const EVEN_GOOD: str = "<path class=\"even\" d=\"M4 68L156 4\"/><path class=\"bars\" d=\"M20 70V50M48 62V36M76 50V26M104 38V12M132 26V4\"/><path class=\"speck\" d=\"M20 57h0M48 52h0M76 34h0M104 28h0M132 12h0\"/>"
+const EVEN_BAD: str = "<path class=\"even\" d=\"M4 68L156 4\"/><path class=\"bars\" d=\"M20 70V50M48 62V36M76 50V26M104 38V12M132 26V4\"/><path class=\"speck\" d=\"M48 42h0M76 37h0M104 34h0\"/><path class=\"speck odd\" d=\"M20 40h0M132 34h0\"/>"
+const SHARE_GOOD: str = "<path class=\"bars\" d=\"M20 68V46M48 60V38M76 50V26M104 36V14M132 28V8\"/><path class=\"speck\" d=\"M20 55h0M48 51h0M76 35h0M104 27h0M132 15h0\"/>"
+const SHARE_BAD: str = "<path class=\"bars\" d=\"M20 48V26M48 48V26M76 48V26M104 48V26M132 48V26\"/><path class=\"speck\" d=\"M48 44h0M76 35h0M104 29h0\"/><path class=\"speck odd\" d=\"M20 60h0M132 12h0\"/>"
+const ALONG_GOOD: str = "<path class=\"reach\" d=\"M4 40C50 40 70 4 156 4V30C80 30 50 68 4 68Z\"/><path class=\"speck\" d=\"M14 52h0M30 60h0M46 42h0M62 44h0M78 24h0M94 30h0M110 14h0M128 23h0M146 12h0\"/>"
+const ALONG_BAD: str = "<path class=\"reach\" d=\"M4 22H156V50H4Z\"/><path class=\"speck\" d=\"M30 46h0M62 30h0M78 25h0M110 29h0M128 42h0\"/><path class=\"speck odd\" d=\"M14 62h0M46 14h0M94 12h0M146 60h0\"/>"
+
+/// What a good fit and a bad one look like, drawn this way.
+priv fn Drawing.reading(d: Drawing) -> str {
+    let (how, good, right, bad, wrong) = if d.view == TOGETHER {
+        ("The white line counts how many rows fall at each level. The red band is where that count lands in data sets simulated from the fit. Single rows aren't drawn, because the model hardly tells them apart. If a column does matter and the model leaves it out, this picture can't show it, so draw the fit along that column too.", STEPS_GOOD, "The line stays in the band, peaks and all.", STEPS_BAD, "The line has a peak or a gap that the band doesn't.")
+    } else if d.view == FORESEEN && d.binary {
+        ("Rows are grouped by the chance the model gives them. Each white dot is the share of a group that turned out to be 1, and the red bar is where the model expects that share. Where it says 70%, about 70% should be 1, which is the thin diagonal.", EVEN_GOOD, "The dots climb with the diagonal and stay on their bars.", EVEN_BAD, "The dots climb less steeply, or more, and leave their bars.")
+    } else if d.view == FORESEEN {
+        ("Each row sits at the value the model expects, with its range as a red bar and what happened as a white dot. The thin diagonal is where the two agree.", EVEN_GOOD, "The dots scatter evenly around the diagonal, on their bars.", EVEN_BAD, "The dots bend away from the diagonal and leave their bars.")
+    } else if d.binary {
+        ("Each white dot is the share of a group of rows that turned out to be 1. The red bar is where the model expects that share to be.", SHARE_GOOD, "The dots follow the bars up and down.", SHARE_BAD, "The dots go somewhere that the bars don't.")
+    } else {
+        ("Each white dot is a row of the data. The red behind it is where the model expects rows like that one, and the bright part holds the middle half.", ALONG_GOOD, "The red follows the dots, and they are spread all through it.", ALONG_BAD, "The dots make a shape that the red doesn't.")
+    }
+    let odd = if d.view == TOGETHER { "" } else { " They turn amber when there are more than luck allows, or when one is very far out." }
+    "<details class=\"reading\"><summary>How to read this</summary><p>$how</p><div class=\"sketches\">${sketch(good, "A good fit.", right)}${sketch(bad, "A bad fit.", wrong)}</div><p>A 94% range is meant to miss about 6 times in 100, so a few misses are normal.$odd The fit has already seen this data, so a good picture is only weak evidence for the model. A bad one is strong evidence against it.</p></details>"
+}
+
+/// Ways to draw it, as buttons.
+priv fn App.ways(a: App, d: Drawing) -> str {
+    let (_, x_name, _) = a.axis(a.fit_x)
+    let out = ""
+    for v in [TOGETHER, ALONG, FORESEEN] {
+        if v == TOGETHER && d.binary { continue }
+        let name = if v == TOGETHER { "All rows together" } else if v == ALONG { "${if d.binary { "By" } else { "Along" }} ${escape(x_name)}" } else if d.binary { "By predicted chance" } else { "Against the prediction" }
+        out.push("<button type=\"button\" id=\"way$v\" data-act=\"fit-view\" data-n=\"$v\" aria-pressed=\"${v == d.view}\">$name</button>")
+    }
+    "<div class=\"views\" role=\"group\" aria-label=\"Ways to draw the fit\">$out</div>"
+}
+
+priv fn Drawing.page(d: Drawing) -> str {
+    let why = if d.why.len() > 0 { "<p class=\"note\">${d.why}</p>" } else { "" }
+    "$why${d.key}${d.charts}<p class=\"note\">${d.told}</p>${d.reading()}"
+}
+
+/// Where each row's simulated outcomes fall, with the data on top.
+pub fn App.fitted(a: App) -> str {
+    if a.sketched(a.fit_view) is .Some(d) {
+        let count = std.num.min(a.sites.len(), ppl.FITTED)
+        let sites = ""
+        for k in 0..count { if a.sites[k].source.len() == 0 { sites.push(option(k, a.sites[k].name, k == a.fit_site)) } }
+        let which = if count > 1 { "<label>Show <select id=\"fit-site\" data-act=\"fit-site\">$sites</select></label> " } else { "" }
+        let groups = ""
+        for i in 0..a.table.columns.len() { if a.splits(i) { groups.push(option(i, a.table.columns[i].name, i == a.fit_by)) } }
+        let split = if groups.len() > 0 { " <label>A chart for each <select id=\"fit-by\" data-act=\"fit-by\">${option(ROW_ORDER, "nothing, just one", a.fit_by == ROW_ORDER)}$groups</select></label>" } else { "" }
+        return "<h2>The fit over the data</h2>${a.ways(d)}<p class=\"picks\">$which<label>Along <select id=\"fit-x\" data-act=\"fit-x\">${a.columns_for(a.fit_x, true)}</select></label>$split</p>${d.page()}"
+    }
+    ""
+}
+
+/// The fit over the data for the page of examples: the ways to draw it, without the lab's menus.
+pub fn App.plain_fit(a: App) -> str {
+    if a.sketched(a.fit_view) is .Some(d) {
+        let page = std.text.replace(d.page(), " tabindex=\"0\"", "").clone()
+        return "${a.ways(d)}${std.text.replace(page, "<details class=\"reading\">", "<details class=\"reading\" open>")}"
+    }
+    ""
+}
+
+/// One chart along a column, for a lesson that has its own words for it.
+pub fn App.only_figure(a: App) -> str {
+    if a.sketched(ALONG) is .Some(d) {
+        // There is nothing to point at here, so it needn't be reached with the keyboard.
+        return "${std.text.replace(d.charts, " tabindex=\"0\"", "")}<p class=\"note\">White dots are the data. Red is the range where the model expects 94% of weeks like that one, and the bright part holds half of them. A few dots outside are normal. They turn amber when there are more than luck allows.</p>"
+    }
+    ""
+}

@@ -1,0 +1,89 @@
+/// Four chains drawn as they run, warm-up and all, with R-hat worked out again as they go.
+namespace lab.chains
+
+const CHAINS: u64 = 4
+const PRACTICE: u64 = 120
+const KEPT: u64 = 300
+/// Two places that are equally likely, with nothing between them.
+const SPLIT: str = "level ~ mixture([0.5, 0.5], normal(-8, 1), normal(8, 1))\ny ~ normal(0, 1)\n"
+
+pub struct Chains {
+    m: Vec<ppl.Model>
+    runs: Vec<ppl.nuts.Sampler>
+    /// Every place of the first unknown, chain by chain.
+    pub seen: Vec<Vec<f64>>
+    low: f64
+    high: f64
+}
+
+pub fn start(split: bool) -> Chains {
+    let (src, csv) = if split { (SPLIT, "y\n0\n") } else { (lab.lessons.HILL, lab.lessons.hill_data()) }
+    let out = Chains { m: [], runs: [], seen: [], low: if split { -12.0 } else { -5.0 }, high: if split { 12.0 } else { 75.0 } }
+    let made = try { Option.Some<ppl.Model>(ppl.compile(src, csv)?) } catch { ppl.Bad { .. } => Option.None<ppl.Model> }
+    let .Some(m) = made else { return out }
+    for c in 1..=CHAINS {
+        if ppl.nuts.start(mut m, ppl.nuts.Settings { seed: c * 7919, warmup: PRACTICE, draws: KEPT }) is .Some(s) {
+            out.seen.push([s.place()[0]])
+            out.runs.push(s.clone())
+        }
+    }
+    out.m.push(move m)
+    out
+}
+
+/// One more transition for every chain. Returns whether there are more to come.
+pub fn Chains.tick(mut c: Chains) -> bool {
+    let more = false
+    for i in 0..c.runs.len() {
+        if c.runs[i].advance(mut c.m[0]) {
+            c.seen[i].push(c.runs[i].place()[0])
+            more = c.runs[i].done < PRACTICE + KEPT || more
+        }
+    }
+    more
+}
+
+/// R-hat of what has been kept so far, or nothing while there is too little to tell.
+pub fn Chains.rhat(c: Chains) -> Option<f64> {
+    let all: Vec<f64> = []
+    for xs in c.seen {
+        if xs.len() < PRACTICE + 21 { return .None }
+        for i in PRACTICE + 1..xs.len() { all.push(xs[i]) }
+    }
+    if all.len() == 0 { return .None }
+    .Some(ppl.diagnose.summarize(all, CHAINS).rhat)
+}
+
+pub fn Chains.line(c: Chains, i: u64) -> str {
+    let d = ""
+    if i >= c.seen.len() { return d }
+    for t in 0..c.seen[i].len() {
+        let up = std.f64.clamp((c.seen[i][t] - c.low) / (c.high - c.low), 0.0, 1.0)
+        d.push("${if t == 0 { "M" } else { "L" }}${lab.app.point(600.0 * t.to_f64() / (PRACTICE + KEPT).to_f64(), 300.0 - 300.0 * up)}")
+    }
+    d
+}
+
+pub fn Chains.words(c: Chains) -> str {
+    let n = if c.seen.len() == 0 { 0u64 } else { c.seen[0].len() - 1 }
+    if n <= PRACTICE { return "Warming up, step $n of $PRACTICE. These are thrown away." }
+    let kept = (n - PRACTICE) * CHAINS
+    match c.rhat() {
+        .None => "$kept draws kept. Too few to compare yet.",
+        .Some(r) => "$kept draws kept. <b class=\"${if r < 1.01 { "good" } else { "bad" }}\">R-hat ${std.text.fmt_f64_fixed(r, 3)}.</b> ${if r < 1.01 { "The chains tell the same story." } else if r < 1.1 { "Close, and not there yet." } else { "The chains disagree, so no number from them can be trusted." }}",
+    }
+}
+
+test "four chains that can meet do, and four that can't are caught" {
+    for split in [false, true] {
+        let c = start(split)
+        assert c.runs.len() == 4 && c.rhat().is_none()
+        while c.tick() {}
+        for xs in c.seen { assert xs.len() == PRACTICE + KEPT + 1 }
+        let .Some(r) = c.rhat() else { assert false }
+        if split { assert r > 1.5 } else { assert r < 1.01 }
+        assert !std.text.contains(c.words(), "NaN") && std.text.contains(c.words(), if split { "disagree" } else { "same story" })
+        for i in 0..4u64 { assert std.text.split(c.line(i), "L").len() == PRACTICE + KEPT + 1 }
+        assert c.line(9) == ""
+    }
+}

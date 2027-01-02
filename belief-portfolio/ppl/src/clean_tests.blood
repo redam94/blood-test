@@ -1,0 +1,381 @@
+namespace ppl
+
+/// The cleaned table as text, or what went wrong.
+priv fn cleaned(raw: str, steps: [str]) -> str {
+    let c = prepare(raw, steps, 1000)
+    if c.trouble.len() > 0 { "${c.done.len()}: ${c.trouble}" } else { c.sheet.csv() }
+}
+
+priv fn trouble(raw: str, step: str) -> str { prepare(raw, [step.clone()], 9).trouble }
+
+test "no steps leave every cell alone" {
+    assert cleaned("a,b\n1,x\n,NA\n", []) == "a,b\n1,x\n,NA\n"
+}
+
+test "a column of blanks alone survives being written" {
+    assert cleaned("a\n1\n\"\"\n3\n", []) == "a\n1\n\"\"\n3\n"
+}
+
+test "rename, drop and keep columns" {
+    assert cleaned("a,b,c\n1,2,3\n", ["rename a to z", "drop b"]) == "z,c\n1,3\n"
+}
+
+test "keep columns keeps their order" {
+    assert cleaned("a,b,c\n1,2,3\n", ["keep columns c, a"]) == "a,c\n1,3\n"
+}
+
+test "a blank never passes a test, kept or removed" {
+    assert cleaned("a\n1\n5\nNA\n", ["keep rows where a > 2"]) == "a\n5\n"
+}
+
+test "removing by a test leaves blanks in" {
+    assert cleaned("a\n1\n5\nNA\n", ["remove rows where a > 2"]) == "a\n1\nNA\n"
+}
+
+test "text and numbers in one test" {
+    assert cleaned("s,a\nnorth,1\nsouth,2\nnorth,3\n", ["keep rows where s = \"north\" and not a = 1"]) == "s,a\nnorth,3\n"
+}
+
+test "rows with blanks in some columns" {
+    assert cleaned("a,b\n1,\n,2\n3,4\n", ["remove rows with blanks in a"]) == "a,b\n1,\n3,4\n"
+}
+
+test "rows with blanks anywhere" {
+    assert cleaned("a,b\n1,\n,2\n3,4\n", ["remove rows with blanks"]) == "a,b\n3,4\n"
+}
+
+test "copies of a row" {
+    assert cleaned("a,b\n1,2\n1,2\n1,3\n", ["remove duplicate rows"]) == "a,b\n1,2\n1,3\n"
+}
+
+test "the first of each" {
+    assert cleaned("a,b\n1,2\n1,2\n2,3\n", ["remove repeats of a"]) == "a,b\n1,2\n2,3\n"
+}
+
+test "codes for nothing match however they are written" {
+    assert cleaned("a,b\n-999,x\n-999.0,y\n2,-999\n", ["treat -999 as blank in a"]) == "a,b\n,x\n,y\n2,-999\n"
+}
+
+test "replace one value" {
+    assert cleaned("s\nN\nnorth\n", ["replace N with north in s"]) == "s\nnorth\nnorth\n"
+}
+
+test "one spelling, the commonest" {
+    assert cleaned("s\nNorth\nnorth \n North\nSouth\n", ["tidy s"]) == "s\nNorth\nNorth\nNorth\nSouth\n"
+}
+
+test "money, thousands, percent and brackets" {
+    assert cleaned("a\n\"$1,200\"\n12%\n(5)\n7\n", ["read a as number"]) == "a\n1200\n0.12\n-5\n7\n"
+}
+
+test "decimal commas" {
+    assert cleaned("a;b\n1,5;x\n1.234,5;y\n", ["read a as number with decimal comma"]) == "a,b\n1.5,x\n1234.5,y\n"
+}
+
+test "dates with the month in words" {
+    assert cleaned("d\n3 Mar 2024\n\"March 4, 2024\"\n", ["read d as date"]) == "d\n2024-03-03\n2024-03-04\n"
+}
+
+test "dates that only fit one way" {
+    assert cleaned("d\n13/02/2024\n01/03/2024\n", ["read d as date"]) == "d\n2024-02-13\n2024-03-01\n"
+}
+
+test "days, months and weekdays" {
+    assert cleaned("d\n2024-02-28\n2024-03-01\n", ["n = days(d)", "m = month(d)", "w = weekday(d)"]) == "d,n,m,w\n2024-02-28,0,2,3\n2024-03-01,2,3,5\n"
+}
+
+test "fill with the mean, the middle, a value" {
+    assert cleaned("a,b,c\n1,1,\n,,x\n3,9,\n", ["fill blanks in a with mean", "fill blanks in b with median", "fill blanks in c with none"]) == "a,b,c\n1,1,none\n2,5,x\n3,9,none\n"
+}
+
+test "fill with the row before, not the first" {
+    assert cleaned("a\n\"\"\n4\n\"\"\n", ["fill blanks in a with previous"]) == "a\n\"\"\n4\n4\n"
+}
+
+test "fill with the most common" {
+    assert cleaned("s,k\nx,1\nx,2\ny,3\n,4\n", ["fill blanks in s with most common"]) == "s,k\nx,1\nx,2\ny,3\nx,4\n"
+}
+
+test "limits" {
+    assert cleaned("a\n1\n50\n-7\n", ["limit a between 0 and 10"]) == "a\n1\n10\n0\n"
+}
+
+test "rare values together" {
+    assert cleaned("s\na\na\nb\nc\n", ["merge rare values of s under 2 as other"]) == "s\na\na\nother\nother\n"
+}
+
+test "sort puts blanks last either way" {
+    assert cleaned("a,b\n2,x\n,y\n10,z\n", ["sort by a descending"]) == "a,b\n10,z\n2,x\n,y\n"
+}
+
+test "sort by two keeps ties in order" {
+    assert cleaned("s,a,i\nb,1,1\na,2,2\na,1,3\nb,1,4\n", ["sort by s, a"]) == "s,a,i\na,1,3\na,2,2\nb,1,1\nb,1,4\n"
+}
+
+test "sums for each group" {
+    assert cleaned("s,a\nx,1\ny,2\nx,3\n", ["summarise by s: total = sum(a), rows = count()"]) == "s,total,rows\nx,4,2\ny,2,1\n"
+}
+
+test "wide to long" {
+    assert cleaned("w,tv,radio\n1,5,6\n2,7,8\n", ["stack tv, radio into channel, spend"]) == "w,channel,spend\n1,tv,5\n1,radio,6\n2,tv,7\n2,radio,8\n"
+}
+
+test "a formula keeps blanks blank" {
+    assert cleaned("a\n1\n\"\"\n", ["b = a * 2 + 1"]) == "a,b\n1,3\n,\n"
+}
+
+test "powers bind before a minus" {
+    assert cleaned("a\n3\n", ["b = -a^2", "c = 2^3^2"]) == "a,b,c\n3,-9,512\n"
+}
+
+test "lag starts again in each group" {
+    assert cleaned("g,a\nx,1\ny,2\nx,3\ny,4\n", ["p = lag(a, 1, g)"]) == "g,a,p\nx,1,\ny,2,\nx,3,1\ny,4,2\n"
+}
+
+test "a mean of the group, and the smaller of two" {
+    assert cleaned("g,a\nx,1\nx,3\ny,5\n", ["m = mean(a, g)", "k = min(a, 2)"]) == "g,a,m,k\nx,1,2,1\nx,3,2,2\ny,5,5,2\n"
+}
+
+test "if and contains" {
+    assert cleaned("s\nred car\nbus\n", ["r = if(contains(s, \"car\"), 1, 0)"]) == "s,r\nred car,1\nbus,0\n"
+}
+
+test "titles above the header" {
+    assert cleaned("My export\n\na,b\n1,2\n", ["skip first 2 lines"]) == "a,b\n1,2\n"
+}
+
+test "short rows and repeated names" {
+    assert cleaned("a,a,\n1,2\n", ["pad short rows", "number repeated names"]) == "a,a_2,column_3\n1,2,\n"
+}
+
+test "new lines inside quotes" {
+    assert cleaned("a,b\n\"x\ny\",2\n", []) == "a,b\nx y,2\n"
+}
+
+test "a step says what it changed" {
+    let c = prepare("a\n-999\n5\n7\n", ["treat -999 as blank in a", "remove rows with blanks"], 9)
+    assert c.done[0].cells == 1 && c.done[0].blanked == 1 && c.done[0].rows_after == 3
+    assert c.done[1].rows_before == 3 && c.done[1].rows_after == 2
+    assert c.sheet.from == [2, 3]
+}
+
+test "a step that can't run stops the ones after it" {
+    let c = prepare("a,b\n1,2\n", ["drop b", "c = b + 1", "d = a"], 9)
+    assert c.done.len() == 1
+    assert c.trouble == "There is no column called b at this point."
+}
+
+test "troubles say what to do" {
+    let raw = "price,s,d\n1,x,01/02/2024\n2,y,03/04/2024\n"
+    assert trouble(raw, "drop prise").contains("Did you mean price?")
+    assert trouble(raw, "read d as date").contains("day first")
+    assert trouble(raw, "read s as number") == "\"x\", in row 1 of the original, isn't a number I can read. Treat it as blank or correct it first."
+    assert trouble(raw, "keep rows where price > 99") == "This would leave no rows."
+    assert trouble(raw, "keep rows where s > 1").contains("text")
+    assert trouble(raw, "b = price +") == "The formula stops too early."
+    assert trouble(raw, "b = medain(price)").contains("median")
+    assert trouble(raw, "rename s to d") == "There is already a column called d."
+    assert trouble(raw, "dorp s").contains("drop")
+    assert trouble("a,a\n1,2\n", "b = a").contains("number repeated names")
+}
+
+test "steps that are switched off are left out" { assert live_steps("drop a\n# drop b\n\n sort by c ") == ["drop a", "sort by c"] }
+
+test "numbers people write" {
+    let pairs: Vec<(str, f64)> = [("1,234,567", 1234567.0), ("€5", 5.0), ("5 €", 5.0), ("£1.50", 1.5), ("-3", -3.0), ("-$4", -4.0), ("1 234", 1234.0), ("50 %", 0.5), ("1.2e5", 120000.0)]
+    for (s, want) in pairs { assert number_written(s, false) == want }
+    for s in ["1,23", "12,34,567", "abc", "", "1.2.3", "$", "3 apples", "12a", "1,2345"] { assert std.f64.is_nan(number_written(s, false)) }
+}
+
+test "dates that don't exist aren't dates" {
+    for s in ["30/02/2024", "2023-02-29", "13/13/2024", "2024-3", "hello", "12345678", "1.5.2"] { assert date_in(s, true).is_none() }
+    assert date_in("2024-02-29T10:30:00", false) == .Some((2024, 2, 29))
+    assert day_number(1970, 1, 1) == 0.0 && day_number(2000, 3, 1) == 11017.0
+    assert weekday(0.0) == 4.0
+}
+
+test "every trouble found comes with steps that run and that settle it" {
+    let raw = "id,price,region,seen,code,same,big,when,old\n" 
+    let rows = ""
+    for i in 0..30 { rows.push("k$i,\"$1,${100 + i}\",${if i % 3 == 0 { "North" } else if i % 3 == 1 { "north" } else { "south" }},${if i == 4 { "unknown" } else if i % 2 == 0 { "yes" } else { "no" }},${if i == 7 { "-999" } else { "${i % 9}" }},z,${i + 3}000000,2024-01-${two((i + 1).to_i64())},${if i < 13 { "${i + 1}/01/2024" } else { "${i + 1}/01/2024" }}\n") }
+    let c = prepare("$raw$rows", [], 9)
+    assert c.trouble == ""
+    let found = c.sheet.concerns()
+    let seen = ""
+    for f in found {
+        seen.push(" ${if f.column < c.sheet.names.len() { c.sheet.names[f.column] } else { "table" }}")
+        for (_, step) in f.cures {
+            let after = prepare("$raw$rows", [step.clone()], 9)
+            assert after.trouble == ""
+            for g in after.sheet.concerns() { assert g.message != f.message || g.cures.len() > 1 }
+        }
+    }
+    assert seen == " id price region seen code same big when old"
+}
+
+test "a clean table has nothing to report" { assert prepare("y,x,g\n1.5,2,a\n2.5,4,b\n3.1,5,a\n4,7,b\n", [], 9).sheet.concerns().len() == 0 }
+
+test "what is written is read back the same" {
+    let words = ["", "a", " b ", "x,y", "he said \"hi\"", "NA", "-0.1", "1e-7", "3", "é", "tab\there", "''", "\"", "#", "0.30000000000000004"]
+    let seed: u64 = 7
+    for round in 0..400 {
+        let (n, k) = (1 + round % 5, 1 + round % 4)
+        let s = Sheet { names: [], cells: [], from: [] }
+        for j in 0..k {
+            s.names.push("c$j")
+            let col: Vec<str> = []
+            for _ in 0..n {
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                col.push(cell(words[(seed / 65536) % words.len()]))
+            }
+            s.cells.push(move col)
+        }
+        for i in 0..n { s.from.push(i + 1) }
+        let t = Table.parse(s.csv())?
+        assert t.rows == n && t.columns.len() == k
+        for j in 0..k { assert t.columns[j].text == s.cells[j] }
+        assert prepare(s.csv(), [], 9).sheet.cells == s.cells
+    }
+}
+
+test "numbers written by a formula come back bit for bit" {
+    let xs: Vec<f64> = [0.1, 1.0 / 3.0, 1e300, 5e-324, -2.5e-10, 123456789012345678.0, 1e15, -0.0]
+    for x in xs { assert number_in(written(x)) == x }
+}
+
+test "a quote inside a cell is only a quote" { assert cleaned("a,b\n5\" pipe,2\n6,3\n", []) == "a,b\n\"5\"\" pipe\",2\n6,3\n" }
+
+test "names with marks get a shorter one to take" {
+    let c = prepare("Sales ($),_x,Week of\n1,2,3\n2,4,5\n", [], 9)
+    let found = c.sheet.concerns()
+    assert found.len() == 1 && found[0].cures[0].1 == "rename Sales____ to Sales"
+}
+
+test "a table that can't be read says what would help" {
+    assert first_aid("a,b\n1\n2,3\n") == [("Fill short rows with blanks", "pad short rows")]
+    assert first_aid("Made by hand\na,b\n1,2\n")[0].1 == "skip first 1 lines"
+    assert first_aid("a,b\n1,2\n").len() == 0
+}
+
+/// The next number below n.
+priv fn dice(mut seed: u64, n: u64) -> u64 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    (seed / 65536) % n
+}
+
+/// A step that could be typed, with its blanks filled in at random.
+priv fn some_step(mut seed: u64) -> str {
+    let shapes = ["keep rows where N < V", "keep rows where N is not blank or S = \"x\"", "remove rows where N > V and S = W", "remove rows with blanks", "remove rows with blanks in N", "remove duplicate rows", "remove repeats of S", "treat V as blank", "treat W as blank in S", "replace V with 7 in N", "replace W with \"q, \"\"r\" in S", "tidy S", "fill blanks in N with mean", "fill blanks in N with median", "fill blanks in S with most common", "fill blanks in N with previous", "fill blanks in N with V", "limit N between V and 9", "merge rare values of S under 2 as other", "sort by N", "sort by S descending", "read N as number", "read d as date", "read d as date day first", "e = N + V * N", "e = N / N", "e = log(N)", "e = lag(N)", "e = if(N > V, 1, 0)", "e = mean(N, S)", "b = -N ^ 2", "rename N to f", "drop S", "keep columns N, S", "summarise by S: m = sum(N), k = count()", "stack a, b into which, value", "sort by S, N descending", "sort by N descending, S", "spread N by S", "join side by S", "join side by N = k only matches", "add rows of side"]
+    let step = shapes[dice(mut seed, shapes.len())].clone()
+    let n = ["a", "b"][dice(mut seed, 2)]
+    let v = ["0", "2", "-4", "0.5", "1e300", "100"][dice(mut seed, 6)]
+    let w = ["\"x\"", "\"y\"", "\"\"", "\"é\""][dice(mut seed, 4)]
+    let words: Vec<str> = []
+    for p in std.text.split(step, " ") {
+        words.push(std.text.replace(std.text.replace(std.text.replace(std.text.replace(p, "N", n), "V", v), "S", "s"), "W", w))
+    }
+    std.text.join(words, " ")
+}
+
+test "steps in any order leave a table that reads back the same" {
+    let raw = "a,b,s,d\n1,,x,2024-01-02\n2,5,\"y, z\",2024-03-04\n,1e300,x,\n-4,0,,2023-12-31\n2,5,\"y, z\",2024-03-04\n7,3,é,2024-02-29\n"
+    let seed: u64 = 11
+    let ran: u64 = 0
+    let side = [Other { name: "side", sheet: prepare("s,k,a\nx,2,1\n\"y, z\",7,\né,5,\"q, \"\"r\"\n", [], 0).sheet }]
+    let brought: u64 = 0
+    for _ in 0..6000 {
+        let steps: Vec<str> = []
+        for _ in 0..1 + dice(mut seed, 4) { steps.push(some_step(mut seed)) }
+        let c = prepare_with(raw, steps, 9, side)
+        for s in steps { if c.trouble.len() == 0 && (s.starts_with("join") || s.starts_with("add") || s.starts_with("spread")) { brought += 1 } }
+        let whole = c.trouble.len() == 0
+        // The page shows the table as it was before the step that stopped.
+        let upto = c.done.len()
+        if !whole { c = prepare_with(raw, steps, upto, side) }
+        assert c.trouble == ""
+        let t = try { Table.parse(c.sheet.csv())? } catch { Bad { message, .. } => {
+            assert "$message | ${std.text.join(steps, " ; ")} | ${c.trouble}" == ""
+            Table { columns: [], rows: 0 }
+        } }
+        assert t.rows == c.sheet.from.len() && t.columns.len() == c.sheet.names.len()
+        for k in 0..t.columns.len() {
+            assert t.columns[k].name == c.sheet.names[k]
+            assert t.columns[k].text == c.sheet.cells[k]
+        }
+        let _ = c.sheet.concerns()
+        // Working it out again gives the same table.
+        assert prepare_with(raw, steps, upto, side).sheet.csv() == c.sheet.csv()
+        if whole { ran += 1 }
+    }
+    assert ran > 3000 && brought > 500
+}
+
+/// Words in no order at all are refused with a reason, and never trap.
+test "nonsense is refused, not run" {
+    let bits = ["keep", "rows", "where", "a", "b", "(", ")", ",", "\"x\"", "1", "-", "1e308", "and", "not", "is", "blank", "with", "in", "by", "mean", "as", "number", "summarise", ":", "sum", "=", "lag", "if", "/", "^", "between", "'", "é"]
+    let heads = ["", "keep rows where", "c =", "b =", "fill blanks in", "read", "summarise by", "stack", "limit", "treat", "replace", "sort by"]
+    let seed: u64 = 5
+    for _ in 0..6000 {
+        let words: Vec<str> = [heads[dice(mut seed, heads.len())].clone()]
+        for _ in 0..dice(mut seed, 9) { words.push(bits[dice(mut seed, bits.len())].clone()) }
+        let c = prepare("a,b\n1,2\n3,\n", [std.text.join(words, " ")], 9)
+        assert c.trouble.len() > 0 || c.sheet.names.len() > 0
+    }
+}
+
+test "a quote that is never closed keeps to its own cell" {
+    let raw = "id,who\n1,Ann\n2,\"Bob\n3,Cy\n4,Di\n5,Ed\n"
+    let c = prepare(raw, ["z = id * 2"], 9)
+    assert c.trouble == "" && c.sheet.from.len() == 5 && c.done[0].cells == 5
+    assert c.sheet.cells[1][1] == "\"Bob" && c.sheet.cells[2][4] == "10"
+    // Also where the lines can't be read as they are.
+    let d = prepare("Title\nid,who\n1,\"Ann\n2,\"Lee, Jo\"\n3,Cy\n", ["skip first 1 lines"], 9)
+    assert d.trouble == "" && d.sheet.from.len() == 3 && d.sheet.cells[1][1] == "Lee, Jo"
+    // One that is closed may go over several lines.
+    let e = prepare("id,who\n1,\"Ann\nLee\"\n2,Cy\n", [], 9)
+    assert e.trouble == "" && e.sheet.cells[1][0] == "Ann Lee" && e.sheet.from.len() == 2
+}
+
+test "whatever a model could read, the steps start from the same cells" {
+    let bits = ["a", "1", ",", ",", "\"", "\"\"", "\n", "\n", " ", "é", "NA"]
+    let seed: u64 = 3
+    let read: u64 = 0
+    for _ in 0..8000 {
+        let raw = "x,y\n"
+        for _ in 0..dice(mut seed, 24) { raw.push(bits[dice(mut seed, bits.len())]) }
+        let t = try { Table.parse(raw)? } catch { Bad { .. } => { continue } }
+        read += 1
+        let c = prepare(raw, [], 9)
+        assert c.trouble == "" && c.sheet.from.len() == t.rows
+        for k in 0..2 { assert c.sheet.cells[k] == t.columns[k].text }
+    }
+    assert read > 200
+}
+
+test "merging rare values leaves every kind of blank alone" {
+    let c = prepare("code,y\n1,1\n1,2\n1,3\nNA,4\n2,5\nNA,6\n3,7\n,8\n", ["merge rare values of code under 3 as other"], 9)
+    assert c.sheet.cells[0] == ["1", "1", "1", "NA", "other", "NA", "other", ""]
+    assert c.done[0].cells == 2
+}
+
+test "a value on the edge of a bin starts that bin" {
+    let raw = "k,x\n"
+    for i in 1..201 { raw.push("$i,${written(i.to_f64() / 20.0)}\n") }
+    let c = prepare(raw, ["a = bin(x, 0.05)", "b = bin(x, 0.1)", "c = bin(-x, 0.25)", "d = bin(x, 3)"], 9)
+    assert c.trouble == ""
+    for i in 0..200 {
+        let n = i + 1
+        assert c.sheet.cells[2][i] == c.sheet.cells[1][i]
+        assert c.sheet.cells[3][i] == written((n / 2).to_f64() / 10.0)
+        assert c.sheet.cells[4][i] == written(0.0 - ((n + 4) / 5).to_f64() / 4.0)
+        assert c.sheet.cells[5][i] == written((n / 60 * 3).to_f64())
+    }
+}
+
+test "half a test after or is refused" {
+    let raw = "x,skip\n5,1\n9,2\n7,3\n"
+    assert prepare(raw, ["keep rows where x = 5 or 9"], 9).trouble == "Write the whole test again after \"or\", as in x = 5 or x = 9."
+    assert prepare(raw, ["keep rows where x = 5 or 9 = x"], 9).sheet.from.len() == 2
+    assert prepare(raw, ["skip = skip * 2"], 9).sheet.cells[1][0] == "2"
+    assert prepare("a,b\nx,1\n,2\n", ["fill blanks in a with ${quoted("previous")}"], 9).sheet.cells[0][1] == "previous"
+}

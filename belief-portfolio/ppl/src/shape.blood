@@ -1,0 +1,289 @@
+/// The shape of a normal in many dimensions: a scale for each coordinate, then a few directions that
+/// are stretched or squeezed. The variance is D (I + U (L - I) U') D, with D the square root of the scales.
+///
+/// Learned from draws and their gradients together, as nutpie does (Seyboldt, Carlson and Carpenter
+/// 2026): for a normal posterior the two pin the shape down exactly.
+namespace ppl.shape
+
+/// Draws kept to learn from.
+pub const KEPT: u64 = 90
+/// Stretches between a half and 2 are left alone.
+const PLAIN: f64 = 2.0
+/// Keeps directions with nothing to say from dividing by zero.
+const RIDGE: f64 = 0.00001
+
+pub struct Shape {
+    pub scale: Vec<f64>
+    /// Unit vectors at right angles, one after another, with their stretches.
+    pub ways: Vec<f64> = []
+    pub stretch: Vec<f64> = []
+}
+
+/// Replace `v` by (I + U (f(L) - I) U') v, with f the square root if `half` and turned over if `under`.
+pub fn Shape.bend(s: Shape, mut v: Vec<f64>, half: bool, under: bool) {
+    let n = v.len()
+    for k in 0..s.stretch.len() {
+        let l = s.stretch[k]
+        if half { l = std.f64.sqrt(l) }
+        if under { l = 1.0 / l }
+        let along: f64 = 0.0
+        for i in 0..n { along += s.ways[k * n + i] * v[i] }
+        along *= l - 1.0
+        for i in 0..n { v[i] += along * s.ways[k * n + i] }
+    }
+}
+
+/// The variance times `p`.
+pub fn Shape.apply(s: Shape, p: [f64], mut out: Vec<f64>) {
+    for i in 0..p.len() { out[i] = std.f64.sqrt(s.scale[i]) * p[i] }
+    s.bend(mut out, false, false)
+    for i in 0..p.len() { out[i] *= std.f64.sqrt(s.scale[i]) }
+}
+
+/// p' (variance) p.
+pub fn Shape.energy(s: Shape, p: [f64]) -> f64 {
+    let n = p.len()
+    let out: f64 = 0.0
+    for i in 0..n { out += s.scale[i] * p[i] * p[i] }
+    for k in 0..s.stretch.len() {
+        let along: f64 = 0.0
+        for i in 0..n { along += s.ways[k * n + i] * std.f64.sqrt(s.scale[i]) * p[i] }
+        out += (s.stretch[k] - 1.0) * along * along
+    }
+    out
+}
+
+/// Eigenvalues, and eigenvectors as rows, of a symmetric matrix. Jacobi's method; `a` is used up.
+pub fn eigen(move a: Vec<f64>, n: u64) -> (Vec<f64>, Vec<f64>) {
+    let v = Vec.filled<f64>(n * n, 0.0)
+    for i in 0..n { v[i * n + i] = 1.0 }
+    for _ in 0..30 {
+        let off: f64 = 0.0
+        let all: f64 = 0.0
+        for i in 0..n {
+            for j in 0..n {
+                all += a[i * n + j] * a[i * n + j]
+                if i != j { off += a[i * n + j] * a[i * n + j] }
+            }
+        }
+        if !(off > 0.00000000000000000001 * all) { break }
+        for i in 0..n {
+            for j in i + 1..n {
+                let x = a[i * n + j]
+                if x == 0.0 { continue }
+                let turn = (a[j * n + j] - a[i * n + i]) / (2.0 * x)
+                let t = (if turn >= 0.0 { 1.0 } else { -1.0 }) / (std.f64.abs(turn) + std.f64.sqrt(turn * turn + 1.0))
+                let c = 1.0 / std.f64.sqrt(t * t + 1.0)
+                let s = t * c
+                for k in 0..n {
+                    let p = a[i * n + k]
+                    let q = a[j * n + k]
+                    a[i * n + k] = c * p - s * q
+                    a[j * n + k] = s * p + c * q
+                }
+                for k in 0..n {
+                    let p = a[k * n + i]
+                    let q = a[k * n + j]
+                    a[k * n + i] = c * p - s * q
+                    a[k * n + j] = s * p + c * q
+                }
+                for k in 0..n {
+                    let p = v[i * n + k]
+                    let q = v[j * n + k]
+                    v[i * n + k] = c * p - s * q
+                    v[j * n + k] = s * p + c * q
+                }
+            }
+        }
+    }
+    let values: Vec<f64> = []
+    for i in 0..n { values.push(a[i * n + i]) }
+    (values, v)
+}
+
+/// V' diag(f) V, with eigenvectors as rows.
+priv fn rebuilt(values: [f64], v: [f64], n: u64) -> Vec<f64> {
+    let out = Vec.filled<f64>(n * n, 0.0)
+    for k in 0..n {
+        for i in 0..n {
+            let x = values[k] * v[k * n + i]
+            for j in 0..n { out[i * n + j] += x * v[k * n + j] }
+        }
+    }
+    out
+}
+
+priv fn times(a: [f64], b: [f64], n: u64) -> Vec<f64> {
+    let out = Vec.filled<f64>(n * n, 0.0)
+    for i in 0..n {
+        for k in 0..n {
+            let x = a[i * n + k]
+            for j in 0..n { out[i * n + j] += x * b[k * n + j] }
+        }
+    }
+    out
+}
+
+/// Add the parts of `rows` not yet covered to a set of unit vectors at right angles.
+pub fn widen(mut basis: Vec<f64>, rows: [f64], n: u64) {
+    for r in 0..rows.len() / n {
+        let v: Vec<f64> = []
+        for i in 0..n { v.push(rows[r * n + i]) }
+        let size: f64 = 0.0
+        for x in v { size += x * x }
+        // Twice, since once leaves rounding behind.
+        for _ in 0..2 {
+            for k in 0..basis.len() / n {
+                let along: f64 = 0.0
+                for i in 0..n { along += basis[k * n + i] * v[i] }
+                for i in 0..n { v[i] -= along * basis[k * n + i] }
+            }
+        }
+        let left: f64 = 0.0
+        for x in v { left += x * x }
+        if basis.len() / n >= n || !(left > 0.0000000001 * size) { continue }
+        for x in v { basis.push(x / std.f64.sqrt(left)) }
+    }
+}
+
+/// What a shape says about draws it has not seen.
+pub struct Trial {
+    /// Only the directions that the unseen draws confirm.
+    pub shape: Shape
+    /// The most that any of them stretches or squeezes.
+    pub most: f64
+    /// How far the unseen draws and their gradients are from matching, with the directions and without. Zero is a perfect
+    /// match: for a normal posterior, scaled draws and scaled gradients cancel.
+    pub gap: f64
+    pub plain: f64
+}
+
+/// Learn a shape from the first part of the rows and try it on the rest. With few draws for many coordinates, most
+/// directions are noise, and each one costs time at every leap.
+pub fn proven(q: [f64], g: [f64], n: u64) -> Option<Trial> {
+    let m = q.len() / n
+    let cut = m * 6 / 10
+    let .Some(s) = learn(q[0..cut * n], g[0..cut * n], n) else { return .None }
+    let rest = m - cut
+    if rest < 10 { return .None }
+    let count = rest.to_f64()
+    let x = Vec.filled<f64>(rest * n, 0.0)
+    let y = Vec.filled<f64>(rest * n, 0.0)
+    for i in 0..n {
+        let d = std.f64.sqrt(s.scale[i])
+        let (a, b) = (0.0f64, 0.0f64)
+        for t in 0..rest {
+            a += q[(cut + t) * n + i] / count
+            b += g[(cut + t) * n + i] / count
+        }
+        for t in 0..rest {
+            x[t * n + i] = (q[(cut + t) * n + i] - a) / d
+            y[t * n + i] = (g[(cut + t) * n + i] - b) * d
+        }
+    }
+    let out = Trial { shape: Shape { scale: s.scale.clone() }, most: 1.0, gap: 0.0, plain: 0.0 }
+    for t in 0..rest * n { out.plain += (x[t] + y[t]) * (x[t] + y[t]) / count }
+    out.gap = out.plain
+    for k in 0..s.stretch.len() {
+        let (xx, yy, was, now) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+        let root = std.f64.sqrt(s.stretch[k])
+        for t in 0..rest {
+            let (a, b) = (0.0f64, 0.0f64)
+            for i in 0..n {
+                a += s.ways[k * n + i] * x[t * n + i]
+                b += s.ways[k * n + i] * y[t * n + i]
+            }
+            xx += a * a
+            yy += b * b
+            was += (a + b) * (a + b) / count
+            now += (a / root + b * root) * (a / root + b * root) / count
+        }
+        let seen = std.f64.sqrt(xx / yy)
+        let same = if s.stretch[k] > 1.0 { seen > PLAIN } else { seen < 1.0 / PLAIN }
+        if !same || !(now < was) { continue }
+        out.gap += now - was
+        out.most = std.f64.max(out.most, std.f64.max(s.stretch[k], 1.0 / s.stretch[k]))
+        out.shape.stretch.push(s.stretch[k])
+        for i in 0..n { out.shape.ways.push(s.ways[k * n + i]) }
+    }
+    .Some(out)
+}
+
+/// Learn a shape from rows of draws and their gradients. Nothing if they cannot say.
+pub fn learn(q: [f64], g: [f64], n: u64) -> Option<Shape> {
+    let m = q.len() / n
+    if m < 5 { return .None }
+    let count = m.to_f64()
+    let scale: Vec<f64> = []
+    let x = Vec.filled<f64>(m * n, 0.0)
+    let y = Vec.filled<f64>(m * n, 0.0)
+    for i in 0..n {
+        let (a, b, aa, bb) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+        for t in 0..m {
+            a += q[t * n + i] / count
+            b += g[t * n + i] / count
+        }
+        for t in 0..m {
+            aa += (q[t * n + i] - a) * (q[t * n + i] - a)
+            bb += (g[t * n + i] - b) * (g[t * n + i] - b)
+        }
+        let v = std.f64.sqrt(aa / bb)
+        if !std.f64.is_finite(v) || !(v > 0.0) { return .None }
+        v = std.f64.clamp(v, 0.000000000001, 1000000000000.0)
+        scale.push(v)
+        let d = std.f64.sqrt(v)
+        for t in 0..m {
+            x[t * n + i] = (q[t * n + i] - a) / d
+            y[t * n + i] = (g[t * n + i] - b) * d
+        }
+    }
+    let basis: Vec<f64> = []
+    widen(mut basis, x, n)
+    widen(mut basis, y, n)
+    let r = basis.len() / n
+    // Spread of each inside what they cover.
+    let sides: Vec<Vec<f64>> = []
+    for rows in [x, y] {
+        let c = Vec.filled<f64>(r * r, 0.0)
+        for t in 0..m {
+            let along: Vec<f64> = []
+            for k in 0..r {
+                let sum: f64 = 0.0
+                for i in 0..n { sum += basis[k * n + i] * rows[t * n + i] }
+                along.push(sum)
+            }
+            for i in 0..r {
+                for j in 0..r { c[i * r + j] += along[i] * along[j] / count }
+            }
+        }
+        for i in 0..r { c[i * r + i] += RIDGE }
+        sides.push(move c)
+    }
+    // The S with S G S = X, which lies halfway between the draws' spread and the gradients' turned over.
+    let (gv, gw) = eigen(sides[1].clone(), r)
+    let up: Vec<f64> = []
+    let down: Vec<f64> = []
+    for l in gv {
+        let root = std.f64.sqrt(std.f64.max(l, RIDGE))
+        up.push(root)
+        down.push(1.0 / root)
+    }
+    let g_up = rebuilt(up, gw, r)
+    let g_down = rebuilt(down, gw, r)
+    let (mv, mw) = eigen(times(times(g_up, sides[0], r), g_up, r), r)
+    let roots: Vec<f64> = []
+    for l in mv { roots.push(std.f64.sqrt(std.f64.max(l, 0.0))) }
+    let (sv, sw) = eigen(times(times(g_down, rebuilt(roots, mw, r), r), g_down, r), r)
+    let out = Shape { scale: move scale }
+    for k in 0..r {
+        if !std.f64.is_finite(sv[k]) { return .None }
+        if sv[k] < PLAIN && sv[k] > 1.0 / PLAIN { continue }
+        out.stretch.push(std.f64.clamp(sv[k], 0.00000001, 100000000.0))
+        for i in 0..n {
+            let sum: f64 = 0.0
+            for j in 0..r { sum += sw[k * r + j] * basis[j * n + i] }
+            out.ways.push(sum)
+        }
+    }
+    .Some(out)
+}

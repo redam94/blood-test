@@ -1,0 +1,1608 @@
+/// A model as a flat list of vector operations, with reverse-mode derivatives.
+///
+/// Every node holds one value or one value per row or group. A node is evaluated when it is added, so
+/// anything that depends on data alone is computed once and never again. Sampling reuses the same
+/// buffers and allocates nothing.
+namespace ppl.graph
+
+pub const NONE: u64 = 0xffffffff
+/// Added to a Gaussian process, relative to its variance, so that rounding cannot sink it.
+const SLIVER: f64 = 0.000001
+
+@derive(Copy, Eq)
+pub enum Op {
+    /// Data or a constant.
+    Fixed,
+    /// A slice of the sampler's position, starting at `b`.
+    Input,
+    Add, Sub, Mul, Div, Pow,
+    Neg, Exp, Log, Sqrt, Square, Abs, Logistic, Log1p, Tanh, Sin, Cos,
+    /// Value `a` looked up by the index list `b`.
+    Gather,
+    Sum, Mean, Sd, Max,
+    /// The value below which a share `b` of `a` lies.
+    Quantile,
+    /// Geometric carryover of `a` with rate `b`.
+    Adstock,
+    /// A whole number the sampler sets between trajectories. It has no derivative.
+    Held,
+    /// A standard normal that nothing in the density depends on, so it is drawn once a draw is made. Until then it is 0.
+    Later,
+    Lgamma,
+    /// Comparisons: 1 when true, 0 when not. Flat, so they have no derivative either.
+    Less, LessEqual, Equal,
+    /// The nodes in index list `b`, end to end.
+    Stack,
+    /// Three nodes in index list `b`: where the first is not zero the second, elsewhere the third.
+    Choose,
+    /// Entry number `b` of the vector `a`, counted from 1.
+    Pick,
+    /// Matrix operations. `k` is the number of columns of `a`.
+    Multiply, Transpose, Cholesky, Inverse, LogDet, Softmax,
+    /// Solve L x = b for a lower triangular L.
+    Forward,
+    /// Sum of the logs of a square matrix's diagonal.
+    LogDiagonal,
+    /// A vector as a diagonal matrix, and a matrix with a sliver added to its diagonal.
+    Diagonal, Jitter,
+    /// For each group, the peak of a normal prior times its rows' likelihood, then how sharp the peaks
+    /// are. List `b` holds the prior's mean and sd, the rest of each row, its trials or sd, and the
+    /// outcomes. List `k` holds the group of each row and `a` the family. See `ppl.peak`.
+    Peak,
+    /// How likely each state of a hidden chain is, for the outcome in list `b`: without the row itself, with it, and then the
+    /// log density of each row given the ones before. Only for reporting.
+    States,
+}
+
+@derive(Copy)
+pub struct Node {
+    pub op: Op
+    pub a: u64 = NONE
+    pub b: u64 = NONE
+    pub k: u64 = 0
+    /// Whether it depends on a parameter.
+    pub live: bool = false
+    /// Whether it depends on a continuous one.
+    pub smooth: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Jacobian { Exp, Logistic }
+
+/// One contribution to the log density.
+@derive(Copy)
+pub enum Term {
+    Density { dist: ppl.dist.Dist, y: u64, a: u64, b: u64, c: u64, n: u64 },
+    Volume { map: Jacobian, x: u64 },
+    /// The sum of a node, times a constant.
+    Plain { x: u64, weight: f64 },
+    /// Categories `y`, counted from 1, with weights `p` in `k` columns, shared or one row each.
+    Category { y: u64, p: u64, k: u64, n: u64 },
+    /// `y` from one of the components in list `parts`, with weights `p` in as many columns.
+    Mixture { y: u64, p: u64, parts: u64, n: u64 },
+    /// `y` from the component that a hidden state picks. The state starts from `start` and moves by the rows of `step`, and list
+    /// `before` holds the row before each.
+    Hidden { y: u64, start: u64, step: u64, parts: u64, before: u64, n: u64 },
+    /// `y` with limits, or in classes split by the cut points in `limits.low`.
+    Limited { limits: ppl.limits.Limits, dist: ppl.dist.Dist, y: u64, a: u64, b: u64, c: u64, n: u64 },
+}
+
+/// One component of a mixture.
+@derive(Copy)
+pub struct Part {
+    pub dist: ppl.dist.Dist
+    pub args: [u64; 3]
+}
+
+/// A discrete parameter, one value or one for each group.
+pub struct Held {
+    pub node: u64
+    /// Smallest and largest value. No largest means it can grow without end.
+    pub low: f64
+    pub high: f64
+    /// Live nodes and terms it reaches.
+    nodes: Vec<u64>
+    terms: Vec<u64>
+    /// For each reached term, which value each entry belongs to. Empty when they cannot be told apart.
+    owners: Vec<Vec<u64>>
+    apart: bool
+    /// How far to propose, for values without a largest.
+    reach: f64
+    best: Vec<f64>
+    trial: Vec<f64>
+    keep: Vec<f64>
+    /// Whether trajectories go through every value at once instead of holding one.
+    pub summed: bool = false
+    /// The log density under each value, while summing.
+    sums: Vec<f64> = []
+}
+
+@derive(std.Default)
+pub struct Graph {
+    pub nodes: Vec<Node> = []
+    pub v: Vec<Vec<f64>> = []
+    priv d: Vec<Vec<f64>> = []
+    priv index: Vec<Vec<u64>> = []
+    priv terms: Vec<Term> = []
+    pub parts: Vec<Vec<Part>> = []
+    pub held: Vec<Held> = []
+    /// Log density of each entry of a term.
+    priv each: Vec<f64> = []
+    /// What each component of a mixture says about one entry.
+    priv bits: Vec<ppl.dist.Part> = []
+    priv notes: Vec<ppl.dist.Memos> = []
+    priv chain: ppl.hidden.Pass = ppl.hidden.Pass {}
+    priv turns: Vec<f64> = []
+    priv sum: ppl.dist.Log = ppl.dist.Log {}
+    /// For each term, the part of each entry that data alone decides. Empty when a parameter can change it.
+    priv facts: Vec<Vec<f64>> = []
+    /// The part of the log density no parameter can change.
+    priv base: f64 = 0.0
+    /// Live nodes in order, and the ones the log density needs.
+    priv live: Vec<u64> = []
+    priv hot: Vec<u64> = []
+    priv sy: Vec<f64> = []
+    priv sa: Vec<f64> = []
+    priv sb: Vec<f64> = []
+    priv sc: Vec<f64> = []
+    priv spare: Vec<f64> = []
+    priv bench: Vec<f64> = []
+    /// Where the `Later` nodes get their draws.
+    priv dice: ppl.nuts.Rng = ppl.nuts.Rng.new(0)
+    /// How many numbers the sampler moves.
+    pub size: u64 = 0
+    /// While set, new terms are left out of the log density.
+    pub mute: bool = false
+}
+
+pub fn Graph.new() -> Graph { Graph {} }
+
+pub fn Graph.len(g: Graph, id: u64) -> u64 { g.v[id].len() }
+
+pub fn Graph.fixed(mut g: Graph, move xs: Vec<f64>) -> u64 {
+    g.nodes.push(Node { op: .Fixed })
+    g.v.push(move xs)
+    g.d.push([])
+    g.nodes.len() - 1
+}
+
+pub fn Graph.number(mut g: Graph, x: f64) -> u64 {
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].op == .Fixed && g.v[i].len() == 1 && g.v[i][0].to_bits() == x.to_bits() { return i }
+    }
+    g.fixed([x])
+}
+
+/// The single number a node always holds, if it does.
+pub fn Graph.known(g: Graph, id: u64) -> Option<f64> {
+    if g.nodes[id].live || g.v[id].len() != 1 { return .None }
+    .Some(g.v[id][0])
+}
+
+pub fn Graph.input(mut g: Graph, n: u64) -> u64 {
+    let start = g.size
+    g.size += n
+    g.push(Node { op: .Input, b: start, live: true, smooth: true }, n)
+}
+
+/// Add `n` standard normals to be drawn afterwards.
+pub fn Graph.later(mut g: Graph, n: u64) -> u64 { g.push(Node { op: .Later, live: true }, n) }
+
+/// Fix what those will be at the next `evaluate`, so that a draw never depends on who looked before.
+pub fn Graph.shake(mut g: Graph, seed: u64) { g.dice = ppl.nuts.Rng.new(seed) }
+
+/// Whether a term outside the range from `low` to before `high` depends on a node.
+pub fn Graph.strays(g: Graph, source: u64, low: u64, high: u64) -> bool {
+    let reached = Vec.filled<bool>(g.nodes.len(), false)
+    reached[source] = true
+    for id in source + 1..g.nodes.len() {
+        for i in g.inputs(id) { reached[id] = reached[id] || reached[i] }
+    }
+    for t in 0..g.terms.len() {
+        if t >= low && t < high { continue }
+        for i in g.reads(g.terms[t]) { if reached[i] { return true } }
+    }
+    false
+}
+
+/// Add a discrete parameter with `n` values.
+pub fn Graph.hold(mut g: Graph, n: u64, low: f64, high: f64) -> u64 {
+    let id = g.push(Node { op: .Held, live: true }, n)
+    std.slice.fill(mut g.v[id], low)
+    let blank = Vec.filled<f64>(n, 0.0)
+    g.held.push(Held { node: id, low, high, nodes: [], terms: [], owners: [], apart: true, reach: 1.0, best: blank.clone(), trial: blank.clone(), keep: blank })
+    id
+}
+
+/// Add an operation on a list of nodes.
+pub fn Graph.gather_of(mut g: Graph, op: Op, move list: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    let live = false
+    let smooth = false
+    for i in list {
+        n = if op == .Stack { n + g.v[i].len() } else { std.num.max(n, g.v[i].len()) }
+        live = live || g.nodes[i].live
+        smooth = smooth || g.nodes[i].smooth
+    }
+    let id = g.index.len()
+    for i in 0..id {
+        if !std.slice.eq(g.index[i], list) { continue }
+        for j in 0..g.nodes.len() {
+            if g.nodes[j].op == op && g.nodes[j].b == i { return j }
+        }
+    }
+    g.index.push(move list)
+    g.push(Node { op, b: id, live, smooth }, n)
+}
+
+/// Add the peaks of `groups` rows' worth of outcomes. See `Op.Peak`.
+pub fn Graph.peak(mut g: Graph, move list: Vec<u64>, groups: [u64], n: u64, family: u64) -> u64 {
+    let live = false
+    for i in list { live = live || g.nodes[i].live }
+    let smooth = false
+    for i in list { smooth = smooth || g.nodes[i].smooth }
+    let b = g.index.len()
+    g.index.push(move list)
+    g.index.push(groups.to_vec())
+    g.push(Node { op: .Peak, a: family, b, k: b + 1, live, smooth }, 2 * n)
+}
+
+/// Outcomes `y` that depend on a hidden state. Returns a node that reports on the states. See `Op.States`.
+pub fn Graph.hidden(mut g: Graph, y: u64, start: u64, step: u64, move parts: Vec<Part>, move before: Vec<u64>, blank: u64) -> u64 {
+    let n = before.len()
+    let k = parts.len()
+    g.room(n)
+    g.chain.room(n, k)
+    while g.notes.len() < k { g.notes.push(ppl.dist.Memos {}) }
+    while g.bits.len() < k { g.bits.push(ppl.dist.Part { lp: 0.0 }) }
+    if g.turns.len() < k * k { g.turns = Vec.filled<f64>(k * k, 0.0) }
+    let list: Vec<u64> = [blank, start, step]
+    for c in parts { for id in c.args { if id != NONE { list.push(id) } } }
+    let live = false
+    for i in list { live = live || g.nodes[i].live }
+    let b = g.index.len()
+    g.index.push(move list)
+    g.index.push(move before)
+    if !g.mute { g.terms.push(Term.Hidden { y, start, step, parts: g.parts.len(), before: b + 1, n }) }
+    g.parts.push(move parts)
+    g.push(Node { op: .States, a: g.parts.len() - 1, b, k: b + 1, live, smooth: false }, n * (2 * k + 1))
+}
+
+/// What each row's outcome says about each state, into the pass. Blank rows say nothing.
+priv fn Graph.witness(mut g: Graph, y: u64, parts: u64, n: u64) {
+    let k = g.parts[parts].len()
+    for i in 0..n {
+        let vy = at(g.v[y], i)
+        let top = -std.f64.INFINITY
+        for j in 0..k {
+            let bit = ppl.dist.Part { lp: 0.0 }
+            if !std.f64.is_nan(vy) {
+                let c = g.parts[parts][j]
+                let va = at(g.v[c.args[0]], i)
+                let vb = if c.args[1] == NONE { 0.0 } else { at(g.v[c.args[1]], i) }
+                let vc = if c.args[2] == NONE { 0.0 } else { at(g.v[c.args[2]], i) }
+                bit = c.dist.part(vy, va, vb, vc, mut g.notes[j])
+                if bit.lp != -std.f64.INFINITY { bit.lp += c.dist.constant(vy, va) }
+            }
+            g.chain.bits[i * k + j] = bit
+            top = std.f64.max(top, bit.lp)
+        }
+        g.chain.best[i] = top
+        for j in 0..k { g.chain.likely[i * k + j] = if top == -std.f64.INFINITY { 0.0 } else { std.f64.exp(g.chain.bits[i * k + j].lp - top) } }
+    }
+}
+
+/// Score a hidden chain, with the slopes if asked for.
+priv fn Graph.paths(mut g: Graph, t: Term, slopes: bool) -> f64 {
+    let .Hidden { y, start, step, parts, before, n } = t else { return 0.0 }
+    let k = g.parts[parts].len()
+    g.witness(y, parts, n)
+    let lp = g.chain.forward(n, k, g.v[start], g.v[step], g.index[before])
+    if !slopes || !(lp > -std.f64.INFINITY) { return lp }
+    std.slice.fill(mut g.turns[0..k * k], 0.0)
+    g.chain.back(n, k, g.v[step], g.index[before], mut g.turns[0..k * k])
+    if g.nodes[step].smooth { give(mut g.d[step], g.turns[0..k * k], 1.0) }
+    if g.nodes[start].smooth {
+        let sum = total(g.v[start])
+        for i in 0..n {
+            if g.index[before][i] != NONE { continue }
+            let scale = std.f64.exp(g.chain.best[i] - g.chain.says[i])
+            for j in 0..k { g.d[start][j] += (g.chain.likely[i * k + j] * g.chain.after[i * k + j] * scale - 1.0) / sum }
+        }
+    }
+    for j in 0..k {
+        let c = g.parts[parts][j]
+        for i in 0..n {
+            let share = g.chain.sofar[i * k + j] * g.chain.after[i * k + j]
+            if share == 0.0 { continue }
+            let d = g.chain.bits[i * k + j]
+            if g.nodes[c.args[0]].smooth { drop_at(mut g.d[c.args[0]], i, share * d.a) }
+            if c.args[1] != NONE && g.nodes[c.args[1]].smooth { drop_at(mut g.d[c.args[1]], i, share * d.b) }
+            if c.args[2] != NONE && g.nodes[c.args[2]].smooth { drop_at(mut g.d[c.args[2]], i, share * d.c) }
+        }
+    }
+    lp
+}
+
+/// Add a matrix operation. `k` is the number of columns of `a`.
+pub fn Graph.matrix(mut g: Graph, op: Op, a: u64, b: u64, k: u64) -> u64 {
+    let n = match op {
+        .Multiply => g.v[a].len() / k * (g.v[b].len() / k),
+        .LogDet | .LogDiagonal => 1u64,
+        .Diagonal => g.v[a].len() * g.v[a].len(),
+        .Forward => g.v[b].len(),
+        _ => g.v[a].len(),
+    }
+    for i in 0..g.nodes.len() {
+        let c = g.nodes[i]
+        if c.op == op && c.a == a && c.b == b && c.k == k { return i }
+    }
+    let live = g.nodes[a].live || (b != NONE && g.nodes[b].live)
+    let smooth = g.nodes[a].smooth || (b != NONE && g.nodes[b].smooth)
+    let room = std.num.max(g.spare.len(), k)
+    g.spare = Vec.filled<f64>(room, 0.0)
+    if op == .LogDet {
+        let cells = std.num.max(g.bench.len(), k * k)
+        g.bench = Vec.filled<f64>(cells, 0.0)
+    }
+    g.push(Node { op, a, b, k, live, smooth }, n)
+}
+
+pub fn Graph.plain(mut g: Graph, x: u64, weight: f64) {
+    if !g.mute { g.terms.push(Term.Plain { x, weight }) }
+}
+
+priv fn Graph.room(mut g: Graph, n: u64) {
+    let s = std.num.max(n, g.each.len())
+    g.each = Vec.filled<f64>(s, 0.0)
+}
+
+pub fn Graph.category(mut g: Graph, y: u64, p: u64, k: u64) {
+    if g.mute { return }
+    let n = std.num.max(g.v[y].len(), g.v[p].len() / k)
+    g.room(n)
+    g.terms.push(Term.Category { y, p, k, n })
+}
+
+pub fn Graph.mixture(mut g: Graph, y: u64, p: u64, move parts: Vec<Part>) {
+    if g.mute { return }
+    let n = std.num.max(g.v[y].len(), g.v[p].len() / parts.len())
+    for c in parts {
+        for id in c.args {
+            if id != NONE { n = std.num.max(n, g.v[id].len()) }
+        }
+    }
+    g.room(n)
+    while g.bits.len() < parts.len() {
+        g.bits.push(ppl.dist.Part { lp: 0.0 })
+        g.notes.push(ppl.dist.Memos {})
+    }
+    g.terms.push(Term.Mixture { y, p, parts: g.parts.len(), n })
+    g.parts.push(move parts)
+}
+
+pub fn Graph.lookup(mut g: Graph, a: u64, move index: Vec<u64>) -> u64 {
+    let n = index.len()
+    let id = g.index.len()
+    for i in 0..id {
+        if std.slice.eq(g.index[i], index) { return g.apply(.Gather, a, i, n) }
+    }
+    g.index.push(move index)
+    g.apply(.Gather, a, id, n)
+}
+
+pub fn Graph.unary(mut g: Graph, op: Op, a: u64) -> u64 {
+    let n = match op {
+        .Sum | .Mean | .Sd | .Max => 1u64,
+        _ => g.v[a].len(),
+    }
+    g.apply(op, a, NONE, n)
+}
+
+pub fn Graph.binary(mut g: Graph, op: Op, a: u64, b: u64) -> u64 {
+    if g.known(b) is .Some(x) {
+        if x == 0.0 && (op == .Add || op == .Sub) { return a }
+        if x == 1.0 && (op == .Mul || op == .Div || op == .Pow) { return a }
+        if x == 2.0 && op == .Pow { return g.unary(.Square, a) }
+    }
+    if g.known(a) is .Some(x) {
+        if x == 0.0 && op == .Add { return b }
+        if x == 1.0 && op == .Mul { return b }
+    }
+    let n = if op == .Quantile { 1 } else if op == .Adstock { g.v[a].len() } else if op == .Pick { g.v[b].len() } else { std.num.max(g.v[a].len(), g.v[b].len()) }
+    g.apply(op, a, b, n)
+}
+
+/// Add an operation, or return the node that already computes it.
+priv fn Graph.apply(mut g: Graph, op: Op, a: u64, b: u64, n: u64) -> u64 {
+    for i in 0..g.nodes.len() {
+        let k = g.nodes[i]
+        if k.op == op && k.a == a && k.b == b { return i }
+    }
+    let two = b != NONE && op != .Gather
+    let flat = op == .Less || op == .LessEqual || op == .Equal
+    g.push(Node { op, a, b, live: g.nodes[a].live || (two && g.nodes[b].live), smooth: !flat && (g.nodes[a].smooth || (two && g.nodes[b].smooth)) }, n)
+}
+
+priv fn Graph.push(mut g: Graph, node: Node, n: u64) -> u64 {
+    let id = g.nodes.len()
+    g.nodes.push(node)
+    g.v.push(Vec.filled<f64>(n, 0.0))
+    g.d.push(Vec.filled<f64>(if node.live { n } else { 0 }, 0.0))
+    if node.op != .Input && node.op != .Held { g.eval(id) }
+    if node.live { g.live.push(id) }
+    id
+}
+
+/// Add a log density term. Unused arguments are `NONE`.
+pub fn Graph.density(mut g: Graph, dist: ppl.dist.Dist, y: u64, a: u64, b: u64, c: u64) {
+    if g.mute { return }
+    let n: u64 = 1
+    for id in [y, a, b, c] {
+        if id != NONE { n = std.num.max(n, g.v[id].len()) }
+    }
+    if !g.loose(dist, y, a) {
+        for i in 0..n { g.base += dist.constant(at(g.v[y], i), at(g.v[a], i)) }
+    }
+    g.room(n)
+    let s = std.num.max(n, g.sy.len())
+    g.sy = Vec.filled<f64>(s, 0.0)
+    g.sa = Vec.filled<f64>(s, 0.0)
+    g.sb = Vec.filled<f64>(s, 0.0)
+    g.sc = Vec.filled<f64>(s, 0.0)
+    g.terms.push(Term.Density { dist, y, a, b, c, n })
+}
+
+/// Add a log density term for values with limits.
+pub fn Graph.limited(mut g: Graph, limits: ppl.limits.Limits, dist: ppl.dist.Dist, y: u64, a: u64, b: u64, c: u64) {
+    if g.mute { return }
+    let n: u64 = 1
+    for id in [y, a, b, c] {
+        if id != NONE { n = std.num.max(n, g.v[id].len()) }
+    }
+    if limits.form != .Ordered {
+        for id in [limits.low, limits.high] { n = std.num.max(n, g.v[id].len()) }
+    }
+    g.room(n)
+    g.terms.push(Term.Limited { limits, dist, y, a, b, c, n })
+}
+
+/// Entry `i` of a term with limits: its log density, passing the slopes on if asked.
+priv fn Graph.limit(mut g: Graph, t: Term, i: u64, mut memo: ppl.dist.Memos, slopes: bool) -> f64 {
+    let .Limited { limits, dist, y, a, b, c, .. } = t else { return 0.0 }
+    let vy = at(g.v[y], i)
+    let va = at(g.v[a], i)
+    if limits.form == .Ordered {
+        let (lp, low, high) = ppl.limits.class(vy, va, g.v[limits.low])
+        if lp == -std.f64.INFINITY || !slopes { return lp }
+        let k = vy.to_u64()
+        if g.nodes[a].smooth { drop_at(mut g.d[a], i, -low - high) }
+        if g.nodes[limits.low].smooth {
+            if k >= 2 { g.d[limits.low][k - 2] += low }
+            if k <= g.v[limits.low].len() { g.d[limits.low][k - 1] += high }
+        }
+        return lp
+    }
+    let vb = if b == NONE { 0.0 } else { at(g.v[b], i) }
+    let vc = if c == NONE { 0.0 } else { at(g.v[c], i) }
+    let p = ppl.limits.part(limits.form, dist, vy, va, vb, vc, at(g.v[limits.low], i), at(g.v[limits.high], i), mut memo)
+    if !slopes || p.lp == -std.f64.INFINITY { return p.lp }
+    if g.nodes[y].smooth { drop_at(mut g.d[y], i, p.y) }
+    if g.nodes[a].smooth { drop_at(mut g.d[a], i, p.a) }
+    if b != NONE && g.nodes[b].smooth { drop_at(mut g.d[b], i, p.b) }
+    if c != NONE && g.nodes[c].smooth { drop_at(mut g.d[c], i, p.c) }
+    p.lp
+}
+
+pub fn Graph.volume(mut g: Graph, map: Jacobian, x: u64) { g.terms.push(Term.Volume { map, x }) }
+
+/// Whether a count or its number of trials can change, so that ln y! and its kin do too.
+priv fn Graph.loose(g: Graph, dist: ppl.dist.Dist, y: u64, a: u64) -> bool {
+    let trials = dist == .Binomial || dist == .BinomialLogit
+    (g.nodes[y].live && !g.nodes[y].smooth) || (trials && g.nodes[a].live)
+}
+
+/// The nodes a term reads.
+priv fn Graph.reads(g: Graph, t: Term) -> Vec<u64> {
+    let out: Vec<u64> = []
+    match t {
+        .Density { y, a, b, c, .. } => {
+            for id in [y, a, b, c] {
+                if id != NONE { out.push(id) }
+            }
+        },
+        .Limited { limits, y, a, b, c, .. } => {
+            for id in [y, a, b, c, limits.low, limits.high] {
+                if id != NONE { out.push(id) }
+            }
+        },
+        .Volume { x, .. } => { out.push(x) },
+        .Plain { x, .. } => { out.push(x) },
+        .Category { y, p, .. } => {
+            out.push(y)
+            out.push(p)
+        },
+        .Hidden { y, start, step, parts, .. } => {
+            for id in [y, start, step] { out.push(id) }
+            for c in g.parts[parts] {
+                for id in c.args {
+                    if id != NONE { out.push(id) }
+                }
+            }
+        },
+        .Mixture { y, p, parts, .. } => {
+            out.push(y)
+            out.push(p)
+            for c in g.parts[parts] {
+                for id in c.args {
+                    if id != NONE { out.push(id) }
+                }
+            }
+        },
+    }
+    out
+}
+
+/// The nodes a node reads.
+priv fn Graph.inputs(g: Graph, id: u64) -> Vec<u64> {
+    let k = g.nodes[id]
+    match k.op {
+        .Fixed | .Input | .Held | .Later => [],
+        .Stack | .Choose | .Peak | .States => g.index[k.b].clone(),
+        .Gather => [k.a],
+        _ => if k.b == NONE { [k.a] } else { [k.a, k.b] },
+    }
+}
+
+/// Which value of a discrete parameter each entry of `id` depends on, given that of its inputs.
+/// Empty when an entry depends on more than one.
+priv fn Graph.owner(g: Graph, id: u64, known: [Vec<u64>], reached: [bool]) -> Vec<u64> {
+    let k = g.nodes[id]
+    let n = g.v[id].len()
+    match k.op {
+        .Gather => {
+            let out: Vec<u64> = []
+            if known[k.a].len() == 0 { return out }
+            for i in g.index[k.b] { out.push(known[k.a][i]) }
+            out
+        },
+        .Pick => if reached[k.a] { [] } else { known[k.b].clone() },
+        .Sum | .Mean | .Sd | .Max | .Quantile | .Adstock | .Stack | .Multiply | .Transpose | .Cholesky | .Inverse | .LogDet | .Softmax | .Forward | .LogDiagonal | .Diagonal | .Jitter | .Peak | .States => [],
+        _ => g.shared(g.inputs(id), n, known, reached),
+    }
+}
+
+/// The owners that several nodes agree on, entry by entry.
+priv fn Graph.shared(g: Graph, ids: [u64], n: u64, known: [Vec<u64>], reached: [bool]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in ids {
+        if !reached[id] { continue }
+        if known[id].len() != n { return [] }
+        if out.len() == 0 { out = known[id].clone() }
+        if !std.slice.eq(out, known[id]) { return [] }
+    }
+    out
+}
+
+/// Find what each discrete parameter reaches, and whether its values can be drawn side by side.
+priv fn Graph.trace(mut g: Graph) {
+    for h in 0..g.held.len() {
+        let reached = Vec.filled<bool>(g.nodes.len(), false)
+        let known: Vec<Vec<u64>> = []
+        for _ in 0..g.nodes.len() { known.push([]) }
+        let source = g.held[h].node
+        let count = g.v[source].len()
+        reached[source] = true
+        for i in 0..count { known[source].push(i) }
+        let nodes: Vec<u64> = []
+        for id in g.hot {
+            let hit = false
+            for i in g.inputs(id) { hit = hit || reached[i] }
+            if !hit { continue }
+            reached[id] = true
+            nodes.push(id)
+            if count > 1 { known[id] = g.owner(id, known, reached) }
+        }
+        let terms: Vec<u64> = []
+        let owners: Vec<Vec<u64>> = []
+        let apart = true
+        for t in 0..g.terms.len() {
+            let ids = g.reads(g.terms[t])
+            let hit = false
+            for i in ids { hit = hit || reached[i] }
+            if !hit { continue }
+            terms.push(t)
+            let n = match g.terms[t] {
+                .Density { n, .. } => n,
+                .Category { n, .. } => n,
+                .Mixture { n, .. } => n,
+                .Hidden { n, .. } => n,
+                .Limited { n, .. } => n,
+                _ => 1u64,
+            }
+            if count == 1 {
+                owners.push(Vec.filled<u64>(n, 0))
+            } else {
+                let own = g.shared(ids, n, known, reached)
+                if g.terms[t] is .Category { p, .. } { if reached[p] { own = [] } }
+                if g.terms[t] is .Mixture { p, .. } { if reached[p] { own = [] } }
+                // What is said in one row depends on the rows before it.
+                if g.terms[t] is .Hidden { .. } { own = [] }
+                if g.terms[t] is .Limited { limits, .. } { if reached[limits.low] { own = [] } }
+                if own.len() != n { apart = false }
+                owners.push(move own)
+            }
+        }
+        g.held[h].nodes = move nodes
+        g.held[h].terms = move terms
+        g.held[h].owners = move owners
+        g.held[h].apart = apart
+    }
+}
+
+/// Work out which nodes the log density needs. Call once, after the last node.
+pub fn Graph.finish(mut g: Graph) {
+    let used = Vec.filled<bool>(g.nodes.len(), false)
+    for t in g.terms {
+        for id in g.reads(t) { used[id] = true }
+    }
+    let i = g.nodes.len()
+    while i > 0 {
+        i -= 1
+        if !used[i] { continue }
+        for id in g.inputs(i) { used[id] = true }
+    }
+    g.hot = []
+    for id in g.live {
+        if used[id] { g.hot.push(id) }
+    }
+    g.facts = []
+    for t in g.terms {
+        let known: Vec<f64> = []
+        if t is .Density { dist, y, a, n, .. } {
+            let trials = dist == .Binomial || dist == .BinomialLogit
+            if !g.nodes[y].live && !(trials && g.nodes[a].live) {
+                for i in 0..n { known.push(dist.constant(at(g.v[y], i), at(g.v[a], i))) }
+            }
+        }
+        g.facts.push(move known)
+    }
+    g.trace()
+}
+
+@inline
+priv fn at(xs: [f64], i: u64) -> f64 { if xs.len() == 1 { xs[0] } else { xs[i] } }
+
+priv fn Graph.load(mut g: Graph, id: u64, q: [f64]) {
+    let k = g.nodes[id]
+    let n = g.v[id].len()
+    let _ = std.slice.copy_from(mut g.v[id], q[k.b..k.b + n])
+}
+
+/// Set every live node, including ones that are only reported.
+pub fn Graph.evaluate(mut g: Graph, q: [f64]) {
+    for i in 0..g.live.len() {
+        let id = g.live[i]
+        if g.nodes[id].op == .Input { g.load(id, q) } else if g.nodes[id].op == .Later {
+            for j in 0..g.v[id].len() { g.v[id][j] = g.dice.normal() }
+        } else if g.nodes[id].op != .Held { g.eval(id) }
+    }
+}
+
+/// The log density at `q`, with its gradient written to `grad`.
+pub fn Graph.gradient(mut g: Graph, q: [f64], mut grad: [f64]) -> f64 {
+    if g.held.len() == 1 && g.held[0].summed { return g.summed(q, mut grad) }
+    for i in 0..g.hot.len() {
+        let id = g.hot[i]
+        if g.nodes[id].op == .Input { g.load(id, q) } else if g.nodes[id].op != .Held { g.eval(id) }
+    }
+    let lp = g.base
+    for i in 0..g.terms.len() { lp += g.score(g.terms[i]) }
+    std.slice.fill(mut grad, 0.0)
+    let i = g.hot.len()
+    while i > 0 {
+        i -= 1
+        let id = g.hot[i]
+        let k = g.nodes[id]
+        if k.op == .Input {
+            let n = g.d[id].len()
+            let _ = std.slice.copy_from(mut grad[k.b..k.b + n], g.d[id])
+        } else if k.smooth {
+            g.pull(id)
+        }
+        std.slice.fill(mut g.d[id], 0.0)
+    }
+    lp
+}
+
+/// The same with the one discrete parameter summed out.
+priv fn Graph.summed(mut g: Graph, q: [f64], mut grad: [f64]) -> f64 {
+    let leans = Vec.filled<bool>(g.nodes.len(), false)
+    for id in g.held[0].nodes { leans[id] = true }
+    let inside = Vec.filled<bool>(g.terms.len(), false)
+    for t in g.held[0].terms { inside[t] = true }
+    for i in 0..g.hot.len() {
+        let id = g.hot[i]
+        if leans[id] { continue }
+        if g.nodes[id].op == .Input { g.load(id, q) } else if g.nodes[id].op != .Held { g.eval(id) }
+    }
+    let source = g.held[0].node
+    let stood = g.v[source][0]
+    let count = (g.held[0].high - g.held[0].low + 1.0).to_u64()
+    let sums: Vec<(f64, f64)> = []
+    let whole = -std.f64.INFINITY
+    for o in 0..count {
+        g.v[source][0] = g.held[0].low + o.to_f64()
+        g.weigh(0)
+        let lp = g.held[0].trial[0]
+        whole = ppl.special.log_add(whole, lp)
+        sums.push((lp, g.v[source][0]))
+    }
+    // Slopes add up in the nodes outside, so go from the least likely value to the most, shrinking what
+    // is there before each one. Every value then counts by its share.
+    std.slice.sort_unstable_by(mut sums, { (a: (f64, f64), b: (f64, f64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    let last = whole
+    for (lp, x) in sums {
+        if !(lp > whole - 35.0) { continue }
+        g.fade(leans, std.f64.exp(last - lp))
+        last = lp
+        g.v[source][0] = x
+        for i in 0..g.held[0].nodes.len() { g.eval(g.held[0].nodes[i]) }
+        for t in 0..g.held[0].terms.len() { let _ = g.score(g.terms[g.held[0].terms[t]]) }
+        let i = g.held[0].nodes.len()
+        while i > 0 {
+            i -= 1
+            let id = g.held[0].nodes[i]
+            if g.nodes[id].smooth { g.pull(id) }
+            std.slice.fill(mut g.d[id], 0.0)
+        }
+        std.slice.fill(mut g.d[source], 0.0)
+    }
+    g.fade(leans, std.f64.exp(last - whole))
+    let lp = g.base + whole
+    for t in 0..g.terms.len() {
+        if !inside[t] { lp += g.score(g.terms[t]) }
+    }
+    std.slice.fill(mut grad, 0.0)
+    let i = g.hot.len()
+    while i > 0 {
+        i -= 1
+        let id = g.hot[i]
+        if leans[id] { continue }
+        let k = g.nodes[id]
+        if k.op == .Input {
+            let n = g.d[id].len()
+            let _ = std.slice.copy_from(mut grad[k.b..k.b + n], g.d[id])
+        } else if k.smooth {
+            g.pull(id)
+        }
+        std.slice.fill(mut g.d[id], 0.0)
+    }
+    g.v[source][0] = stood
+    lp
+}
+
+/// Shrink every slope outside what the discrete parameter reaches.
+priv fn Graph.fade(mut g: Graph, leans: [bool], by: f64) {
+    for i in 0..g.hot.len() {
+        let id = g.hot[i]
+        if leans[id] || !g.nodes[id].smooth { continue }
+        for j in 0..g.d[id].len() { g.d[id][j] *= by }
+    }
+}
+
+priv fn Graph.eval(mut g: Graph, id: u64) {
+    let k = g.nodes[id]
+    let out = std.mem.take(mut g.v[id])
+    let n = out.len()
+    match k.op {
+        .Fixed | .Input | .Held => {},
+        .Later => { std.slice.fill(mut out, 0.0) },
+        .States => {
+            let m = g.index[k.k].len()
+            let many = g.parts[k.a].len()
+            let (y, start, step) = (g.index[k.b][0], g.index[k.b][1], g.index[k.b][2])
+            g.witness(y, k.a, m)
+            if g.chain.forward(m, many, g.v[start], g.v[step], g.index[k.k]) > -std.f64.INFINITY {
+                let none: [f64; 0] = []
+                g.chain.back(m, many, g.v[step], g.index[k.k], mut none)
+                for i in 0..m {
+                    let sum: f64 = 0.0
+                    for j in i * many..(i + 1) * many {
+                        out[j] = g.chain.ahead[j] * g.chain.after[j]
+                        sum += out[j]
+                        out[m * many + j] = g.chain.sofar[j] * g.chain.after[j]
+                    }
+                    for j in i * many..(i + 1) * many { out[j] /= sum }
+                    out[2 * m * many + i] = g.chain.says[i]
+                }
+            } else { std.slice.fill(mut out, std.f64.NAN) }
+        },
+        .Peak => {
+            let l = g.index[k.b]
+            ppl.peak.find(mut out, k.a, g.v[l[0]], g.v[l[1]], g.v[l[2]], g.v[l[3]], g.v[l[4]], g.index[k.k])
+        },
+        .Less => { for i in 0..n { out[i] = if at(g.v[k.a], i) < at(g.v[k.b], i) { 1.0 } else { 0.0 } } },
+        .LessEqual => { for i in 0..n { out[i] = if at(g.v[k.a], i) <= at(g.v[k.b], i) { 1.0 } else { 0.0 } } },
+        .Equal => { for i in 0..n { out[i] = if at(g.v[k.a], i) == at(g.v[k.b], i) { 1.0 } else { 0.0 } } },
+        .Stack => {
+            let start: u64 = 0
+            for id in g.index[k.b] {
+                let m = g.v[id].len()
+                let _ = std.slice.copy_from(mut out[start..start + m], g.v[id])
+                start += m
+            }
+        },
+        .Choose => {
+            let (c, a, b) = (g.index[k.b][0], g.index[k.b][1], g.index[k.b][2])
+            for i in 0..n { out[i] = if at(g.v[c], i) != 0.0 { at(g.v[a], i) } else { at(g.v[b], i) } }
+        },
+        .Pick => {
+            for i in 0..n {
+                let j = g.v[k.b][i]
+                out[i] = if j >= 1.0 && j <= g.v[k.a].len().to_f64() { g.v[k.a][j.to_u64() - 1] } else { std.f64.NAN }
+            }
+        },
+        .Multiply => {
+            std.slice.fill(mut out, 0.0)
+            ppl.linear.multiply(mut out, g.v[k.a], g.v[k.b], k.k)
+        },
+        .Transpose => {
+            std.slice.fill(mut out, 0.0)
+            ppl.linear.transpose(mut out, g.v[k.a], k.k)
+        },
+        .Cholesky => ppl.linear.cholesky(mut out, g.v[k.a], k.k),
+        .Forward => {
+            let _ = std.slice.copy_from(mut out, g.v[k.b])
+            ppl.linear.forward(g.v[k.a], mut out, k.k)
+        },
+        .Inverse => {
+            let _ = std.slice.copy_from(mut out, g.v[k.a])
+            let _ = ppl.linear.invert(mut out, mut g.spare, k.k)
+        },
+        .LogDet => {
+            let _ = std.slice.copy_from(mut g.bench, g.v[k.a])
+            out[0] = ppl.linear.invert(mut g.bench, mut g.spare, k.k)
+        },
+        .LogDiagonal => {
+            out[0] = 0.0
+            for i in 0..k.k { out[0] += std.f64.ln(g.v[k.a][i * k.k + i]) }
+        },
+        .Diagonal => {
+            let m = g.v[k.a].len()
+            std.slice.fill(mut out, 0.0)
+            for i in 0..m { out[i * m + i] = g.v[k.a][i] }
+        },
+        .Jitter => {
+            let _ = std.slice.copy_from(mut out, g.v[k.a])
+            let sum: f64 = 0.0
+            for i in 0..k.k { sum += g.v[k.a][i * k.k + i] }
+            for i in 0..k.k { out[i * k.k + i] += SLIVER * sum / k.k.to_f64() }
+        },
+        .Softmax => {
+            for r in 0..n / k.k {
+                let top = -std.f64.INFINITY
+                for x in g.v[k.a][r * k.k..(r + 1) * k.k] { top = std.f64.max(top, x) }
+                let sum: f64 = 0.0
+                for c in r * k.k..(r + 1) * k.k {
+                    out[c] = std.f64.exp(g.v[k.a][c] - top)
+                    sum += out[c]
+                }
+                for c in r * k.k..(r + 1) * k.k { out[c] /= sum }
+            }
+        },
+        .Add => add(mut out, g.v[k.a], g.v[k.b]),
+        .Mul => mul(mut out, g.v[k.a], g.v[k.b]),
+        .Sub => { for i in 0..n { out[i] = at(g.v[k.a], i) - at(g.v[k.b], i) } },
+        .Div => divide(mut out, g.v[k.a], g.v[k.b]),
+        .Pow => { for i in 0..n { out[i] = std.f64.pow(at(g.v[k.a], i), at(g.v[k.b], i)) } },
+        .Gather => look(mut out, g.v[k.a], g.index[k.b]),
+        .Sum => { out[0] = total(g.v[k.a]) },
+        .Mean => { out[0] = total(g.v[k.a]) / g.v[k.a].len().to_f64() },
+        .Sd => { out[0] = sd(g.v[k.a]) },
+        .Max => {
+            out[0] = -std.f64.INFINITY
+            for x in g.v[k.a] { out[0] = std.f64.max(out[0], x) }
+        },
+        .Quantile => {
+            let (i, j, part) = between(g.v[k.a], g.v[k.b][0])
+            out[0] = (1.0 - part) * g.v[k.a][i] + part * g.v[k.a][j]
+        },
+        .Adstock => {
+            let rate = g.v[k.b][0]
+            let carry: f64 = 0.0
+            for i in 0..n {
+                carry = g.v[k.a][i] + rate * carry
+                out[i] = carry
+            }
+        },
+        _ => each(k.op, mut out, g.v[k.a]),
+    }
+    g.v[id] = move out
+}
+
+/// Push the derivative held by `id` back to its arguments.
+priv fn Graph.pull(mut g: Graph, id: u64) {
+    let k = g.nodes[id]
+    let w = std.mem.take(mut g.d[id])
+    let n = w.len()
+    if k.op == .Peak {
+        let l = g.index[k.b].clone()
+        let back = ppl.peak.back(w, g.v[id], k.a, g.v[l[0]], g.v[l[1]], g.v[l[2]], g.v[l[3]], g.v[l[4]], g.index[k.k])
+        for j in 0..4u64 {
+            if g.nodes[l[j]].smooth { give(mut g.d[l[j]], back[j], 1.0) }
+        }
+        g.d[id] = move w
+        return
+    }
+    let list = k.op == .Stack || k.op == .Choose
+    let left = !list && g.nodes[k.a].smooth
+    let right = !list && k.b != NONE && k.op != .Gather && g.nodes[k.b].smooth
+    match k.op {
+        .Fixed | .Input | .Held | .Later | .States | .Less | .LessEqual | .Equal => {},
+        .Stack => {
+            let start: u64 = 0
+            for j in 0..g.index[k.b].len() {
+                let to = g.index[k.b][j]
+                let m = g.v[to].len()
+                if g.nodes[to].smooth { give(mut g.d[to], w[start..start + m], 1.0) }
+                start += m
+            }
+        },
+        .Choose => {
+            for i in 0..n {
+                let to = g.index[k.b][if at(g.v[g.index[k.b][0]], i) != 0.0 { 1 } else { 2 }]
+                if g.nodes[to].smooth { drop_at(mut g.d[to], i, w[i]) }
+            }
+        },
+        .Pick => {
+            for i in 0..n {
+                let j = g.v[k.b][i]
+                if j >= 1.0 && j <= g.v[k.a].len().to_f64() { g.d[k.a][j.to_u64() - 1] += w[i] }
+            }
+        },
+        .Multiply => {
+            if left { ppl.linear.multiply_left(mut g.d[k.a], w, g.v[k.b], k.k) }
+            if right { ppl.linear.multiply_right(mut g.d[k.b], w, g.v[k.a], k.k) }
+        },
+        .Transpose => ppl.linear.transpose(mut g.d[k.a], w, n / k.k),
+        .Cholesky => ppl.linear.cholesky_back(mut g.d[k.a], mut w, g.v[id], k.k),
+        .Forward => {
+            // With x = L^-1 b: db = L^-T dx and dL = -db xT, below the diagonal.
+            ppl.linear.backward(g.v[k.a], mut w, k.k)
+            if right { give(mut g.d[k.b], w, 1.0) }
+            if left {
+                let m = n / k.k
+                for i in 0..k.k {
+                    for j in 0..i + 1 {
+                        let s: f64 = 0.0
+                        for c in 0..m { s += w[i * m + c] * g.v[id][j * m + c] }
+                        g.d[k.a][i * k.k + j] -= s
+                    }
+                }
+            }
+        },
+        .Inverse => {
+            // dA = -A^-T W A^-T, one row of W at a time.
+            for i in 0..k.k {
+                for c in 0..k.k {
+                    let s: f64 = 0.0
+                    for j in 0..k.k { s += w[i * k.k + j] * g.v[id][c * k.k + j] }
+                    g.spare[c] = s
+                }
+                for r in 0..k.k {
+                    let f = g.v[id][i * k.k + r]
+                    for c in 0..k.k { g.d[k.a][r * k.k + c] -= f * g.spare[c] }
+                }
+            }
+        },
+        .LogDet => {
+            let _ = std.slice.copy_from(mut g.bench, g.v[k.a])
+            let _ = ppl.linear.invert(mut g.bench, mut g.spare, k.k)
+            for i in 0..k.k {
+                for j in 0..k.k { g.d[k.a][i * k.k + j] += w[0] * g.bench[j * k.k + i] }
+            }
+        },
+        .LogDiagonal => { for i in 0..k.k { g.d[k.a][i * k.k + i] += w[0] / g.v[k.a][i * k.k + i] } },
+        .Diagonal => {
+            let m = g.v[k.a].len()
+            for i in 0..m { g.d[k.a][i] += w[i * m + i] }
+        },
+        .Jitter => {
+            give(mut g.d[k.a], w, 1.0)
+            let sum: f64 = 0.0
+            for i in 0..k.k { sum += w[i * k.k + i] }
+            for i in 0..k.k { g.d[k.a][i * k.k + i] += SLIVER * sum / k.k.to_f64() }
+        },
+        .Softmax => {
+            for r in 0..n / k.k {
+                let mean: f64 = 0.0
+                for c in r * k.k..(r + 1) * k.k { mean += w[c] * g.v[id][c] }
+                for c in r * k.k..(r + 1) * k.k { g.d[k.a][c] += g.v[id][c] * (w[c] - mean) }
+            }
+        },
+        .Add => {
+            if left { give(mut g.d[k.a], w, 1.0) }
+            if right { give(mut g.d[k.b], w, 1.0) }
+        },
+        .Sub => {
+            if left { give(mut g.d[k.a], w, 1.0) }
+            if right { give(mut g.d[k.b], w, -1.0) }
+        },
+        .Mul => {
+            if left { give_times(mut g.d[k.a], w, g.v[k.b]) }
+            if right { give_times(mut g.d[k.b], w, g.v[k.a]) }
+        },
+        .Div => {
+            divide_by(mut w, g.v[k.b])
+            if left { drop_all(mut g.d[k.a], w) }
+            if right {
+                times(mut w, g.v[id])
+                drop_all(mut g.d[k.b], w)
+            }
+        },
+        .Pow => {
+            for i in 0..n {
+                let x = at(g.v[k.a], i)
+                let p = at(g.v[k.b], i)
+                if left { drop_at(mut g.d[k.a], i, if p == 0.0 { 0.0 } else { w[i] * p * std.f64.pow(x, p - 1.0) }) }
+                if right { drop_at(mut g.d[k.b], i, if x == 0.0 { 0.0 } else { w[i] * g.v[id][i] * std.f64.ln(x) }) }
+            }
+        },
+        .Gather => scatter(mut g.d[k.a], w, g.index[k.b]),
+        .Sum => { for x in mut g.d[k.a] { x += w[0] } },
+        .Quantile => {
+            let (i, j, part) = between(g.v[k.a], g.v[k.b][0])
+            g.d[k.a][i] += (1.0 - part) * w[0]
+            g.d[k.a][j] += part * w[0]
+        },
+        .Mean => {
+            let s = w[0] / g.d[k.a].len().to_f64()
+            for x in mut g.d[k.a] { x += s }
+        },
+        .Sd => {
+            let m = g.v[k.a].len()
+            let mean = total(g.v[k.a]) / m.to_f64()
+            let s = w[0] / (g.v[id][0] * (m.to_f64() - 1.0))
+            for i in 0..m { g.d[k.a][i] += s * (g.v[k.a][i] - mean) }
+        },
+        .Max => {
+            for i in 0..g.v[k.a].len() {
+                if g.v[k.a][i] == g.v[id][0] {
+                    g.d[k.a][i] += w[0]
+                    break
+                }
+            }
+        },
+        .Adstock => {
+            let rate = g.v[k.b][0]
+            let carry: f64 = 0.0
+            let slope: f64 = 0.0
+            let i = n
+            while i > 0 {
+                i -= 1
+                carry = w[i] + rate * carry
+                if left { g.d[k.a][i] += carry }
+                if i > 0 { slope += carry * g.v[id][i - 1] }
+            }
+            if right { g.d[k.b][0] += slope }
+        },
+        _ => pull_each(k.op, mut g.d[k.a], w, g.v[k.a], g.v[id]),
+    }
+    g.d[id] = move w
+}
+
+priv fn Graph.score(mut g: Graph, t: Term) -> f64 {
+    match t {
+        .Volume { map, x } => {
+            let lp: f64 = 0.0
+            for i in 0..g.v[x].len() {
+                let q = g.v[x][i]
+                match map {
+                    .Exp => {
+                        lp += q
+                        g.d[x][i] += 1.0
+                    },
+                    .Logistic => {
+                        lp += q - 2.0 * ppl.special.softplus(q)
+                        g.d[x][i] += 1.0 - 2.0 * ppl.special.logistic(q)
+                    },
+                }
+            }
+            lp
+        },
+        .Plain { x, weight } => {
+            if g.nodes[x].smooth {
+                for i in 0..g.d[x].len() { g.d[x][i] += weight }
+            }
+            weight * total(g.v[x])
+        },
+        .Category { y, p, k, n } => {
+            let lp: f64 = 0.0
+            for i in 0..n {
+                let row = if g.v[p].len() == k { 0u64 } else { i * k }
+                let j = at(g.v[y], i)
+                if !(j >= 1.0 && j <= k.to_f64()) { return -std.f64.INFINITY }
+                let sum = total(g.v[p][row..row + k])
+                let own = g.v[p][row + j.to_u64() - 1]
+                if !(own > 0.0) { return -std.f64.INFINITY }
+                lp += std.f64.ln(own / sum)
+                if g.nodes[p].smooth {
+                    g.d[p][row + j.to_u64() - 1] += 1.0 / own
+                    for c in row..row + k { g.d[p][c] -= 1.0 / sum }
+                }
+            }
+            lp
+        },
+        .Mixture { y, p, parts, n } => {
+            let lp: f64 = 0.0
+            for i in 0..n { lp += g.blend(y, p, parts, i, true) }
+            lp
+        },
+        .Hidden { .. } => g.paths(t, true),
+        .Limited { n, .. } => {
+            let lp: f64 = 0.0
+            let memo = ppl.dist.Memos {}
+            for i in 0..n { lp += g.limit(t, i, mut memo, true) }
+            lp
+        },
+        .Density { dist, y, a, b, c, n } => {
+            let lp: f64 = 0.0
+            if g.loose(dist, y, a) {
+                for i in 0..n { lp += dist.constant(at(g.v[y], i), at(g.v[a], i)) }
+                if !(lp > -std.f64.INFINITY) { return -std.f64.INFINITY }
+            }
+            if dist == .Normal && n > 1 && g.v[b].len() == 1 && g.v[y].len() == n && g.v[a].len() == n {
+                // By far the most common likelihood: one sd for every row.
+                let s = g.v[b][0]
+                if !(s > 0.0) { return -std.f64.INFINITY }
+                let ss = residuals(mut g.sa[0..n], g.v[y], g.v[a], 1.0 / (s * s))
+                let nf = n.to_f64()
+                if g.nodes[a].smooth { give(mut g.d[a], g.sa[0..n], 1.0) }
+                if g.nodes[y].smooth { give(mut g.d[y], g.sa[0..n], -1.0) }
+                if g.nodes[b].smooth { g.d[b][0] += (ss / (s * s) - nf) / s }
+                return -nf * (ppl.special.LN_SQRT_2PI + std.f64.ln(s)) - 0.5 * ss / (s * s)
+            }
+            if dist == .BernoulliLogit && g.v[y].len() == n && g.v[a].len() == n {
+                let fit = odds(mut g.sa[0..n], g.v[y], g.v[a])
+                if g.nodes[a].smooth { give(mut g.d[a], g.sa[0..n], 1.0) }
+                return lp + fit
+            }
+            let memo = ppl.dist.Memos {}
+            for i in 0..n {
+                let vb = if b == NONE { 0.0 } else { at(g.v[b], i) }
+                let vc = if c == NONE { 0.0 } else { at(g.v[c], i) }
+                let p = dist.part(at(g.v[y], i), at(g.v[a], i), vb, vc, mut memo)
+                lp += p.lp
+                g.sy[i] = p.y
+                g.sa[i] = p.a
+                g.sb[i] = p.b
+                g.sc[i] = p.c
+            }
+            if g.nodes[y].smooth { give(mut g.d[y], g.sy[0..n], 1.0) }
+            if g.nodes[a].smooth { give(mut g.d[a], g.sa[0..n], 1.0) }
+            if b != NONE && g.nodes[b].smooth { give(mut g.d[b], g.sb[0..n], 1.0) }
+            if c != NONE && g.nodes[c].smooth { give(mut g.d[c], g.sc[0..n], 1.0) }
+            lp
+        },
+    }
+}
+
+/// Entry `i` of a mixture: the log of its components' weighted sum, and the slopes if asked for.
+priv fn Graph.blend(mut g: Graph, y: u64, p: u64, parts: u64, i: u64, slopes: bool) -> f64 {
+    let k = g.parts[parts].len()
+    let row = if g.v[p].len() == k { 0u64 } else { i * k }
+    let sum = total(g.v[p][row..row + k])
+    let whole = -std.f64.INFINITY
+    // Twice through: first for the total, then to share the slopes out by how likely each part is.
+    for pass in 0..2 {
+        if pass == 1 && (!slopes || whole == -std.f64.INFINITY) { break }
+        for j in 0..k {
+            let c = g.parts[parts][j]
+            let vy = at(g.v[y], i)
+            let va = at(g.v[c.args[0]], i)
+            let vb = if c.args[1] == NONE { 0.0 } else { at(g.v[c.args[1]], i) }
+            let vc = if c.args[2] == NONE { 0.0 } else { at(g.v[c.args[2]], i) }
+            let w = g.v[p][row + j]
+            if !(w >= 0.0) { return -std.f64.INFINITY }
+            if pass == 0 {
+                let bit = c.dist.part(vy, va, vb, vc, mut g.notes[j])
+                bit.lp = if bit.lp == -std.f64.INFINITY || w == 0.0 { -std.f64.INFINITY } else { bit.lp + c.dist.constant(vy, va) + g.notes[j].weight.of(w) }
+                g.bits[j] = bit
+                whole = ppl.special.log_add(whole, bit.lp)
+                continue
+            }
+            let d = g.bits[j]
+            let own = d.lp
+            if own == -std.f64.INFINITY { continue }
+            let share = std.f64.exp(own - whole)
+            if g.nodes[p].smooth { g.d[p][row + j] += share / w }
+            if g.nodes[y].smooth { drop_at(mut g.d[y], i, share * d.y) }
+            if g.nodes[c.args[0]].smooth { drop_at(mut g.d[c.args[0]], i, share * d.a) }
+            if c.args[1] != NONE && g.nodes[c.args[1]].smooth { drop_at(mut g.d[c.args[1]], i, share * d.b) }
+            if c.args[2] != NONE && g.nodes[c.args[2]].smooth { drop_at(mut g.d[c.args[2]], i, share * d.c) }
+        }
+        if pass == 1 && g.nodes[p].smooth {
+            for c in row..row + k { g.d[p][c] -= 1.0 / sum }
+        }
+    }
+    whole - g.sum.of(sum)
+}
+
+/// The log density of each entry of a term, into `each`. Returns how many there are.
+priv fn Graph.entries(mut g: Graph, id: u64) -> u64 {
+    match g.terms[id] {
+        .Density { dist, y, a, b, c, n } => {
+            let memo = ppl.dist.Memos {}
+            for i in 0..n {
+                let vb = if b == NONE { 0.0 } else { at(g.v[b], i) }
+                let vc = if c == NONE { 0.0 } else { at(g.v[c], i) }
+                let lp = dist.part(at(g.v[y], i), at(g.v[a], i), vb, vc, mut memo).lp
+                g.each[i] = if lp == -std.f64.INFINITY { lp } else { lp + (if g.facts[id].len() == n { g.facts[id][i] } else { dist.constant(at(g.v[y], i), at(g.v[a], i)) }) }
+            }
+            n
+        },
+        .Category { y, p, k, n } => {
+            for i in 0..n {
+                let row = if g.v[p].len() == k { 0u64 } else { i * k }
+                let j = at(g.v[y], i)
+                g.each[i] = if j >= 1.0 && j <= k.to_f64() { std.f64.ln(g.v[p][row + j.to_u64() - 1] / total(g.v[p][row..row + k])) } else { -std.f64.INFINITY }
+            }
+            n
+        },
+        .Mixture { y, p, parts, n } => {
+            for i in 0..n { g.each[i] = g.blend(y, p, parts, i, false) }
+            n
+        },
+        .Hidden { n, .. } => {
+            let lp = g.paths(g.terms[id], false)
+            for i in 0..n { g.each[i] = if lp > -std.f64.INFINITY { g.chain.says[i] } else { lp } }
+            n
+        },
+        .Limited { n, .. } => {
+            let memo = ppl.dist.Memos {}
+            for i in 0..n { g.each[i] = g.limit(g.terms[id], i, mut memo, false) }
+            n
+        },
+        .Plain { x, weight } => {
+            g.each[0] = weight * total(g.v[x])
+            1
+        },
+        .Volume { .. } => 0,
+    }
+}
+
+/// Score each value of discrete parameter `h` as it stands, into `trial`.
+priv fn Graph.weigh(mut g: Graph, h: u64) {
+    for i in 0..g.held[h].nodes.len() { g.eval(g.held[h].nodes[i]) }
+    std.slice.fill(mut g.held[h].trial, 0.0)
+    for t in 0..g.held[h].terms.len() {
+        let n = g.entries(g.held[h].terms[t])
+        let apart = g.held[h].apart
+        for i in 0..n {
+            let lp = if std.f64.is_nan(g.each[i]) { -std.f64.INFINITY } else { g.each[i] }
+            g.held[h].trial[if apart { g.held[h].owners[t][i] } else { 0 }] += lp
+        }
+    }
+}
+
+/// Put every discrete parameter somewhere to start from. Later tries look further out.
+pub fn Graph.scatter(mut g: Graph, mut r: ppl.nuts.Rng, attempt: u64) {
+    for h in 0..g.held.len() {
+        let id = g.held[h].node
+        let options = g.held[h].high - g.held[h].low + 1.0
+        let span = if options <= LISTED { options } else { std.f64.min(options, std.f64.pow(2.0, 1.0 + attempt.to_f64() / 4.0)) }
+        for i in 0..g.v[id].len() { g.v[id][i] = g.held[h].low + std.f64.floor(span * r.uniform()) }
+    }
+}
+
+/// Draw every discrete parameter given everything else. `learn` tunes the proposals.
+pub fn Graph.sweep(mut g: Graph, mut r: ppl.nuts.Rng, learn: bool) {
+    for h in 0..g.held.len() {
+        let id = g.held[h].node
+        let count = g.v[id].len()
+        // Side by side, or one after another when values share an outcome.
+        let turns = if g.held[h].apart { 1u64 } else { count }
+        let options = g.held[h].high - g.held[h].low + 1.0
+        for turn in 0..turns {
+            let (first, last) = if g.held[h].apart { (0u64, count) } else { (turn, turn + 1) }
+            // Scores land in slot 0 when values are taken in turn.
+            if options <= LISTED {
+                // Every option in turn, keeping one with its share of the weight so far.
+                let start = g.held[h].low
+                for i in first..last {
+                    g.held[h].keep[i] = g.v[id][i]
+                    g.held[h].best[i] = -std.f64.INFINITY
+                }
+                for o in 0..options.to_u64() {
+                    for i in first..last { g.v[id][i] = start + o.to_f64() }
+                    g.weigh(h)
+                    for i in first..last {
+                        let lp = g.held[h].trial[if g.held[h].apart { i } else { 0 }]
+                        if lp == -std.f64.INFINITY { continue }
+                        g.held[h].best[i] = ppl.special.log_add(g.held[h].best[i], lp)
+                        if std.f64.ln(1.0 - r.uniform()) <= lp - g.held[h].best[i] { g.held[h].keep[i] = start + o.to_f64() }
+                    }
+                }
+                for i in first..last { g.v[id][i] = g.held[h].keep[i] }
+            } else {
+                g.weigh(h)
+                for i in first..last { g.held[h].best[i] = g.held[h].trial[if g.held[h].apart { i } else { 0 }] }
+                for _ in 0..TRIES {
+                    let took: f64 = 0.0
+                    for i in first..last {
+                        g.held[h].keep[i] = g.v[id][i]
+                        let jump = 1.0 + std.f64.floor(std.f64.abs(r.normal()) * g.held[h].reach)
+                        g.v[id][i] += if r.uniform() < 0.5 { jump } else { -jump }
+                    }
+                    g.weigh(h)
+                    for i in first..last {
+                        let lp = g.held[h].trial[if g.held[h].apart { i } else { 0 }]
+                        let inside = g.v[id][i] >= g.held[h].low && g.v[id][i] <= g.held[h].high
+                        if inside && std.f64.ln(1.0 - r.uniform()) <= lp - g.held[h].best[i] {
+                            g.held[h].best[i] = lp
+                            took += 1.0
+                        } else {
+                            g.v[id][i] = g.held[h].keep[i]
+                        }
+                    }
+                    if learn { g.held[h].reach = std.f64.clamp(g.held[h].reach * (if took / (last - first).to_f64() > 0.4 { 1.1 } else { 0.92 }), 0.1, 1000000000.0) }
+                }
+            }
+        }
+        for i in 0..g.held[h].nodes.len() { g.eval(g.held[h].nodes[i]) }
+    }
+}
+
+/// Values above this many are searched by proposals instead of listed.
+const LISTED: f64 = 200.0
+const TRIES: u64 = 4
+
+@inline
+priv fn drop_at(mut d: [f64], i: u64, x: f64) { if d.len() == 1 { d[0] += x } else { d[i] += x } }
+
+priv fn add(mut out: [f64], a: [f64], b: [f64]) {
+    let n = out.len()
+    if a.len() == b.len() {
+        for i in 0..n { out[i] = a[i] + b[i] }
+    } else if a.len() == 1 {
+        let s = a[0]
+        for i in 0..n { out[i] = s + b[i] }
+    } else {
+        let s = b[0]
+        for i in 0..n { out[i] = a[i] + s }
+    }
+}
+
+priv fn mul(mut out: [f64], a: [f64], b: [f64]) {
+    let n = out.len()
+    if a.len() == b.len() {
+        for i in 0..n { out[i] = a[i] * b[i] }
+    } else if a.len() == 1 {
+        let s = a[0]
+        for i in 0..n { out[i] = s * b[i] }
+    } else {
+        let s = b[0]
+        for i in 0..n { out[i] = a[i] * s }
+    }
+}
+
+priv fn divide(mut out: [f64], a: [f64], b: [f64]) {
+    if a.len() == out.len() && b.len() == out.len() {
+        for i in 0..out.len() { out[i] = a[i] / b[i] }
+    } else {
+        for i in 0..out.len() { out[i] = at(a, i) / at(b, i) }
+    }
+}
+
+priv fn divide_by(mut w: [f64], b: [f64]) {
+    if b.len() == w.len() {
+        for i in 0..w.len() { w[i] /= b[i] }
+    } else {
+        for x in mut w { x /= b[0] }
+    }
+}
+
+/// w = -w * x
+priv fn times(mut w: [f64], x: [f64]) { for i in 0..w.len() { w[i] = -w[i] * x[i] } }
+
+/// d += w, one at a time when `d` holds one shared value.
+priv fn drop_all(mut d: [f64], w: [f64]) {
+    if d.len() == w.len() {
+        for i in 0..w.len() { d[i] += w[i] }
+    } else {
+        for x in w { d[0] += x }
+    }
+}
+
+priv fn look(mut out: [f64], a: [f64], index: [u64]) { for i in 0..out.len() { out[i] = a[index[i]] } }
+
+priv fn scatter(mut d: [f64], w: [f64], index: [u64]) { for i in 0..w.len() { d[index[i]] += w[i] } }
+
+/// Scaled residuals into `out`. Returns the plain sum of squares.
+priv fn residuals(mut out: [f64], y: [f64], mean: [f64], weight: f64) -> f64 {
+    let n = out.len()
+    let ss = std.simd.f64x2.splat(0.0)
+    let w = std.simd.f64x2.splat(weight)
+    let i: u64 = 0
+    while i + 2 <= n {
+        let r = std.simd.f64x2.load_slice(y, i) - std.simd.f64x2.load_slice(mean, i)
+        ss = ss + r * r
+        std.simd.f64x2.store_slice(r * w, mut out, i)
+        i += 2
+    }
+    let sum = std.simd.f64x2.reduce_add(ss)
+    if i < n {
+        let r = y[i] - mean[i]
+        sum += r * r
+        out[i] = r * weight
+    }
+    sum
+}
+
+/// Log probability of yes or no outcomes from their log odds, with the slopes in `out`.
+///
+/// A sum of logs is the log of a product. Every factor here is at most 2, so 512 of them fit in one
+/// product and a thousand rows need two logarithms instead of a thousand.
+priv fn odds(mut out: [f64], y: [f64], x: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    let product: f64 = 1.0
+    for i in 0..out.len() {
+        let v = x[i]
+        let e = std.f64.exp(-std.f64.abs(v))
+        let p = 1.0 / (1.0 + e)
+        out[i] = y[i] - (if v > 0.0 { p } else { 1.0 - p })
+        sum += y[i] * v - std.f64.max(v, 0.0)
+        product *= 1.0 + e
+        if i % 512 == 511 {
+            sum -= std.f64.ln(product)
+            product = 1.0
+        }
+    }
+    sum - std.f64.ln(product)
+}
+
+priv fn total(xs: [f64]) -> f64 {
+    let s: f64 = 0.0
+    for x in xs { s += x }
+    s
+}
+
+/// The two entries that a quantile falls between, and how far it is from the first to the second.
+priv fn between(xs: [f64], share: f64) -> (u64, u64, f64) {
+    let order: Vec<(f64, u64)> = []
+    for i in 0..xs.len() {
+        if std.f64.is_nan(xs[i]) { return (i, i, 0.0) }
+        order.push((xs[i], i))
+    }
+    std.slice.sort_unstable_by(mut order, { (p: (f64, u64), q: (f64, u64)) -> Ordering => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else if p.1 < q.1 { .Less } else { .Greater } })
+    let at = share * (xs.len() - 1).to_f64()
+    let low = std.f64.floor(at).to_u64()
+    let high = std.num.min(low + 1, xs.len() - 1)
+    (order[low].1, order[high].1, at - low.to_f64())
+}
+
+priv fn sd(xs: [f64]) -> f64 {
+    let n = xs.len().to_f64()
+    let mean = total(xs) / n
+    let ss: f64 = 0.0
+    for x in xs { ss += (x - mean) * (x - mean) }
+    std.f64.sqrt(ss / (n - 1.0))
+}
+
+/// d += w * s, summed when `d` holds one shared value.
+priv fn give(mut d: [f64], w: [f64], s: f64) {
+    if d.len() == w.len() {
+        for i in 0..w.len() { d[i] += w[i] * s }
+    } else {
+        d[0] += total(w) * s
+    }
+}
+
+/// d += w * x, with the same sharing on either side.
+priv fn give_times(mut d: [f64], w: [f64], x: [f64]) {
+    if x.len() != w.len() { return give(mut d, w, x[0]) }
+    if d.len() == w.len() {
+        for i in 0..w.len() { d[i] += w[i] * x[i] }
+        return
+    }
+    let sum = std.simd.f64x2.splat(0.0)
+    let i: u64 = 0
+    while i + 2 <= w.len() {
+        sum = sum + std.simd.f64x2.load_slice(w, i) * std.simd.f64x2.load_slice(x, i)
+        i += 2
+    }
+    d[0] += std.simd.f64x2.reduce_add(sum)
+    if i < w.len() { d[0] += w[i] * x[i] }
+}
+
+priv fn each(op: Op, mut out: [f64], x: [f64]) {
+    for i in 0..out.len() {
+        let v = x[i]
+        out[i] = match op {
+            .Neg => -v,
+            .Exp => std.f64.exp(v),
+            .Log => std.f64.ln(v),
+            .Sqrt => std.f64.sqrt(v),
+            .Square => v * v,
+            .Abs => std.f64.abs(v),
+            .Logistic => ppl.special.logistic(v),
+            .Log1p => std.f64.log1p(v),
+            .Tanh => std.f64.tanh(v),
+            .Sin => std.f64.sin(v),
+            .Cos => std.f64.cos(v),
+            .Lgamma => ppl.special.lgamma(v),
+            _ => std.f64.NAN,
+        }
+    }
+}
+
+priv fn pull_each(op: Op, mut d: [f64], w: [f64], x: [f64], out: [f64]) {
+    for i in 0..w.len() {
+        let v = x[i]
+        let slope = match op {
+            .Neg => -1.0,
+            .Exp => out[i],
+            .Log => 1.0 / v,
+            .Sqrt => 0.5 / out[i],
+            .Square => 2.0 * v,
+            .Abs => if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 },
+            .Logistic => out[i] * (1.0 - out[i]),
+            .Log1p => 1.0 / (1.0 + v),
+            .Tanh => 1.0 - out[i] * out[i],
+            .Sin => std.f64.cos(v),
+            .Cos => -std.f64.sin(v),
+            .Lgamma => ppl.special.digamma(v),
+            _ => std.f64.NAN,
+        }
+        d[i] += w[i] * slope
+    }
+}
+
+// The list opened up for a reader. Fits never come here.
+
+/// The nodes the log density needs, in the order they are worked out.
+pub fn Graph.order(g: Graph) -> Vec<u64> { g.hot.clone() }
+
+/// The nodes one node reads.
+pub fn Graph.feeds(g: Graph, id: u64) -> Vec<u64> { g.inputs(id) }
+
+/// How many terms the log density adds up.
+pub fn Graph.scores(g: Graph) -> u64 { g.terms.len() }
+
+/// What `gradient` does, keeping the slope of every node instead of clearing it. One list for each node.
+pub fn Graph.slopes(mut g: Graph, q: [f64]) -> Vec<Vec<f64>> {
+    for i in 0..g.hot.len() {
+        let id = g.hot[i]
+        if g.nodes[id].op == .Input { g.load(id, q) } else if g.nodes[id].op != .Held { g.eval(id) }
+    }
+    for i in 0..g.terms.len() { let _ = g.score(g.terms[i]) }
+    let out: Vec<Vec<f64>> = []
+    for _ in 0..g.nodes.len() { out.push([]) }
+    let i = g.hot.len()
+    while i > 0 {
+        i -= 1
+        let id = g.hot[i]
+        if g.nodes[id].op != .Input && g.nodes[id].smooth { g.pull(id) }
+        out[id] = g.d[id].clone()
+        std.slice.fill(mut g.d[id], 0.0)
+    }
+    out
+}
+
+test "the slopes shown are the slopes used" {
+    let m = ppl.compile("a ~ normal(0, 5)\ns ~ half_normal(5)\ny ~ normal(a + 2 * x, s)", "x,y\n1,2\n2,3\n3,9\n")?
+    let g: Vec<f64> = [0.0, 0.0]
+    let _ = m.graph.gradient([0.3, 0.2], mut g)
+    let all = m.graph.slopes([0.3, 0.2])
+    for id in m.graph.order() {
+        let k = m.graph.nodes[id]
+        if k.op == .Input { assert all[id][0] == g[k.b] }
+    }
+    // And asking leaves nothing behind.
+    let h: Vec<f64> = [0.0, 0.0]
+    let _ = m.graph.gradient([0.3, 0.2], mut h)
+    assert h == g
+    let named = m.named()
+    assert named.len() == 2 && named[0].0 == "a" && named[1].0 == "s" && m.graph.nodes[named[1].1].op == .Exp
+}

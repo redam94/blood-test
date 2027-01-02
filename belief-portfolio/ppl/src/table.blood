@@ -1,0 +1,153 @@
+/// Data: a comma or tab separated table with a header row.
+namespace ppl
+
+/// Where something went wrong, counted from 1, and what to do about it.
+pub struct Bad {
+    /// True when the fault is in the data rather than the model.
+    pub data: bool
+    pub line: u64
+    pub col: u64
+    pub message: str
+}
+
+pub struct Column {
+    pub name: str
+    pub text: Vec<str>
+    /// Empty when some cell is not a number. `odd` is then the first such row.
+    pub numbers: Vec<f64>
+    pub odd: u64
+    /// Rows, counted from 0, where a column of numbers is blank. `numbers` holds NaN there.
+    pub gaps: Vec<u64>
+}
+
+pub struct Table {
+    pub columns: Vec<Column>
+    pub rows: u64
+}
+
+const MAX_ROWS: u64 = 200000
+const MAX_COLUMNS: u64 = 200
+
+priv fn bad_data(line: u64, move message: str) -> Bad { Bad { data: true, line, col: 1, message } }
+
+@inline
+priv fn is_letter(c: u8) -> bool { (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 }
+
+@inline
+priv fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+/// Spaces and punctuation become underscores, so any header can be used in a model.
+priv fn clean(s: str) -> str {
+    let out: Vec<u8> = []
+    let bytes = std.bytes.of_str(s)
+    for c in bytes.view_of() {
+        if out.len() == 0 && is_digit(c) { out.push(95) }
+        out.push(if is_letter(c) || is_digit(c) { c } else { 95 })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// What people write in a column of numbers when there is no number.
+priv fn blank(s: str) -> bool {
+    for word in ["", "NA", "N/A", "NaN", "nan", "na", "null", "NULL"] {
+        if s == word { return true }
+    }
+    false
+}
+
+/// Split a line at its separators, except inside quotes.
+priv fn fields(line: str, sep: str) -> Vec<str> {
+    if !std.text.contains(line, "\"") { return std.text.split(line, sep) }
+    let out: Vec<str> = []
+    let owned = std.bytes.of_str(line)
+    let s = owned.view_of()
+    let mark = std.bytes.of_str(sep)
+    let cut = mark.view_of()[0]
+    let start: u64 = 0
+    let quoted = false
+    for i in 0..s.len() {
+        if s[i] == 34 { quoted = !quoted }
+        if s[i] == cut && !quoted {
+            out.push(std.text.from_utf8_lossy(s[start..i]))
+            start = i + 1
+        }
+    }
+    out.push(std.text.from_utf8_lossy(s[start..s.len()]))
+    out
+}
+
+priv fn cell(s: str) -> str {
+    let t = s.trim()
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") { return std.text.replace(t[1..t.len() - 1].clone(), "\"\"", "\"") }
+    t
+}
+
+priv fn Table.blank_row(mut t: Table) {
+    for i in 0..t.columns.len() {
+        if t.columns[i].odd == 0 {
+            t.columns[i].numbers.push(std.f64.NAN)
+            t.columns[i].gaps.push(t.rows)
+        }
+        t.columns[i].text.push("")
+    }
+    t.rows += 1
+}
+
+pub fn Table.parse(csv: str) -> Table fails { Bad } {
+    let table = Table { columns: [], rows: 0 }
+    // Some old spreadsheets end their lines with a bare carriage return.
+    let old = std.text.contains(csv, "\r") && !std.text.contains(csv, "\n")
+    let csv = if old { std.text.replace(csv, "\r", "\n") } else { csv.clone() }
+    let lines = std.text.lines(csv)
+    let sep = ","
+    let number: u64 = 0
+    // Lines of nothing but tabs. They are blank rows if another row follows, and leftovers if not.
+    let held: u64 = 0
+    for line in lines {
+        number += 1
+        if line.trim().len() == 0 {
+            if sep == "\t" && std.text.contains(line, sep) { held += 1 }
+            continue
+        }
+        if table.columns.len() == 0 {
+            if std.text.contains(line, "\t") { sep = "\t" } else if std.text.contains(line, ";") && !std.text.contains(line, ",") { sep = ";" }
+            for part in fields(line, sep) {
+                let name = clean(cell(part))
+                if name.len() == 0 { fail bad_data(number, "Column ${table.columns.len() + 1} has no name. The first row names the columns.") }
+                for c in table.columns {
+                    if c.name == name { fail bad_data(number, "Two columns are called $name.") }
+                }
+                table.columns.push(Column { name, text: [], numbers: [], odd: 0, gaps: [] })
+            }
+            if table.columns.len() > MAX_COLUMNS { fail bad_data(number, "That is more than $MAX_COLUMNS columns.") }
+            continue
+        }
+        let parts = fields(line, sep)
+        if parts.len() != table.columns.len() {
+            fail bad_data(number, "This row has ${parts.len()} values, but the header names ${table.columns.len()} columns.")
+        }
+        if table.rows + held >= MAX_ROWS { fail bad_data(number, "That is more than $MAX_ROWS rows.") }
+        for _ in 0..held { table.blank_row() }
+        held = 0
+        table.rows += 1
+        for i in 0..parts.len() {
+            let t = cell(parts[i])
+            if table.columns[i].odd == 0 && blank(t.trim()) {
+                table.columns[i].numbers.push(std.f64.NAN)
+                table.columns[i].gaps.push(table.rows - 1)
+            } else if table.columns[i].odd == 0 {
+                let x = try { std.num.parse_f64(t)? } catch { std.Malformed { .. } => std.f64.NAN }
+                if std.f64.is_finite(x) {
+                    table.columns[i].numbers.push(x)
+                } else {
+                    table.columns[i].numbers.clear()
+                    table.columns[i].gaps.clear()
+                    table.columns[i].odd = number
+                }
+            }
+            table.columns[i].text.push(move t)
+        }
+    }
+    if table.columns.len() > 0 && table.rows == 0 { fail bad_data(number, "The table has a header but no rows.") }
+    table
+}

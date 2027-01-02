@@ -1,0 +1,76 @@
+namespace lab.scene
+
+test "one speed stays one speed, however steep it gets" {
+    let m = lab.inside.made(DISH, "g\na\n")
+    for step in [0.1f64, 0.4, 1.3] {
+        let path = ppl.nuts.cruise(mut m[0], START, [1.3, 0.9], step, 40)
+        let far = hops(path.leaps)
+        assert far.len() == 40
+        for x in far { assert std.f64.abs(x - step) < 0.000000001 }
+    }
+    let usual = hops(ppl.nuts.glimpse(mut m[0], START, [1.3, 0.9], 0.25, 0.9, false, 24, false).leaps)
+    let (low, high): (f64, f64) = (1000.0, 0.0)
+    for x in usual {
+        low = std.f64.min(low, x)
+        high = std.f64.max(high, x)
+    }
+    assert high > 1.5 * low
+}
+
+test "what is said about belief is what the model says" {
+    for n in [0u64, 7, 63] {
+        let m = lab.inside.made(held(n), weeks(n))
+        let slope: Vec<f64> = [0.0, 0.0]
+        let said = exact(n)
+        // Add up the density over a fine grid that is wide enough for the widest of the three.
+        let (sum, x, y, xx, yy): (f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0)
+        let top = m[0].graph.gradient([said[0].0, said[1].0], mut slope)
+        for i in 0..=160u64 {
+            for j in 0..=160u64 {
+                let a = said[0].0 + said[0].1 * 7.0 * (i.to_f64() / 80.0 - 1.0)
+                let b = said[1].0 + said[1].1 * 7.0 * (j.to_f64() / 80.0 - 1.0)
+                let p = std.f64.exp(m[0].graph.gradient([a, b], mut slope) - top)
+                sum += p
+                x += p * a
+                y += p * b
+                xx += p * a * a
+                yy += p * b * b
+            }
+        }
+        assert std.f64.abs(x / sum - said[0].0) < 0.001
+        assert std.f64.abs(y / sum - said[1].0) < 0.001
+        assert std.f64.abs(std.f64.sqrt(xx / sum - x * x / sum / sum) - said[0].1) < 0.001
+        assert std.f64.abs(std.f64.sqrt(yy / sum - y * y / sum / sum) - said[1].1) < 0.001
+    }
+}
+
+test "a hill needs draws that move, and every scene paints" {
+    let draws: Vec<f64> = []
+    let same: Vec<f64> = []
+    for i in 0..400u64 {
+        let t = i.to_f64()
+        draws.push(std.f64.sin(t * 1.7))
+        draws.push(std.f64.cos(t * 2.3) + 5.0)
+        same.push(t)
+        same.push(3.0)
+    }
+    assert hill("h", same, 4, ["a", "b"], false) is .None
+    assert hill("h", [], 4, ["a", "b"], false) is .None
+    let odd = draws.clone()
+    odd[5] = std.f64.NAN
+    assert hill("h", odd, 4, ["a", "b"], false) is .None
+    let all: Vec<Scene> = []
+    for s in [hill("h", draws, 4, ["a", "b"], false), speeds(false), funnel(false), belief(true)] {
+        let .Some(one) = s else { continue }
+        all.push(one.clone())
+    }
+    assert all.len() == 4
+    for i in 0..all.len() {
+        for way in 0..6u64 { all[i].turn(way) }
+        all[i].aim(200.0, 150.0)
+        all[i].set(0, std.f64.NAN, 0.0)
+        let _ = all[i].frame(0.1, 600.0, 400.0)
+        assert all[i].land.painter.words.len() > 1000
+        let _ = all[i].frame(0.1, 0.0, 0.0)
+    }
+}

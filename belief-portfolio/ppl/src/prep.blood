@@ -1,0 +1,1045 @@
+/// The steps of cleaning, what they do to a table, and what is worth cleaning in one.
+namespace ppl
+
+const MONTHS: str = "jan feb mar apr may jun jul aug sep oct nov dec"
+
+/// Days since 1 January 1970 (the civil calendar, extended both ways).
+priv fn day_number(y: i64, m: i64, d: i64) -> f64 {
+    let yy = if m <= 2 { y - 1 } else { y }
+    let era = (if yy >= 0 { yy } else { yy - 399 }) / 400
+    let yoe = yy - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    (era * 146097 + doe - 719468).to_f64()
+}
+
+/// 1 for Monday to 7 for Sunday.
+priv fn weekday(day: f64) -> f64 {
+    let w = day + 3.0
+    w - 7.0 * std.f64.floor(w / 7.0) + 1.0
+}
+
+priv fn month_named(word: str) -> i64 {
+    if word.len() < 3 { return 0 }
+    let start = word[0..3].lower()
+    let k: i64 = 0
+    for m in std.text.split(MONTHS, " ") {
+        k += 1
+        if m == start { return k }
+    }
+    0
+}
+
+/// Read a date written year first, with slashes, dots or dashes, or with the month in words.
+priv fn date_in(s: str, day_first: bool) -> Option<(i64, i64, i64)> {
+    let owned = std.bytes.of_str(s.trim())
+    let b = owned.view_of()
+    if b.len() < 6 || b.len() > 40 { return .None }
+    let parts: Vec<(i64, u64)> = []
+    let word: i64 = 0
+    let word_at: u64 = 9
+    let i: u64 = 0
+    while i < b.len() && parts.len() < 3 {
+        if is_digit(b[i]) {
+            let x: i64 = 0
+            let from = i
+            while i < b.len() && is_digit(b[i]) && i - from < 5 {
+                x = x * 10 + (b[i] - 48).to_i64()
+                i += 1
+            }
+            parts.push((x, i - from))
+        } else if is_letter(b[i]) && b[i] != 95 {
+            let from = i
+            while i < b.len() && is_letter(b[i]) { i += 1 }
+            let m = month_named(std.text.from_utf8_lossy(b[from..i]))
+            if m == 0 || word != 0 { return .None }
+            word = m
+            word_at = parts.len()
+            parts.push((m, 0))
+        } else if b[i] == 32 || b[i] == 47 || b[i] == 45 || b[i] == 46 || b[i] == 44 { i += 1 } else { return .None }
+    }
+    if parts.len() != 3 { return .None }
+    // A time of day may follow, and is dropped.
+    if i < b.len() && b[i] != 32 && b[i] != 84 { return .None }
+    let (a, c, e) = (parts[0], parts[1], parts[2])
+    let (y, m, d) = if a.1 == 4 { (a, c, e) } else if word != 0 && word_at == 0 { (e, a, c) } else if word != 0 && word_at == 1 { (e, c, a) } else if day_first { (e, c, a) } else { (e, a, c) }
+    if y.1 != 4 && !(y.1 == 2 && a.1 != 4) { return .None }
+    let year = if y.1 == 2 { if y.0 < 70 { 2000 + y.0 } else { 1900 + y.0 } } else { y.0 }
+    if m.0 < 1 || m.0 > 12 || d.0 < 1 { return .None }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let most: i64 = if m.0 == 2 { if leap { 29 } else { 28 } } else if m.0 == 4 || m.0 == 6 || m.0 == 9 || m.0 == 11 { 30 } else { 31 }
+    if d.0 > most { return .None }
+    .Some((year, m.0, d.0))
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Read a number the way people write them: with a currency, a percent sign, or marks between thousands.
+/// 12% is 0.12, and brackets mean less than zero. NaN if it isn't one.
+priv fn number_written(s: str, comma: bool) -> f64 {
+    let owned = std.bytes.of_str(std.text.replace(std.text.replace(s.trim(), "\u{2212}", "-"), "\u{a0}", " "))
+    let b = owned.view_of()
+    let out: Vec<u8> = []
+    let (percent, bracket, minus) = (false, false, false)
+    let digits: u64 = 0
+    // Digits since the last mark between thousands, which come in threes.
+    let run: u64 = 0
+    let marks: u64 = 0
+    let point = false
+    let ended = false
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        if is_digit(c) {
+            if ended { return std.f64.NAN }
+            out.push(c)
+            digits += 1
+            run += 1
+        } else if c == (if comma { 44 } else { 46 }) {
+            if point || ended || (marks > 0 && run != 3) { return std.f64.NAN }
+            point = true
+            out.push(46)
+        } else if c == (if comma { 46 } else { 44 }) || c == 39 || (c == 32 && digits > 0 && i < b.len() && is_digit(b[i])) {
+            if point || ended || digits == 0 || (marks > 0 && run != 3) || (marks == 0 && run > 3) { return std.f64.NAN }
+            marks += 1
+            run = 0
+        } else if c == 45 && digits == 0 && !minus { minus = true } else if c == 43 && digits == 0 {} else if c == 40 && digits == 0 { bracket = true } else if c == 41 && bracket && digits > 0 { ended = true } else if c == 37 && digits > 0 && !percent {
+            percent = true
+            ended = true
+        } else if c == 32 { if digits > 0 { ended = true } } else if (c == 101 || c == 69) && digits > 0 && marks == 0 && !ended {
+            // 1.2e5: leave the rest to the plain reader.
+            let rest = number_in(if comma { std.text.replace(s, ",", ".") } else { s.clone() })
+            return rest
+        } else if c == 36 || c == 194 || c == 163 || c == 165 || c == 226 || c == 130 || c == 172 {
+            // Dollar, pound, yen and euro, before or after.
+            if digits > 0 { ended = true }
+        } else { return std.f64.NAN }
+    }
+    if digits == 0 || (marks > 0 && !point && run != 3) { return std.f64.NAN }
+    let x = number_in(std.text.from_utf8_lossy(out))
+    if percent { x = number_in("${std.text.from_utf8_lossy(out)}e-2") }
+    if minus != bracket { -x } else { x }
+}
+
+/// The spelling that several ways of writing the same thing share.
+priv fn plain(s: str) -> str {
+    let words: Vec<str> = []
+    for w in std.text.split(std.text.replace(std.text.replace(s, "\u{a0}", " "), "\t", " "), " ") { if w.len() > 0 { words.push(w.lower()) } }
+    std.text.join(words, " ")
+}
+
+pub fn Sheet.keep(mut s: Sheet, yes: [bool]) {
+    let cells: Vec<Vec<str>> = []
+    for k in 0..s.cells.len() {
+        let col: Vec<str> = []
+        for r in 0..yes.len() { if yes[r] { col.push(s.cells[k][r].clone()) } }
+        cells.push(move col)
+    }
+    let from: Vec<u64> = []
+    for r in 0..yes.len() { if yes[r] { from.push(s.from[r]) } }
+    s.cells = move cells
+    s.from = move from
+}
+
+pub fn Sheet.key(s: Sheet, columns: [u64], r: u64) -> str {
+    let out = ""
+    for k in columns {
+        let c = s.cells[k][r]
+        out.push("${c.len()}:")
+        out.push(c)
+    }
+    out
+}
+
+/// Whether a column's words include the usual ways of writing nothing. In a column of numbers these are blanks already.
+priv fn Sheet.gaps(s: Sheet, i: u64) -> Vec<bool> {
+    let numbers = s.numbers(i).is_some()
+    let out: Vec<bool> = []
+    for c in s.cells[i] { out.push(if numbers { is_blank(c) } else { c.trim().len() == 0 }) }
+    out
+}
+
+/// Put worked-out values under a name, old or new. Returns how many cells changed.
+priv fn Sheet.put(mut s: Sheet, name: str, v: Vals) -> (u64, u64) fails { Bad } {
+    let col: Vec<str> = []
+    let holes: u64 = 0
+    for r in 0..s.from.len() {
+        let c = if v.words { v.text[r].clone() } else { written(v.num[r]) }
+        if c.len() == 0 { holes += 1 }
+        col.push(move c)
+    }
+    if s.find(name) is .Some(i) {
+        let changed: u64 = 0
+        let had: u64 = 0
+        for r in 0..col.len() {
+            if s.cells[i][r] != col[r] { changed += 1 }
+            if is_blank(s.cells[i][r]) { had += 1 }
+        }
+        s.cells[i] = move col
+        return (changed, if holes > had { holes - had } else { 0 })
+    }
+    if s.names.len() >= MAX_COLUMNS { fail wrong("That would make more than $MAX_COLUMNS columns.") }
+    let n = col.len()
+    s.names.push(name.clone())
+    s.cells.push(move col)
+    (n, holes)
+}
+
+/// How a step says it wants the original read, if that is what it is about.
+priv struct Reading {
+    skip: u64 = 0
+    pad: bool = false
+    number: bool = false
+}
+
+/// A step about reading: 1 done, 0 something else.
+priv fn reading(step: str, mut how: Reading) -> bool fails { Bad } {
+    let r = Reader { chips: chips(step)?, i: 0, depth: 0 }
+    // A column may be called skip or pad.
+    if r.chips.len() > 1 && r.chips[1].kind == .Sign && r.chips[1].text == "=" { return false }
+    if r.take("skip") {
+        r.need("first", "after \"skip\"")?
+        let n = number_in(r.value()?)
+        if !(n >= 1.0 && n <= 1000.0) || n != std.f64.floor(n) { fail wrong("Skip a whole number of lines, from 1 to 1000.") }
+        if !r.take("lines") { r.need("line", "at the end")? }
+        r.finish()?
+        how.skip = n.to_u64()
+        return true
+    }
+    if r.take("pad") {
+        r.need("short", "after \"pad\"")?
+        r.need("rows", "after \"short\"")?
+        r.finish()?
+        how.pad = true
+        return true
+    }
+    if r.take("number") && r.take("repeated") {
+        r.need("names", "after \"repeated\"")?
+        r.finish()?
+        how.number = true
+        return true
+    }
+    false
+}
+
+/// The lines of a list of steps that count. A # switches a step off.
+pub fn live_steps(recipe: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in std.text.lines(recipe) { if l.trim().len() > 0 && !l.trim().starts_with("#") { out.push(l.trim()) } }
+    out
+}
+
+/// Carry out steps on the original, at most `upto` of them.
+pub fn prepare(raw: str, steps: [str], upto: u64) -> Cleaned { prepare_with(raw, steps, upto, []) }
+
+/// The same, with other tables at hand for the steps that need them.
+pub fn prepare_with(raw: str, steps: [str], upto: u64, tables: [Other]) -> Cleaned {
+    let out = Cleaned { sheet: Sheet { names: [], cells: [], from: [] }, done: [], trouble: "" }
+    let how = Reading {}
+    let first: u64 = 0
+    let n = std.num.min(steps.len(), upto)
+    // Steps about reading have to come first, because everything after them depends on it.
+    while first < n {
+        let is_one = try { reading(steps[first], mut how)? } catch { Bad { message, .. } => {
+            out.trouble = message
+            return out
+        } }
+        if !is_one { break }
+        first += 1
+    }
+    out.sheet = try { opened(raw, how.skip, how.pad, how.number)? } catch { Bad { message, .. } => {
+        out.trouble = message
+        return out
+    } }
+    let rows = out.sheet.from.len()
+    for _ in 0..first { out.done.push(Done { rows_before: rows, rows_after: rows, cells: 0, blanked: 0 }) }
+    for k in first..n { out.further_with(steps[k], tables) }
+    out
+}
+
+/// Whether a step is about how to read the original.
+pub fn is_reading(step: str) -> bool {
+    let how = Reading {}
+    try { reading(step, mut how)? } catch { Bad { .. } => step.starts_with("skip") || step.starts_with("pad") }
+}
+
+/// Do one more step. After trouble the sheet may be half changed, so nobody may use it then.
+pub fn Cleaned.further(mut c: Cleaned, step: str) { c.further_with(step, []) }
+
+pub fn Cleaned.further_with(mut c: Cleaned, step: str, tables: [Other]) {
+    if c.trouble.len() > 0 { return }
+    let before = c.sheet.from.len()
+    try {
+        let r = Reader { chips: chips(step)?, i: 0, depth: 0 }
+        let formula = r.chips.len() > 1 && r.chips[1].kind == .Sign && r.chips[1].text == "="
+        let note = ""
+        let (cells, blanked): (u64, u64) = if !formula && r.take("join") {
+            note = c.sheet.join(mut r, tables)?
+            (0, 0)
+        } else if !formula && r.take("add") {
+            note = c.sheet.append(mut r, tables)?
+            (0, 0)
+        } else { c.sheet.step(step)? }
+        if c.sheet.from.len() == 0 { fail wrong("This would leave no rows.") }
+        c.done.push(Done { rows_before: before, rows_after: c.sheet.from.len(), cells, blanked, note })
+    } catch { Bad { message, .. } => { c.trouble = message } }
+}
+
+/// Steps that would let a table be read that can't be read as it is. Where one isn't enough, a cure holds
+/// several, on lines of their own.
+pub fn first_aid(raw: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if raw.trim().len() == 0 || prepare(raw, [], 0).trouble.len() == 0 { return out }
+    // The beginning of a long file shows what is wrong with it, so that not all of it has to be read many times.
+    let lines = std.text.split(raw, "\n")
+    let some = raw.clone()
+    if lines.len() > LOOKED_AT {
+        lines.truncate(LOOKED_AT)
+        some = std.text.join(lines, "\n")
+    }
+    // The names stand on the line that gives the most columns. A line with numbers in it is rarely that one.
+    let best: (u64, u64, u64) = (NOWHERE, 1, 0)
+    for k in 0..11 {
+        let c = prepare(some, way(k, true, true), 9)
+        if c.trouble.len() > 0 { continue }
+        let odd: u64 = 0
+        for n in c.sheet.names { if n.len() > 1 && n[0..1] == "_" && is_digit(std.bytes.of_str(n).view_of()[1]) { odd = 1 } }
+        if odd < best.0 || (odd == best.0 && c.sheet.names.len() > best.1) { best = (odd, c.sheet.names.len(), k) }
+    }
+    if best.0 == NOWHERE { return out }
+    let k = best.2
+    // Only as much as is needed.
+    for (pad, number) in [(false, false), (true, false), (false, true), (true, true)] {
+        let steps = way(k, pad, number)
+        if prepare(raw, steps, 9).trouble.len() > 0 { continue }
+        let words: Vec<str> = []
+        if k > 0 { words.push("skip the ${if k == 1 { "first line" } else { "first $k lines" }}") }
+        if pad { words.push("fill short rows with blanks") }
+        if number { words.push("number the names") }
+        let said = if words.len() == 3 { "${words[0]}, ${words[1]} and ${words[2]}" } else { std.text.join(words, " and ") }
+        out.push(("${said[0..1].upper()}${said[1..said.len()]}", std.text.join(steps, "\n")))
+        break
+    }
+    out
+}
+
+const LOOKED_AT: u64 = 300
+
+priv fn way(k: u64, pad: bool, number: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if k > 0 { out.push("skip first $k lines") }
+    if pad { out.push("pad short rows") }
+    if number { out.push("number repeated names") }
+    out
+}
+
+/// Do one step. Returns how many cells it changed, and how many of them ended up blank.
+/// The table may be left half changed when it fails, so nobody may use it then.
+pub fn Sheet.step(mut s: Sheet, step: str) -> (u64, u64) fails { Bad } {
+    let how = Reading {}
+    if reading(step, mut how)? { fail wrong("Steps about how to read the original have to come before all others.") }
+    let r = Reader { chips: chips(step)?, i: 0, depth: 0 }
+    let n = s.from.len()
+    let made = r.chips.len() > 1 && r.chips[0].kind == .Word && r.chips[1].kind == .Sign && r.chips[1].text == "="
+    if made {
+        let name = r.name()?
+        r.i += 1
+        let v = r.formula(s)?
+        r.finish()?
+        return s.put(name, v)?
+    }
+    if r.take("rename") {
+        let i = r.column(s)?
+        r.need("to", "after the column's name")?
+        let name = r.name()?
+        r.finish()?
+        if s.find(name) is .Some(j) { if j != i { fail wrong("There is already a column called $name.") } }
+        s.names[i] = name
+        return (0, 0)
+    }
+    if r.take("drop") {
+        let gone = r.columns(s)?
+        r.finish()?
+        if gone.len() == s.names.len() { fail wrong("That would leave no columns.") }
+        s.only(gone, false)
+        return (0, 0)
+    }
+    if r.take("keep") {
+        if r.take("columns") {
+            let some = r.columns(s)?
+            r.finish()?
+            s.only(some, true)
+            return (0, 0)
+        }
+        r.need("rows", "or \"columns\" after \"keep\"")?
+        r.need("where", "after \"rows\"")?
+        let yes = r.test(s)?
+        s.keep(yes)
+        return (0, 0)
+    }
+    if r.take("remove") {
+        if r.take("duplicate") {
+            r.need("rows", "after \"duplicate\"")?
+            r.finish()?
+            let all: Vec<u64> = []
+            for k in 0..s.names.len() { all.push(k) }
+            s.unique(all)
+            return (0, 0)
+        }
+        if r.take("repeats") {
+            r.need("of", "after \"repeats\"")?
+            let by = r.columns(s)?
+            r.finish()?
+            s.unique(by)
+            return (0, 0)
+        }
+        r.need("rows", "after \"remove\"")?
+        if r.take("with") {
+            r.need("blanks", "after \"with\"")?
+            let of: Vec<u64> = []
+            if r.take("in") { of = r.columns(s)? } else { for k in 0..s.names.len() { of.push(k) } }
+            r.finish()?
+            let yes = Vec.filled<bool>(n, true)
+            for k in of {
+                let holes = s.gaps(k)
+                for i in 0..n { if holes[i] { yes[i] = false } }
+            }
+            s.keep(yes)
+            return (0, 0)
+        }
+        r.need("where", "or \"with blanks\" after \"rows\"")?
+        let yes = r.test(s)?
+        for i in 0..n { yes[i] = !yes[i] }
+        s.keep(yes)
+        return (0, 0)
+    }
+    if r.take("treat") {
+        let values: Vec<str> = []
+        loop {
+            values.push(r.value()?)
+            if !r.take(",") { break }
+        }
+        r.need("as", "after the values")?
+        r.need("blank", "after \"as\"")?
+        let of: Vec<u64> = []
+        if r.take("in") { of = r.columns(s)? } else { for k in 0..s.names.len() { of.push(k) } }
+        r.finish()?
+        let nums: Vec<f64> = []
+        for v in values { nums.push(number_in(v)) }
+        let changed: u64 = 0
+        for k in of {
+            for i in 0..n {
+                let c = s.cells[k][i]
+                if c.len() == 0 { continue }
+                let hit = false
+                for j in 0..values.len() { hit = hit || holds(c, values[j], nums[j]) }
+                if hit {
+                    s.cells[k][i] = ""
+                    changed += 1
+                }
+            }
+        }
+        return (changed, changed)
+    }
+    if r.take("replace") {
+        let old = r.value()?
+        r.need("with", "after the value to replace")?
+        let new = r.value()?
+        r.need("in", "after the new value")?
+        let of = r.columns(s)?
+        r.finish()?
+        let num = number_in(old)
+        let changed: u64 = 0
+        for k in of {
+            for i in 0..n {
+                if holds(s.cells[k][i], old, num) && s.cells[k][i] != new {
+                    s.cells[k][i] = new.clone()
+                    changed += 1
+                }
+            }
+        }
+        return (changed, if new.trim().len() == 0 { changed } else { 0 })
+    }
+    if r.take("read") { return s.reread(mut r)? }
+    if r.take("tidy") {
+        let of = r.columns(s)?
+        r.finish()?
+        let changed: u64 = 0
+        for k in of {
+            // Each group of spellings takes the one that is used most.
+            let seen: Map<str, u64> = Map.new()
+            let counts: Map<str, u64> = Map.new()
+            let best: Vec<(str, u64)> = []
+            for c in s.cells[k] {
+                let t = squeezed(c)
+                let m = if counts.get_cloned(t) is .Some(x) { x + 1 } else { 1 }
+                counts.insert(t.clone(), m)
+                let key = plain(c)
+                if seen.get_cloned(key) is .Some(g) { if m > best[g].1 { best[g] = (t, m) } } else {
+                    seen.insert(key, best.len())
+                    best.push((t, m))
+                }
+            }
+            for i in 0..n {
+                let g = if seen.get_cloned(plain(s.cells[k][i])) is .Some(g) { g } else { continue }
+                if s.cells[k][i] != best[g].0 {
+                    s.cells[k][i] = best[g].0.clone()
+                    changed += 1
+                }
+            }
+        }
+        return (changed, 0)
+    }
+    if r.take("fill") {
+        r.need("blanks", "after \"fill\"")?
+        r.need("in", "after \"blanks\"")?
+        let of = r.columns(s)?
+        r.need("with", "after the columns")?
+        let how = if r.at("mean") || r.at("median") || r.at("previous") || r.at("most") { r.name()? } else { "" }
+        if how == "most" { r.need("common", "after \"most\"")? }
+        let given = if how.len() == 0 { r.value()? } else { "" }
+        r.finish()?
+        if how.len() == 0 && given.trim().len() == 0 { fail wrong("Fill blanks with something that isn't blank.") }
+        let changed: u64 = 0
+        for k in of {
+            let holes = s.gaps(k)
+            let with = given.clone()
+            if how == "mean" || how == "median" {
+                let .Some(xs) = s.numbers(k) else { fail wrong("${s.names[k]} isn't all numbers, so it has no $how.") }
+                with = written(total(how, xs))
+            } else if how == "most" {
+                let counts: Map<str, u64> = Map.new()
+                let top: u64 = 0
+                for i in 0..n {
+                    if holes[i] { continue }
+                    let m = if counts.get_cloned(s.cells[k][i]) is .Some(x) { x + 1 } else { 1 }
+                    counts.insert(s.cells[k][i].clone(), m)
+                    if m > top {
+                        top = m
+                        with = s.cells[k][i].clone()
+                    }
+                }
+            }
+            for i in 0..n {
+                if !holes[i] {
+                    if how == "previous" { with = s.cells[k][i].clone() }
+                    continue
+                }
+                if with.len() == 0 { continue }
+                s.cells[k][i] = with.clone()
+                changed += 1
+            }
+        }
+        return (changed, 0)
+    }
+    if r.take("limit") {
+        let of = r.columns(s)?
+        r.need("between", "after the columns")?
+        let low = number_in(r.value()?)
+        r.need("and", "after the lower limit")?
+        let high = number_in(r.value()?)
+        r.finish()?
+        if !(low <= high) { fail wrong("The lower limit has to be a number no larger than the upper one.") }
+        let changed: u64 = 0
+        for k in of {
+            let .Some(xs) = s.numbers(k) else { fail wrong("${s.names[k]} isn't all numbers.") }
+            for i in 0..n {
+                if xs[i] < low || xs[i] > high {
+                    s.cells[k][i] = written(if xs[i] < low { low } else { high })
+                    changed += 1
+                }
+            }
+        }
+        return (changed, 0)
+    }
+    if r.take("merge") {
+        r.need("rare", "after \"merge\"")?
+        r.need("values", "after \"rare\"")?
+        r.need("of", "after \"values\"")?
+        let k = r.column(s)?
+        r.need("under", "after the column")?
+        let least = number_in(r.value()?)
+        r.need("as", "after the number of rows")?
+        let name = r.value()?
+        r.finish()?
+        if !(least >= 1.0) { fail wrong("Say how many rows a value needs to keep its own name.") }
+        let holes = s.gaps(k)
+        let counts: Map<str, u64> = Map.new()
+        for c in s.cells[k] { counts.insert(c.clone(), if counts.get_cloned(c) is .Some(x) { x + 1 } else { 1 }) }
+        let changed: u64 = 0
+        for i in 0..n {
+            let c = s.cells[k][i].clone()
+            let m = if counts.get_cloned(c) is .Some(x) { x } else { 0 }
+            if !holes[i] && m.to_f64() < least && c != name {
+                s.cells[k][i] = name.clone()
+                changed += 1
+            }
+        }
+        return (changed, 0)
+    }
+    if r.take("sort") {
+        r.need("by", "after \"sort\"")?
+        let by: Vec<u64> = []
+        let down: Vec<bool> = []
+        loop {
+            let k = r.column(s)?
+            by.push(k)
+            down.push(r.take("descending"))
+            if !r.take(",") { break }
+        }
+        r.finish()?
+        s.sort(by, down)
+        return (0, 0)
+    }
+    if r.take("summarise") || r.take("summarize") {
+        s.summarise(mut r)?
+        return (0, 0)
+    }
+    if r.take("stack") {
+        s.stack(mut r)?
+        return (0, 0)
+    }
+    if r.take("spread") {
+        s.spread(mut r)?
+        return (0, 0)
+    }
+    let word = r.chips[0].text.clone()
+    let known = ["rename", "drop", "keep", "remove", "treat", "replace", "read", "tidy", "fill", "limit", "merge", "sort", "summarise", "stack", "spread", "join", "add", "skip", "pad"]
+    let near = nearest(word, known)
+    fail wrong("I don't know the step \"$word\".${if near.len() > 0 { " Did you mean $near?" } else { " A new column is written name = formula." }}")
+}
+
+/// One space between words and none around them.
+priv fn squeezed(s: str) -> str {
+    let words: Vec<str> = []
+    for w in std.text.split(std.text.replace(std.text.replace(s, "\u{a0}", " "), "\t", " "), " ") { if w.len() > 0 { words.push(w.clone()) } }
+    std.text.join(words, " ")
+}
+
+/// Rows where a test holds. A row where it can't be told, because something is blank, isn't one of them.
+pub fn Reader.test(mut r: Reader, s: Sheet) -> Vec<bool> fails { Bad } {
+    let v = r.formula(s)?
+    r.finish()?
+    if v.words { fail wrong("That isn't a test. Compare it with something, such as = \"north\".") }
+    let out: Vec<bool> = []
+    for x in v.num { out.push(!std.f64.is_nan(x) && x != 0.0) }
+    out
+}
+
+/// Keep these columns, in their order, or all but these.
+priv fn Sheet.only(mut s: Sheet, some: [u64], keep: bool) {
+    let names: Vec<str> = []
+    let cells: Vec<Vec<str>> = []
+    for k in 0..s.names.len() {
+        let listed = false
+        for x in some { listed = listed || x == k }
+        if listed != keep { continue }
+        names.push(s.names[k].clone())
+        cells.push(std.mem.take(mut s.cells[k]))
+    }
+    s.names = move names
+    s.cells = move cells
+}
+
+/// The first row of each kind.
+priv fn Sheet.unique(mut s: Sheet, by: [u64]) {
+    let seen: Map<str, bool> = Map.new()
+    let yes: Vec<bool> = []
+    for r in 0..s.from.len() {
+        let key = s.key(by, r)
+        let known = seen.get_cloned(key).is_some()
+        yes.push(!known)
+        if !known { seen.insert(key, true) }
+    }
+    s.keep(yes)
+}
+
+priv fn Sheet.sort(mut s: Sheet, by: [u64], down: [bool]) {
+    let n = s.from.len()
+    let ranks: Vec<Vec<f64>> = []
+    let words: Vec<bool> = []
+    for k in by {
+        let xs = s.numbers(k)
+        words.push(xs.is_none())
+        ranks.push(if xs is .Some(v) { v.clone() } else { [] })
+    }
+    let order: Vec<u64> = []
+    for i in 0..n { order.push(i) }
+    order.sort_unstable_by({ a, b =>
+        let out: std.Ordering = .Equal
+        for j in 0..by.len() {
+            if out != .Equal { continue }
+            // Blanks go last, whichever way round.
+            let (x_gone, y_gone) = if words[j] { (s.cells[by[j]][a].trim().len() == 0, s.cells[by[j]][b].trim().len() == 0) } else { (std.f64.is_nan(ranks[j][a]), std.f64.is_nan(ranks[j][b])) }
+            if x_gone || y_gone {
+                out = x_gone.cmp(y_gone)
+                continue
+            }
+            out = if words[j] { s.cells[by[j]][a].cmp(s.cells[by[j]][b]) } else { order_of(ranks[j][a], ranks[j][b]) }
+            if down[j] { out = match out { .Less => .Greater, .Greater => .Less, _ => .Equal } }
+        }
+        if out == .Equal { a.cmp(b) } else { out }
+    })
+    let cells: Vec<Vec<str>> = []
+    for k in 0..s.cells.len() {
+        let col: Vec<str> = []
+        for i in order { col.push(s.cells[k][i].clone()) }
+        cells.push(move col)
+    }
+    let from: Vec<u64> = []
+    for i in order { from.push(s.from[i]) }
+    s.cells = move cells
+    s.from = move from
+}
+
+/// `read price as number with decimal comma` or `read day as date day first`.
+pub fn Sheet.reread(mut s: Sheet, mut r: Reader) -> (u64, u64) fails { Bad } {
+    let of = r.columns(s)?
+    r.need("as", "after the columns")?
+    let dates = r.take("date")
+    if !dates { r.need("number", "or \"date\" after \"as\"")? }
+    let comma = false
+    let (day_first, month_first) = (false, false)
+    if !dates && r.take("with") {
+        r.need("decimal", "after \"with\"")?
+        r.need("comma", "after \"decimal\"")?
+        comma = true
+    }
+    if dates && r.take("day") {
+        r.need("first", "after \"day\"")?
+        day_first = true
+    } else if dates && r.take("month") {
+        r.need("first", "after \"month\"")?
+        month_first = true
+    }
+    r.finish()?
+    let changed: u64 = 0
+    for k in of {
+        if dates && !day_first && !month_first {
+            let (one, other) = s.orders(k)
+            if one && other { fail wrong("The dates in ${s.names[k]} could have the day or the month first. End the step with \"day first\" or \"month first\".") }
+            day_first = one && !other
+        }
+        for i in 0..s.from.len() {
+            let c = s.cells[k][i]
+            if is_blank(c) { continue }
+            let new = if dates {
+                let .Some((y, m, d)) = date_in(c, day_first) else { fail wrong("\"$c\", in row ${s.from[i]} of the original, isn't a date I can read. Treat it as blank or correct it first.") }
+                "${if y < 1000 { "0" } else { "" }}$y-${two(m)}-${two(d)}"
+            } else {
+                let x = if !comma && !std.f64.is_nan(number_in(c)) { number_in(c) } else { number_written(c, comma) }
+                if std.f64.is_nan(x) { fail wrong("\"$c\", in row ${s.from[i]} of the original, isn't a number I can read. Treat it as blank or correct it first.") }
+                if number_in(c) == x { c.clone() } else { written(x) }
+            }
+            if new != c {
+                s.cells[k][i] = new
+                changed += 1
+            }
+        }
+        if !month_first && dates { day_first = false }
+    }
+    (changed, 0)
+}
+
+/// Whether a column of dates could have the day first, but not read the same way round, and the month first.
+priv fn Sheet.orders(s: Sheet, k: u64) -> (bool, bool) {
+    let (day, month, differ) = (true, true, false)
+    for c in s.cells[k] {
+        if is_blank(c) { continue }
+        let one = date_in(c, true)
+        let two = date_in(c, false)
+        if one.is_none() { day = false }
+        if two.is_none() { month = false }
+        if one is .Some(a) { if two is .Some(b) { if a.1 != b.1 { differ = true } } }
+    }
+    if day && month && !differ { (false, true) } else { (day, month) }
+}
+
+/// `summarise by store, week: total = sum(sales), rows = count()`.
+pub fn Sheet.summarise(mut s: Sheet, mut r: Reader) fails { Bad } {
+    r.need("by", "after \"summarise\"")?
+    let by = r.columns(s)?
+    r.need(":", "after the groups")?
+    let n = s.from.len()
+    let seen: Map<str, u64> = Map.new()
+    let groups: Vec<u64> = []
+    let firsts: Vec<u64> = []
+    for i in 0..n {
+        let key = s.key(by, i)
+        if seen.get_cloned(key) is .Some(g) { groups.push(g) } else {
+            seen.insert(key, firsts.len())
+            groups.push(firsts.len())
+            firsts.push(i)
+        }
+    }
+    let names: Vec<str> = []
+    let cells: Vec<Vec<str>> = []
+    for k in by {
+        names.push(s.names[k].clone())
+        let col: Vec<str> = []
+        for i in firsts { col.push(s.cells[k][i].clone()) }
+        cells.push(move col)
+    }
+    loop {
+        let name = r.name()?
+        if names.contains(name) { fail wrong("Two of the new columns are called $name.") }
+        r.need("=", "after the new name")?
+        let what = r.name()?
+        if !is_total(what) { fail wrong("$what doesn't sum up a group. Use sum, mean, median, min, max, sd, count, first or last.") }
+        r.need("(", "after $what")?
+        let col: Vec<str> = []
+        if what == "count" && r.take(")") {
+            let counts = Vec.filled<u64>(firsts.len(), 0)
+            for g in groups { counts[g] += 1 }
+            for c in counts { col.push("$c") }
+        } else {
+            let v = r.formula(s)?
+            r.need(")", "to close $what(")?
+            if v.words {
+                if what != "first" && what != "last" && what != "count" { fail wrong("$what needs numbers, but this is text.") }
+                let picked = Vec.filled<str>(firsts.len(), "")
+                let counts = Vec.filled<u64>(firsts.len(), 0)
+                for i in 0..n {
+                    if v.text[i].trim().len() == 0 { continue }
+                    if counts[groups[i]] == 0 || what == "last" { picked[groups[i]] = v.text[i].clone() }
+                    counts[groups[i]] += 1
+                }
+                if what == "count" { for c in counts { col.push("$c") } } else { col = move picked }
+            } else { for x in totals(what, v.num, groups, firsts.len()) { col.push(written(x)) } }
+        }
+        names.push(name)
+        cells.push(move col)
+        if !r.take(",") { break }
+    }
+    r.finish()?
+    if names.len() > MAX_COLUMNS { fail wrong("That would make more than $MAX_COLUMNS columns.") }
+    let from: Vec<u64> = []
+    for i in firsts { from.push(s.from[i]) }
+    s.names = move names
+    s.cells = move cells
+    s.from = move from
+}
+
+/// `stack tv, radio into channel, spend`: one row for each of the columns, in place of one row with them all.
+pub fn Sheet.stack(mut s: Sheet, mut r: Reader) fails { Bad } {
+    let of = r.columns(s)?
+    r.need("into", "after the columns")?
+    let label = r.name()?
+    r.need(",", "between the two new names")?
+    let value = r.name()?
+    r.finish()?
+    if of.len() < 2 { fail wrong("Name at least two columns to stack.") }
+    if label == value { fail wrong("The two new columns need different names.") }
+    let names: Vec<str> = []
+    let rest: Vec<u64> = []
+    for k in 0..s.names.len() {
+        if of.contains(k) { continue }
+        if s.names[k] == label || s.names[k] == value { fail wrong("There is already a column called ${s.names[k]}.") }
+        names.push(s.names[k].clone())
+        rest.push(k)
+    }
+    if s.from.len() * of.len() > MAX_ROWS { fail wrong("That would make more than $MAX_ROWS rows.") }
+    let cells: Vec<Vec<str>> = []
+    for _ in 0..rest.len() + 2 { cells.push([]) }
+    let from: Vec<u64> = []
+    for i in 0..s.from.len() {
+        for k in of {
+            for j in 0..rest.len() { cells[j].push(s.cells[rest[j]][i].clone()) }
+            cells[rest.len()].push(s.names[k].clone())
+            cells[rest.len() + 1].push(s.cells[k][i].clone())
+            from.push(s.from[i])
+        }
+    }
+    names.push(label)
+    names.push(value)
+    s.names = move names
+    s.cells = move cells
+    s.from = move from
+}
+
+/// Something in a table that is worth a look, with steps that would deal with it.
+pub struct Concern {
+    /// The column it is about, or one past the last for the whole table.
+    pub column: u64
+    pub message: str
+    /// What each button says, and the step it adds.
+    pub cures: Vec<(str, str)>
+}
+
+/// A value as a step would have to write it.
+pub fn quoted(s: str) -> str {
+    let plain_word = s.len() > 0 && !is_digit(std.bytes.of_str(s).view_of()[0])
+    for c in std.bytes.of_str(s).view_of() { plain_word = plain_word && (is_letter(c) || is_digit(c)) }
+    // These say how to fill blanks, so as values they need quotes.
+    if s == "mean" || s == "median" || s == "previous" || s == "most" { return "\"$s\"" }
+    if plain_word || !std.f64.is_nan(number_in(s)) && !std.text.contains(s, "+") && s.trim() == s && !s.starts_with(".") { return s.clone() }
+    if std.text.contains(s, "\"") { "'$s'" } else { "\"$s\"" }
+}
+
+/// Look for the usual trouble. Nothing here changes the table.
+pub fn Sheet.concerns(s: Sheet) -> Vec<Concern> {
+    let out: Vec<Concern> = []
+    let n = s.from.len()
+    let whole = s.names.len()
+    if n > 1 {
+        let all: Vec<u64> = []
+        for k in 0..whole { all.push(k) }
+        let seen: Map<str, bool> = Map.new()
+        let twice: u64 = 0
+        for i in 0..n {
+            let key = s.key(all, i)
+            if seen.get_cloned(key).is_some() { twice += 1 } else { seen.insert(key, true) }
+        }
+        if twice > 0 { out.push(Concern { column: whole, message: "$twice ${if twice == 1 { "row is an exact copy" } else { "rows are exact copies" }} of another.", cures: [("Remove the copies", "remove duplicate rows")] }) }
+    }
+    for k in 0..whole {
+        let name = s.names[k].clone()
+        let short = short_name(name)
+        if short != name && short.len() > 0 && s.find(short).is_none() { out.push(Concern { column: k, message: "The name has marks in it that a model can't use, so they became underscores.", cures: [("Call it $short", "rename $name to $short")] }) }
+        let seen: Map<str, u64> = Map.new()
+        let kinds: Vec<(str, u64)> = []
+        let filled: u64 = 0
+        for c in s.cells[k] {
+            if is_blank(c) { continue }
+            filled += 1
+            if seen.get_cloned(c) is .Some(j) { kinds[j].1 += 1 } else {
+                seen.insert(c.clone(), kinds.len())
+                kinds.push((c.clone(), 1))
+            }
+        }
+        if filled == 0 {
+            out.push(Concern { column: k, message: "Every row is blank.", cures: [("Drop the column", "drop $name")] })
+            continue
+        }
+        if kinds.len() == 1 && n > 2 && filled == n {
+            out.push(Concern { column: k, message: "Every row says ${kinds[0].0}, so it can't explain anything.", cures: [("Drop the column", "drop $name")] })
+            continue
+        }
+        if s.numbers(k) is .Some(xs) {
+            s.placeholders(k, xs, mut out)
+            let ys: Vec<f64> = []
+            for x in xs { if !std.f64.is_nan(x) { ys.push(std.f64.abs(x)) } }
+            let middle = total("median", ys)
+            if middle >= 1e6 {
+                let (by, word) = if middle >= 1e9 { ("1000000000", "billions") } else { ("1000000", "millions") }
+                out.push(Concern { column: k, message: "The numbers are very large, which slows sampling down and can stop it working.", cures: [("Count in $word", "$name = $name / $by")] })
+            }
+            continue
+        }
+        // Text. Is it numbers or dates in disguise?
+        let (points, commas, day, month, bare): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+        let odd: Vec<str> = []
+        let not_dates: Vec<str> = []
+        for (c, m) in kinds {
+            let isnt = std.f64.is_nan(number_in(c))
+            if !isnt { bare += m }
+            let one = !isnt || !std.f64.is_nan(number_written(c, false))
+            let two = !std.f64.is_nan(number_written(c, true))
+            if one { points += m }
+            if two { commas += m }
+            if !one && !two && odd.len() < 9 { odd.push(c.clone()) }
+            let a = date_in(c, true).is_some()
+            let b = date_in(c, false).is_some()
+            if a { day += m }
+            if b { month += m }
+            if !a && !b && not_dates.len() < 9 { not_dates.push(c.clone()) }
+        }
+        let best = std.num.max(points, commas)
+        let dates = std.num.max(day, month)
+        if dates * 10 >= filled * 8 && dates >= best {
+            if not_dates.len() > 0 && not_dates.len() < 6 && dates < filled {
+                out.push(Concern { column: k, message: "Nearly all of these are dates, but not ${listed(not_dates)}.", cures: [("Treat as blank", "treat ${values(not_dates)} as blank in $name")] })
+            } else if dates == filled {
+                let (one, two) = s.orders(k)
+                let done = true
+                for (c, _) in kinds { done = done && c.len() == 10 && c[4..5] == "-" }
+                if done { out.push(Concern { column: k, message: "A model needs dates as numbers.", cures: [("Count the days", "${name}_days = days($name)"), ("Take the month", "${name}_month = month($name)"), ("Take the weekday", "${name}_weekday = weekday($name)")] }) } else if one && two { out.push(Concern { column: k, message: "These look like dates, but ${kinds[0].0} could have the day or the month first.", cures: [("Day first", "read $name as date day first"), ("Month first", "read $name as date month first")] }) } else { out.push(Concern { column: k, message: "These look like dates.", cures: [("Read as dates", "read $name as date")] }) }
+            }
+            continue
+        }
+        if best * 10 >= filled * 8 {
+            if odd.len() > 0 {
+                if odd.len() < 6 { out.push(Concern { column: k, message: "Nearly all of these are numbers, but not ${listed(odd)}.", cures: [("Treat as blank", "treat ${values(odd)} as blank in $name")] }) }
+            } else if points == filled && commas == filled && bare < filled {
+                out.push(Concern { column: k, message: "Numbers with marks in them, where a comma could be between thousands or before decimals.", cures: [("Thousands", "read $name as number"), ("Decimals", "read $name as number with decimal comma")] })
+            } else if points == filled { out.push(Concern { column: k, message: "Numbers written as text, such as ${marked(kinds)}.", cures: [("Read as numbers", "read $name as number")] }) } else if commas == filled { out.push(Concern { column: k, message: "Numbers with a decimal comma, such as ${marked(kinds)}.", cures: [("Read as numbers", "read $name as number with decimal comma")] }) }
+            continue
+        }
+        // Spellings of the same thing.
+        let same: Map<str, str> = Map.new()
+        let pair = ""
+        let extra: u64 = 0
+        for (c, _) in kinds {
+            let key = plain(c)
+            if same.get_cloned(key) is .Some(other) {
+                extra += 1
+                if pair.len() == 0 { pair = "\"$other\" and \"$c\"" }
+            } else { same.insert(key, c.clone()) }
+        }
+        if extra > 0 { out.push(Concern { column: k, message: "$pair differ only in capitals or spaces, so they count as different groups.", cures: [("Use one spelling", "tidy $name")] }) }
+        let holes: Vec<str> = []
+        for (c, _) in kinds { if has_word(["none", "unknown", "missing", "n.a.", "-", "--", "?", "."], c.trim().lower()) { holes.push(c.clone()) } }
+        for c in s.cells[k] { if c.trim().len() > 0 && is_blank(c) && !holes.contains(c) { holes.push(c.clone()) } }
+        if holes.len() > 0 && holes.len() < 6 { out.push(Concern { column: k, message: "${listed(holes)} may mean that nothing is known, but ${if holes.len() == 1 { "counts" } else { "count" }} as a group.", cures: [("Treat as blank", "treat ${values(holes)} as blank in $name")] }) }
+        if kinds.len() == filled && filled > 20 { out.push(Concern { column: k, message: "Every row has its own value, so this is a label and not a group.", cures: [("Drop the column", "drop $name")] }) } else if kinds.len() > 5 {
+            let rare: u64 = 0
+            for (_, m) in kinds { if m < 3 { rare += 1 } }
+            if rare > 2 && rare * 4 > kinds.len() && filled > 5 * kinds.len() { out.push(Concern { column: k, message: "$rare of the ${kinds.len()} values come up only once or twice.", cures: [("Merge them", "merge rare values of $name under 3 as other")] }) }
+        }
+    }
+    out
+}
+
+/// A name without the underscores that stand for spaces and marks at its end, or doubled in the middle.
+priv fn short_name(name: str) -> str {
+    if !name.ends_with("_") && !std.text.contains(name, "__") { return name.clone() }
+    let parts: Vec<str> = []
+    for p in std.text.split(name, "_") { if p.len() > 0 { parts.push(p.clone()) } }
+    let out = std.text.join(parts, "_")
+    if name.starts_with("_") { "_$out" } else { out }
+}
+
+/// Numbers that stand for nothing, such as -999, far from all the others.
+priv fn Sheet.placeholders(s: Sheet, k: u64, xs: [f64], mut out: Vec<Concern>) {
+    let codes: [f64; 7] = [-999.0, -9999.0, -99.0, 999.0, 9999.0, 99999.0, -1.0]
+    for code in codes {
+        let m: u64 = 0
+        let (low, high) = (std.f64.INFINITY, -std.f64.INFINITY)
+        let others: u64 = 0
+        for x in xs {
+            if x == code { m += 1 } else if !std.f64.is_nan(x) {
+                others += 1
+                low = std.f64.min(low, x)
+                high = std.f64.max(high, x)
+            }
+        }
+        if m == 0 || others < 5 || m > others { continue }
+        let span = std.f64.max(high - low, 1e-9)
+        let far = if code < 0.0 { low - code } else { code - high }
+        let sure = if code == -1.0 { m > 1 && low >= 0.0 && far > 0.0 && high > 10.0 } else { far > 2.0 * span }
+        if !sure { continue }
+        out.push(Concern { column: k, message: "${written(code)} comes up ${if m == 1 { "once" } else { "$m times" }}, far from everything else. It may stand for a blank.", cures: [("Treat as blank", "treat ${written(code)} as blank in ${s.names[k]}")] })
+    }
+}
+
+priv fn listed(words: [str]) -> str {
+    let out: Vec<str> = []
+    for w in words { out.push("\"$w\"") }
+    if out.len() == 1 { return out[0].clone() }
+    let last = out[out.len() - 1].clone()
+    out.truncate(out.len() - 1)
+    "${std.text.join(out, ", ")} and $last"
+}
+
+priv fn values(words: [str]) -> str {
+    let out: Vec<str> = []
+    for w in words { out.push(quoted(w)) }
+    std.text.join(out, ", ")
+}
+
+/// The first of these that isn't a plain number already.
+priv fn marked(kinds: [(str, u64)]) -> str {
+    for (c, _) in kinds { if std.f64.is_nan(number_in(c)) { return c.clone() } }
+    kinds[0].0.clone()
+}

@@ -1,0 +1,142 @@
+namespace ppl
+
+const SHEET_ROWS: str = "store,week,price,ads,sales,late\na,1,2,3,10,\na,2,3,1,12,4\nb,1,2,5,9,5\nb,2,4,2,14,3\n"
+
+priv fn described(pieces: [Piece], name: str) -> str {
+    for p in pieces {
+        if p.name != name { continue }
+        let kind = match p.stand { .Data => "data", .Parameter => "parameter", .Whole => "whole", .Observed => "observed", .Derived => "derived", .Term => "term" }
+        return "$kind ${p.dist}|${p.plate} ${p.copies}|${p.size}|${std.text.join(p.from, " ")}"
+    }
+    "missing"
+}
+
+test "every statement is described" {
+    let m = compile("""
+b ~ normal(0, 1)
+spread ~ half_normal(1)
+level[store] ~ normal(b, spread) noncentered
+w[3] ~ normal(0, 1)
+B[store, 2] ~ normal(0, 1)
+k ~ uniform_int(1, 3)
+curve(x, half) = x / (x + half) * b
+z = standardize(price)
+mu = level[store] + curve(ads, 2) + z + w[1] + B[store, 1]
+s ~ half_normal(1)
+sales ~ censored(normal(mu + k, s), 0, 100)
+late ~ poisson(exp(b))
+lift = mean(mu - do(ads = 0, mu))
+log_density(-square(w[2]))
+""", SHEET_ROWS)?
+    assert described(m.pieces, "b") == "parameter normal| 1||"
+    assert described(m.pieces, "level") == "parameter normal|store 2||b spread"
+    assert described(m.pieces, "w") == "parameter normal| 1|3|"
+    assert described(m.pieces, "B") == "parameter normal|store 2|2|"
+    assert described(m.pieces, "k") == "whole uniform_int| 1||"
+    assert described(m.pieces, "z") == "derived |row 4||price"
+    // What a function reads counts, and what it calls its inputs does not.
+    assert described(m.pieces, "mu") == "derived |row 4||ads b level w B z"
+    assert described(m.pieces, "sales") == "observed censored normal|row 4||k mu s"
+    assert described(m.pieces, "late") == "observed poisson|row 4||b"
+    // Lines worked out again for do are not read by the line that asks.
+    assert described(m.pieces, "lift") == "derived | 1||mu"
+    assert described(m.pieces, "log_density") == "term | 1||w"
+    assert described(m.pieces, "price") == "data |row 4||" && described(m.pieces, "ads") == "data |row 4||"
+    assert described(m.pieces, "store") == "missing" && described(m.pieces, "week") == "missing"
+    assert m.functions.len() == 1 && m.functions[0] == "curve(x, half)"
+}
+
+test "names that share a line each get a piece" {
+    let joint = compile("(a[store], c[store]) ~ multi_normal((0, 0), (1, 1), lkj(2))\nsales ~ normal(a[store] + c[store] * price, 1)", SHEET_ROWS)?
+    assert described(joint.pieces, "a") == "parameter multi_normal|store 2||" && described(joint.pieces, "c") == "parameter multi_normal|store 2||"
+    let both = compile("m ~ normal(0, 1)\nS[2, 2] ~ wishart(3, identity(2))\n[sales, ads] ~ multi_normal([m, m], S)", SHEET_ROWS)?
+    assert described(both.pieces, "sales") == "observed multi_normal|row 4||m S" && described(both.pieces, "ads") == "observed multi_normal|row 4||m S"
+    assert described(both.pieces, "S") == "parameter wishart| 1|2 by 2|"
+    let guided = compile("a ~ normal(0, 1)\ns ~ half_normal(1)\nu[store] ~ guided(normal(0, s), sales ~ poisson_log(a))", SHEET_ROWS)?
+    assert described(guided.pieces, "u") == "parameter guided normal|store 2||s"
+    assert described(guided.pieces, "sales") == "observed poisson_log|row 4||u a"
+    let logged = compile("m ~ normal(0, 1)\nlog(sales) ~ normal(m, 1)", SHEET_ROWS)?
+    assert described(logged.pieces, "sales") == "observed normal|row 4||m"
+}
+
+priv fn mistakes(src: str) -> str {
+    let out = ""
+    for f in review(src, SHEET_ROWS).flaws { out.push("${f.line}:${f.col}-${f.end} ${f.fix}|") }
+    out
+}
+
+test "every mistake is told once, at its place" {
+    // The second line is wrong, the third builds on it, and the fourth has a mistake of its own.
+    assert mistakes("a ~ normal(0, 1)\nb ~ nromal(0, 1)\nc = b + a\nsales ~ normal(a, sgima)\n") == "2:5-11 normal|4:19-24 |"
+    assert mistakes("sigma ~ half_normal(1)\nsales ~ normal(prize, sgima)") == "2:16-21 price|"
+    assert mistakes("lvl[stor] ~ normal(0, 1)") == "1:5-9 store|"
+    assert mistakes("a = epx(1)") == "1:5-8 exp|"
+    // A bracket left open doesn't take the rest of the model with it.
+    assert mistakes("a ~ normal(0, 1\nb ~ normal(0, 1)\nsales ~ normal(b, zz)") == "1:11-12 |3:19-21 |"
+    assert mistakes("a ~ normal(0, 1)\nb $ 3\nsales ~ normal(a, 0)") == "2:3-4 |3:19-20 |"
+    let late = review("sales ~ normal(m, 1)\nm ~ normal(0, 1)\n", SHEET_ROWS)
+    assert late.flaws.len() == 1 && std.text.contains(late.flaws[0].message, "defined on line 2")
+}
+
+test "what can be read of a broken model is still described" {
+    let r = review("a ~ normal(0, 1)\nb ~ nope(1)\nsales ~ normal(a, 1)\n", SHEET_ROWS)
+    assert described(r.pieces, "a") == "parameter normal| 1||" && described(r.pieces, "sales") == "observed normal|row 4||a"
+    assert described(r.pieces, "b") == "missing"
+    assert review("a ~ normal(0, 1)", "x,x\n1,2").flaws[0].data
+}
+
+test "the words of the language are words it knows" {
+    for (usage, _, dist) in words() {
+        let r = review("zz ~ ${head(usage)}()\nqq = ${head(usage)}()", "x\n1\n")
+        for f in r.flaws {
+            if dist && f.line == 1 { assert !std.text.contains(f.message, "isn't a distribution I know") }
+            if !dist && f.line == 2 { assert !std.text.contains(f.message, "isn't a function I know") }
+        }
+    }
+}
+
+test "near words" {
+    assert distance("sigma", "sgima") == 1 && distance("abc", "abc") == 0 && distance("", "ab") == 2
+    assert nearest("pirce", ["ads", "price"]) == "price" && nearest("zebra", ["ads", "price"]) == ""
+}
+
+test "a function's inputs are not outcomes, and a broken line still offers its name" {
+    let m = compile("f(x, k) = x * k\nb ~ normal(0, 1)\ny ~ normal(f(x, b), 1)", "x,y\n1,2\n2,3\n")?
+    for p in m.pieces { if p.name == "x" { assert p.stand == .Data } }
+    let r = review("gama = 2 * zz\ny ~ normal(gamma, 1)", "x,y\n1,2\n2,3\n")
+    let fix = ""
+    for f in r.flaws { if f.line == 2 { fix = f.fix.clone() } }
+    assert fix == "gama"
+}
+
+test "an outcome with the wrong capital is recognised" {
+    let r = review("b ~ normal(0, 1)\nY ~ normal(b * x, 1)", "x,y\n1,2\n2,3\n")
+    assert r.flaws.len() == 1 && r.flaws[0].fix == "y" && r.flaws[0].line == 2 && r.flaws[0].col == 1 && r.flaws[0].end == 2
+}
+
+test "a word is found on the lines around the one it is said to be on" {
+    let src = "a ~ normal(\n    b, 1)\n# c\nc = 1"
+    assert find_word(src, 1, "a") == (1, 1, 2)
+    assert find_word(src, 2, "a") == (1, 1, 2)
+    assert find_word(src, 1, "b") == (2, 5, 6)
+    assert find_word(src, 2, "c") == (4, 1, 2)
+    assert find_word(src, 1, "zz").2 == 0
+}
+
+test "a fix for a statement over several lines lands on the word" {
+    let data = "sales,x\n1,2\n2,3\n4,4\n"
+    let src = "b ~ normal(0, 1)\nsale ~ normal(\n    b * x,\n    1)"
+    let r = review(src, data)
+    assert r.flaws.len() > 0
+    let f = r.flaws[0].clone()
+    assert f.fix == "sales" && f.line == 2 && f.col == 1 && f.end == 5
+}
+
+test "what do sets by hand is not used from the model" {
+    let data = "x,y\n1,2\n2,3\n3,5\n"
+    let m = compile("a ~ normal(0, 1)\nb ~ normal(0, 1)\ny ~ normal(a + b * x, 1)\nlift = mean(do(x = 0, a + b * x))\nrise = mean(do(x = x + 1, a + b * x))", data)?
+    for p in m.pieces {
+        if p.name == "lift" { assert !p.from.contains("x") && p.from.contains("a") }
+        if p.name == "rise" { assert p.from.contains("x") }
+    }
+}

@@ -1,0 +1,334 @@
+/// What the model misses, one outcome at a time, with the one that matters most first.
+namespace lab.app
+
+/// Rows needed before a pattern in what is left over can be told from luck, and simulated data sets to judge it by.
+const FEWEST: u64 = 12
+const JUDGES: u64 = 100
+/// Stretches of time to average over, and columns and levels to look through.
+const STRETCHES: u64 = 12
+const SPLITS: u64 = 5
+const KINDS: u64 = 30
+const DRAWN: u64 = 12
+
+/// What came of checking one outcome.
+pub struct Finding {
+    /// Its first column's place in `sites`.
+    head: u64
+    name: str
+    helper: bool
+    bad: bool
+    /// The findings in words, and the charts behind them.
+    why: str
+    body: str
+}
+
+/// The outcomes, each by its first column's place in `sites`. Columns modelled together are one.
+pub fn App.heads(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..a.sites.len() { if !a.sites[k].follows() { out.push(k) } }
+    out
+}
+
+/// What to call an outcome.
+pub fn App.called(a: App, head: u64) -> str {
+    let name = a.sites[head].name.clone()
+    let k = head + 1
+    while k < a.sites.len() && a.sites[k].follows() {
+        name.push(", ${a.sites[k].name}")
+        k += 1
+    }
+    name
+}
+
+/// The outcome everything is judged by: the one the reader chose, else the one the data are about, else the longest.
+pub fn App.main(a: App) -> u64 {
+    let heads = a.heads()
+    if heads.len() == 0 { return NONE }
+    for k in heads { if a.mainly.len() > 0 && a.called(k) == a.mainly { return k } }
+    let about = if a.outcome < a.table.columns.len() { a.table.columns[a.outcome].name.clone() } else { "" }
+    let best = NONE
+    for k in heads {
+        let s = a.sites[k]
+        if s.helper { continue }
+        if s.name == about { return k }
+        if best == NONE || s.seen.len() > a.sites[best].seen.len() { best = k }
+    }
+    if best == NONE { heads[0] } else { best }
+}
+
+/// A menu for choosing it, when there is a choice.
+pub fn App.chooser(a: App) -> str {
+    let heads = a.heads()
+    let own: u64 = 0
+    for k in heads { if !a.sites[k].helper { own += 1 } }
+    if own < 2 { return "" }
+    let out = ""
+    let main = a.main()
+    for k in heads { if !a.sites[k].helper || k == main { out.push(option(k, a.called(k), k == main)) } }
+    "<p class=\"picks\"><label>Judge the model by <select id=\"main\" data-act=\"main\">$out</select></label></p>"
+}
+
+/// Compare every outcome with its simulations. The simulations are gone after this.
+pub fn App.weigh_up(mut a: App) {
+    let all = lab.checks.compare(a.sites, a.checks)
+    let out: Vec<Finding> = []
+    for head in a.heads() {
+        let f = Finding { head, name: a.called(head), helper: a.sites[head].helper, bad: false, why: "", body: "" }
+        let odd: Vec<str> = []
+        let huge = false
+        let any = false
+        let last = head + 1
+        while last < a.sites.len() && a.sites[last].follows() { last += 1 }
+        for m in all {
+            if m.site < head || m.site >= last { continue }
+            any = true
+            huge = huge || m.huge
+            for x in m.odd { odd.push(x.clone()) }
+            f.body.push(m.body)
+        }
+        if !any { continue }
+        let why: Vec<str> = []
+        if odd.len() > 0 { why.push("Simulated data rarely matches ${escape(std.text.join(odd, ", "))}. Try another distribution, or add what the model leaves out.") } else if huge { why.push("Some simulated values were too large to hold. Tighten the priors, or check for an exp of something large.") }
+        let left = ""
+        for k in head..last {
+            let l = a.leftover(k)
+            for w in l.words { why.push(w.clone()) }
+            left.push(l.html)
+        }
+        f.bad = why.len() > 0
+        f.why = std.text.join(why, " ")
+        f.body = "$left${f.body}"
+        out.push(move f)
+    }
+    a.findings = move out
+}
+
+/// Whether the outcome that matters most is missing something, and whether any other is.
+pub fn App.missing(a: App) -> (Option<str>, Option<str>) {
+    let main = a.main()
+    let (first, other): (Option<str>, Option<str>) = (.None, .None)
+    for f in a.findings {
+        if !f.bad { continue }
+        if f.head == main { first = .Some(f.name.clone()) } else if !f.helper && other.is_none() { other = .Some(f.name.clone()) }
+    }
+    (first, other)
+}
+
+/// The verdicts, the main one open and the rest folded away.
+pub fn App.verdicts(a: App) -> str {
+    if a.findings.len() == 0 { return "" }
+    let main = a.main()
+    let single = a.findings.len() == 1
+    let first = ""
+    let rest = ""
+    for pass in [false, true] {
+        for f in a.findings {
+            let name = "<code>${escape(f.name)}</code>"
+            if f.head == main {
+                if pass { continue }
+                let title = if f.bad { "The model misses something in ${if single { "the data" } else { name }}." } else if single { "The data looks like the model's." } else { "$name looks like the model's." }
+                let why = if f.bad { f.why.clone() } else { "On every measure below, your data falls within what the fit simulates. That is a weak test, because the fit has already seen this data." }
+                first = "<div class=\"verdict\" data-state=\"${if f.bad { "bad" } else { "ok" }}\"><h2>$title</h2><p>$why</p></div>${f.body}<p class=\"note\">Under each measure, the line is your data and the shaded band is the middle 94% of the data sets simulated from the fit. The last column is how often a simulation comes out at least as high as your data.</p>"
+                continue
+            }
+            if f.helper != pass { continue }
+            let state = if f.bad { "misses something" } else { "looks like the model's" }
+            let role = if f.helper { ", which only fills in blanks" } else { "" }
+            let why = if f.bad { "<p>${f.why}</p>" } else { "" }
+            rest.push("<details class=\"other\" id=\"other${f.head}\" data-state=\"${if f.bad && !f.helper { "bad" } else { "ok" }}\"><summary>$name$role: $state</summary>$why${f.body}</details>")
+        }
+    }
+    let others = if rest.len() > 0 { "<h3>The other lines about data</h3>$rest" } else { "" }
+    "${a.chooser()}$first$others"
+}
+
+/// What the rail says of the check.
+pub fn App.found(a: App) -> (str, str) {
+    let (first, other) = a.missing()
+    if first is .Some(name) { return ("bad", "Misses something in $name") }
+    if other is .Some(name) { return ("warn", "Look at $name") }
+    if a.visited[CHECK] { ("done", "Nothing stands out") } else { ("todo", "Not looked at") }
+}
+
+/// Choose what to judge the model by.
+pub fn App.judge_by(mut a: App, head: u64) {
+    if head >= a.sites.len() || a.sites[head].follows() { return }
+    a.mainly = a.called(head)
+    a.guess = NONE
+    if a.drawable(head) { a.fit_site = head }
+    let html = a.verdicts()
+    a.send("html", "#verdicts", move html)
+    let fit = a.fitted()
+    a.send("html", "#fitted", move fit)
+    a.fill(2)
+    a.steer()
+}
+
+/// What an outcome still does once the model has had its say.
+priv struct Left {
+    words: Vec<str>
+    html: str
+}
+
+/// Rows put into bins: how far the data's bins stray from the model's middle, against how far its own simulations do.
+/// `own` holds each row's leftover, and `sets` the same for each simulated data set, one after another.
+priv fn strays(own: [f64], sets: [f64], bin: [u64], bins: u64) -> (f64, Vec<f64>) {
+    let n = own.len()
+    let size = Vec.filled<f64>(bins, 0.0)
+    for b in bin { size[b] += 1.0 }
+    let sum = Vec.filled<f64>(bins, 0.0)
+    let found: Vec<f64> = []
+    for s in 0..=sets.len() / n {
+        std.slice.fill(mut sum, 0.0)
+        for i in 0..n { sum[bin[i]] += if s == 0 { own[i] } else { sets[(s - 1) * n + i] } }
+        let total: f64 = 0.0
+        for b in 0..bins { if size[b] > 0.0 { total += sum[b] * sum[b] / size[b] } }
+        found.push(total)
+    }
+    (found[0], found[1..found.len()].to_vec())
+}
+
+/// Average leftover in each bin, with the middle 94% of the same in the simulations.
+priv fn averages(own: [f64], sets: [f64], bin: [u64], bins: u64) -> Vec<(f64, f64, f64)> {
+    let n = own.len()
+    let size = Vec.filled<f64>(bins, 0.0)
+    for b in bin { size[b] += 1.0 }
+    let many = sets.len() / n
+    let mean = Vec.filled<f64>(bins, 0.0)
+    for i in 0..n { mean[bin[i]] += own[i] / size[bin[i]] }
+    let all = Vec.filled<f64>(bins * many, 0.0)
+    for s in 0..many { for i in 0..n { all[bin[i] * many + s] += sets[s * n + i] / size[bin[i]] } }
+    let out: Vec<(f64, f64, f64)> = []
+    for b in 0..bins {
+        let xs = all[b * many..(b + 1) * many].to_vec()
+        std.slice.sort_f64(mut xs)
+        out.push((mean[b], ppl.diagnose.quantile(xs, 0.03), ppl.diagnose.quantile(xs, 0.97)))
+    }
+    out
+}
+
+/// "5.2 above" or "5.2 below".
+priv fn beside(x: f64) -> str { "${figure(std.f64.abs(x))} ${if x < 0.0 { "below" } else { "above" }}" }
+
+pub fn App.leftover(a: App, k: u64) -> Left {
+    let out = Left { words: [], html: "" }
+    if !a.drawable(k) || a.fits.len() == 0 { return out }
+    let t = a.table
+    let (start, width) = a.block(k)
+    let many = a.fits.len() / width
+    let site = a.sites[k]
+    if many < JUDGES { return out }
+    // Each row less the middle of its own simulations, as it is and in units of their spread.
+    let (rows, raw, own): (Vec<u64>, Vec<f64>, Vec<f64>) = ([], [], [])
+    let (raws, sets): (Vec<Vec<f64>>, Vec<Vec<f64>>) = ([], [])
+    let shown = site.shown()
+    for i in 0..shown.len() {
+        let y = site.values[shown[i]]
+        let xs: Vec<f64> = []
+        for s in 0..many { xs.push(a.fits[s * width + start + i]) }
+        let (mean, sd) = mean_sd(xs)
+        if !std.f64.is_finite(y) || !std.f64.is_finite(mean) || !(sd > 0.0) || !std.f64.is_finite(sd) { continue }
+        rows.push(shown[i])
+        raw.push(y - mean)
+        own.push((y - mean) / sd)
+        let (r, z): (Vec<f64>, Vec<f64>) = ([], [])
+        for x in xs {
+            r.push(x - mean)
+            z.push((x - mean) / sd)
+        }
+        raws.push(move r)
+        sets.push(move z)
+    }
+    let n = rows.len()
+    if n < FEWEST { return out }
+    let (flat_raw, flat): (Vec<f64>, Vec<f64>) = ([], [])
+    for s in 0..many {
+        for i in 0..n {
+            flat_raw.push(raws[i][s])
+            flat.push(sets[i][s])
+        }
+    }
+    let clock = t.clock() ?? NONE
+    if clock != NONE {
+        let c = t.columns[clock]
+        // The times in order, whether they are numbers or dates.
+        let order = rows.clone()
+        order.sort_by({ p, q => if c.numbers.len() > 0 { if c.numbers[p] < c.numbers[q] { .Less } else if c.numbers[p] > c.numbers[q] { .Greater } else { .Equal } } else { c.text[p].cmp(c.text[q]) } })
+        let when: Vec<str> = []
+        let place_of: Map<u64, u64> = Map.new()
+        for r in order {
+            if when.len() == 0 || when[when.len() - 1] != c.text[r] { when.push(c.text[r].clone()) }
+            place_of.insert(r, when.len() - 1)
+        }
+        let bins = std.num.min(std.num.min(STRETCHES, when.len()), n / 3)
+        if when.len() >= 8 && bins >= 4 {
+            let bin: Vec<u64> = []
+            for r in rows { bin.push((place_of.get_cloned(r) ?? 0) * bins / when.len()) }
+            let (own_t, luck) = strays(own, flat, bin, bins)
+            let above: f64 = 0.0
+            for x in luck { if x >= own_t { above += 1.0 / many.to_f64() } }
+            let bands = averages(raw, flat_raw, bin, bins)
+            let (xs, mid, low, high): (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [], [])
+            let tall: f64 = 0.0
+            let (top, foot): (u64, u64) = (0, 0)
+            for b in 0..bins {
+                tall = std.f64.max(tall, 1.1 * std.f64.max(std.f64.abs(bands[b].0), std.f64.max(std.f64.abs(bands[b].1), std.f64.abs(bands[b].2))))
+                if bands[b].0 > bands[top].0 { top = b }
+                if bands[b].0 < bands[foot].0 { foot = b }
+            }
+            let spans: Vec<str> = []
+            for b in 0..bins {
+                // The first and last times that fall in this bin.
+                let from = (b * when.len() + bins - 1) / bins
+                let to = ((b + 1) * when.len() + bins - 1) / bins - 1
+                spans.push(if from == to { when[from].clone() } else { "${when[from]} to ${when[to]}" })
+                xs.push((b.to_f64() + 0.5) / bins.to_f64())
+                mid.push(place(bands[b].0, -tall, tall))
+                low.push(place(bands[b].1, -tall, tall))
+                high.push(place(bands[b].2, -tall, tall))
+            }
+            let marks: Vec<(f64, f64, str)> = []
+            for b in 0..bins { marks.push((xs[b], mid[b], "${c.name} ${spans[b]}: ${beside(bands[b].0)}")) }
+            let name = "<code>${escape(c.name)}</code>"
+            let odd = above < 0.01
+            if odd { out.words.push("What is left over moves with $name: highest at ${escape(spans[top])}, lowest at ${escape(spans[foot])}. A season, a trend or something else that changes over time may be missing.") }
+            let chart = legible(framed("${ribbon(xs, low, high)}<path class=\"flat\" d=\"M0 150H600\"/>${line(xs, mid, "found")}${dots(xs, mid, "dot")}", c.name, "gap", (escape(when[0]), escape(when[when.len() - 1])), (figure(-tall), figure(tall)), "What is left of ${escape(site.name)} over ${escape(c.name)}"), [0.0, when.len().to_f64(), -tall, tall], marks)
+            out.html.push("<h3>What is left over in time</h3>$chart<p class=\"note\">Average of <code>${escape(site.name)}</code> less what the model expects. ${if odd { "It leaves the band by more than luck allows, so there is a pattern the model doesn't have." } else { "Luck alone could draw this line." }}</p>")
+        }
+    }
+    let tried: u64 = 0
+    for g in 0..t.columns.len() {
+        let c = t.columns[g]
+        if tried == SPLITS { break }
+        if g == clock || c.name == site.name || !can_group(c, t.rows) { continue }
+        let (names, _, index) = levels(c)
+        if names.len() > KINDS { continue }
+        tried += 1
+        let bin: Vec<u64> = []
+        for r in rows { bin.push(index[r]) }
+        let (own_t, luck) = strays(own, flat, bin, names.len())
+        // Several columns are tried, so none of the simulations may reach it.
+        let odd = true
+        for x in luck { odd = odd && x < own_t }
+        if !odd { continue }
+        let bands = averages(raw, flat_raw, bin, names.len())
+        let order: Vec<(f64, u64)> = []
+        let tall: f64 = 0.0
+        for b in 0..names.len() {
+            let out_by = std.f64.max(bands[b].0 - bands[b].2, bands[b].1 - bands[b].0)
+            order.push((-out_by, b))
+            tall = std.f64.max(tall, 1.1 * std.f64.max(std.f64.abs(bands[b].0), std.f64.max(std.f64.abs(bands[b].1), std.f64.abs(bands[b].2))))
+        }
+        by_first(mut order)
+        let name = "<code>${escape(c.name)}</code>"
+        out.words.push("What is left over differs by $name, most of all for ${escape(names[order[0].1])}, which is ${beside(bands[order[0].1].0)} what the model expects. Try a level for each $name, or an effect that differs by it.")
+        let list = ""
+        for i in 0..std.num.min(order.len(), DRAWN) {
+            let b = order[i].1
+            let (from, to, dot) = (600.0 * place(bands[b].1, -tall, tall), 600.0 * place(bands[b].2, -tall, tall), 600.0 * place(bands[b].0, -tall, tall))
+            list.push("<li><span>${escape(names[b])}</span><svg viewBox=\"0 0 600 20\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><path class=\"span\" d=\"M${point(from, 10.0)}H${std.text.fmt_f64_fixed(to, 1)}\"/><path class=\"zero\" d=\"M300 0V20\"/><path class=\"dot\" d=\"M${point(dot, 10.0)}h0\"/></svg><span>${beside(bands[b].0)}</span></li>")
+        }
+        out.html.push("<h3>What is left over by $name</h3><ul class=\"when by\">$list</ul><p class=\"note\">Average of <code>${escape(site.name)}</code> less what the model expects, with the middle 94% of the same in simulated data.</p>")
+    }
+    out
+}

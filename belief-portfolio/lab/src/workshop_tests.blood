@@ -1,0 +1,337 @@
+namespace lab.app
+
+const STORES: str = "store,region,sales,ads,temp\ns1,North,\"$1,200\",10,20\ns1,north,\"$1,300\",12,21\ns2,South,\"$1,900\",30,-999\ns2,South,\"$2,100\",31,19\ns2,South,\"$2,100\",31,19\ns1,North,\"$1,250\",11,22\ns2,South,\"$2,000\",29,24\ns1,North,\"$1,210\",13,18\n"
+
+/// What the page does when a button that changes the steps is pressed.
+priv fn App.pressed(mut a: App, act: str, n: u64, value: str) -> bool {
+    a.act(act, n, value)
+    let (model, raw) = (a.model.clone(), a.raw.clone())
+    a.edit(model, raw)
+}
+
+priv fn App.sent(a: App, op: str) -> str {
+    let out = "nothing"
+    for p in a.patches { if p.op == op { out = p.value.clone() } }
+    out
+}
+
+priv fn shop() -> App {
+    let a = App.new()
+    a.act("recipe", 0, "")
+    let _ = a.bring("", STORES)
+    a
+}
+
+test "without steps the chains get the original, letter for letter" {
+    let a = shop()
+    assert a.data == STORES && a.recipe.len() == 0
+    assert a.sent("cleaned") == "nothing"
+}
+
+test "with steps the model, the page and the chains get the same table" {
+    let a = shop()
+    assert a.pressed("step-add", 0, "keep rows where region != \"South\"")
+    assert a.table.rows == 4
+    assert a.sent("cleaned") == a.data
+    assert ppl.Table.parse(a.data)?.rows == 4
+    assert a.raw == STORES
+    assert a.sent("recipe") == "keep rows where region != \"South\""
+}
+
+test "a step that can't run stops the fit and says which" {
+    let a = shop()
+    let _ = a.pressed("step-add", 0, "drop temp")
+    let _ = a.pressed("step-add", 0, "sort by ads")
+    assert a.ready
+    a.act("step-edit", 0, "")
+    assert !a.pressed("step-add", 0, "drop ads")
+    assert !a.ready && a.stopped() == 2
+    assert a.trouble == "There is no column called ads at this point."
+    assert a.standing(DATA).1 == "Step 2 can't run"
+    // Switched off, it no longer stands in the way.
+    let _ = a.pressed("step-on", 1, "")
+    assert a.trouble == "" && a.recipe_text() == "drop ads\n# sort by ads"
+}
+
+test "a step that makes no sense is not added" {
+    let a = shop()
+    let _ = a.pressed("step-add", 0, "drop nothing_here")
+    assert a.recipe.len() == 0
+}
+
+test "steps move, go and come back" {
+    let a = shop()
+    for s in ["tidy region", "drop temp", "sort by ads"] { let _ = a.pressed("step-add", 0, s) }
+    let _ = a.pressed("step-up", 2, "")
+    assert a.recipe_text() == "tidy region\nsort by ads\ndrop temp"
+    let _ = a.pressed("step-down", 0, "")
+    assert a.recipe_text() == "sort by ads\ntidy region\ndrop temp"
+    let _ = a.pressed("step-gone", 1, "")
+    assert a.recipe_text() == "sort by ads\ndrop temp"
+    let _ = a.pressed("step-clear", 0, "")
+    assert a.data == STORES && a.sent("original") == ""
+    let _ = a.pressed("step-undo", 0, "")
+    assert a.recipe_text() == "sort by ads\ndrop temp" && a.table.columns.len() == 4
+}
+
+test "an outcome that was text is found once it is numbers" {
+    let a = shop()
+    let _ = a.pressed("step-add", 0, "read sales as number")
+    assert a.table.columns[a.outcome].name == "sales"
+    assert a.table.columns[2].numbers[0] == 1200.0
+}
+
+test "columns keep what they were for when others come and go" {
+    let a = App.new()
+    a.act("recipe", 0, "")
+    let _ = a.bring("", "a,b,y,c\n1,5,2,3\n2,3,4,1\n3,6,5,7\n4,1,9,2\n")
+    a.act("role", 1, "0")
+    let _ = a.pressed("step-add", 0, "drop a")
+    assert a.table.columns[a.outcome].name == "y"
+    assert a.roles[0] == .Leave && a.roles[2] == .Predictor
+    let _ = a.pressed("step-add", 0, "c_log = log(c)")
+    assert a.table.columns[a.outcome].name == "y" && a.roles[3] == .Leave && a.roles[2] == .Predictor
+    let _ = a.pressed("step-add", 0, "rename y to amount")
+    assert a.table.columns[a.outcome].name == "amount"
+}
+
+test "a model written by hand is left alone" {
+    let a = shop()
+    let mine = "m ~ normal(20, 10)\nads ~ normal(m, 5)"
+    let _ = a.edit(mine, STORES)
+    let _ = a.pressed("step-add", 0, "drop temp")
+    assert a.model == mine && a.ready
+}
+
+test "work that was saved with steps opens with them" {
+    let a = App.new()
+    a.act("recipe", 0, "drop temp\n# drop ads")
+    let _ = a.bring("m ~ normal(20, 10)\nads ~ normal(m, 5)", STORES)
+    assert a.table.columns.len() == 4 && a.recipe.len() == 2 && a.ready
+    // And an example that is opened next has none.
+    a.open(0)
+    assert a.recipe.len() == 0 && a.data == a.examples[0].data
+}
+
+test "steps on an example make it the visitor's own" {
+    let a = App.new()
+    let _ = a.pressed("step-add", 0, "remove duplicate rows")
+    assert a.mine && a.changed
+}
+
+test "every suggestion can be taken from the page" {
+    let a = shop()
+    a.act("view", 3, "")
+    let n: u64 = 0
+    while a.concerns.len() > 0 && n < 12 {
+        let _ = a.pressed("step-cure", 0, "")
+        n += 1
+    }
+    assert a.concerns.len() == 0 && a.trouble == "" && n == a.recipe.len()
+}
+
+test "a table with uneven rows opens where it can be mended" {
+    let a = App.new()
+    a.act("recipe", 0, "")
+    let _ = a.bring("", "a,b\n1,2\n3\n4,5\n")
+    assert a.view == CLEAN && a.table.columns.len() == 0
+    let _ = a.pressed("step-cure", 0, "")
+    assert a.table.rows == 3 && a.trouble == ""
+}
+
+test "every tool in the form words a step that runs" {
+    let a = shop()
+    a.act("view", 3, "")
+    for tool in 0..STACK + 1 {
+        for choice in 0..std.num.max(options(tool).len(), 1) {
+            a.act("tool", 0, "$tool")
+            let column = if tool == DATE || (tool == DERIVE && choice > 3 && choice < 8) { "day" } else if tool == TIDY || tool == MERGE { "region" } else { "ads" }
+            if column == "day" { continue }
+            a.act("part", 0, if tool == KEEP && choice == 8 || tool == REMOVE && choice == 8 { "region" } else { column })
+            a.act("part", 1, "$choice")
+            a.act("part", 2, if tool == FORMULA || tool == RENAME { "fresh" } else if tool == STACK { "ads, temp" } else if choice == 8 { "Nor" } else { "13" })
+            if tool == REPLACE || tool == LIMIT || tool == FORMULA { a.act("part", 3, "31") }
+            let step = a.worded()
+            assert step.len() > 0
+            let c = a.clean.clone()
+            c.further(step)
+            assert c.trouble == "" || c.trouble == "This would leave no rows."
+        }
+    }
+}
+
+test "a step that changes the table puts a finished fit out of date" {
+    let a = shop()
+    let _ = a.edit("m ~ normal(20, 10)\nads ~ normal(m, 5)", STORES)
+    a.stage = 2
+    a.stale = false
+    a.running = false
+    assert a.settled()
+    let _ = a.pressed("step-add", 0, "remove duplicate rows")
+    assert !a.settled() && a.tried.len() == 0
+}
+
+const SHOPS: str = "store,size\ns1,100\ns2,250\n"
+
+test "a second table can be joined, and goes with the work" {
+    let a = shop()
+    a.act("other", 0, "Shops 2024.csv\n$SHOPS")
+    assert a.others.len() == 1 && a.told == "" && a.source == 1
+    a.act("step-join", 0, "")
+    // The form is ready to join it by the column that both have.
+    assert a.source == 0 && a.draft.text == "join Shops_2024 by store"
+    a.act("try", 0, "join Shops_2024 by store")
+    assert a.sent("text") == "Every row has a match."
+    assert a.pressed("step-add", 0, "join Shops_2024 by store")
+    assert a.table.columns.len() == 6 && a.table.rows == 8
+    assert a.sent("cleaned") == a.data
+    // The same work, opened again.
+    let kept = a.sent("tables")
+    let b = App.new()
+    b.act("recipe", 0, "")
+    b.act("tables", 0, kept)
+    b.act("recipe", 0, "join Shops_2024 by store")
+    let _ = b.bring("", STORES)
+    assert b.ready && b.data == a.data && b.source == 0
+    // Without the table the step can't run, and says so.
+    assert !b.pressed("step-table", 0, "")
+    assert b.trouble == "There is no other table called Shops_2024. Add its file under Sources first."
+    // Other work doesn't get it.
+    b.act("tables", 0, kept)
+    b.act("source", 1, "")
+    b.act("example", 1, "")
+    assert b.others.len() == 0 && b.source == 0 && b.sent("tables") == ""
+}
+
+const MESSY: str = "Shop list\nstore,size,size\n S1 ,\"1,000\",x\ns2,250\ns2,250\nS9,-1,z\n"
+
+test "a source is cleaned on its own, and the join takes what its steps leave" {
+    let a = shop()
+    let raw = a.data.clone()
+    a.act("other", 0, "shops.csv\n$MESSY")
+    // It can't be read yet, which is nobody's trouble but its own.
+    assert a.source == 1 && a.others[0].trouble == "It can't be read yet."
+    assert a.standing(DATA).0 == "done" && a.data == raw && a.recipe.len() == 0 && a.trouble == ""
+    let _ = a.pressed("step-cure", 0, "")
+    assert a.sides[0].recipe.len() == 3 && a.recipe.len() == 0 && a.others[0].trouble == ""
+    let steps = ["read size as number", "remove duplicate rows", "treat -1 as blank in size", "drop size_2"]
+    for s in steps { let _ = a.pressed("step-add", 0, s) }
+    assert a.sides[0].recipe.len() == 7
+    let done = "store,size\nS1,1000\ns2,250\nS9,\n"
+    assert a.others[0].sheet.csv() == done
+    a.act("take", 0, "")
+    assert a.sent("file") == done
+    // None of this reached the model, or the main table's saved steps.
+    assert a.data == raw && a.ready && a.sent("recipe") == ""
+    assert !a.pressed("step-add", 0, "join shops by store") || a.sides[0].recipe.len() == 7
+    // Cleaned here or cleaned elsewhere, the join is the same.
+    a.act("source", 0, "")
+    assert a.pressed("step-add", 0, "store = if(store = \"s1\", \"S1\", store)")
+    assert a.pressed("step-add", 0, "join shops by store")
+    let b = shop()
+    b.act("other", 0, "shops.csv\n$done")
+    b.act("source", 0, "")
+    let _ = b.pressed("step-add", 0, "store = if(store = \"s1\", \"S1\", store)")
+    let _ = b.pressed("step-add", 0, "join shops by store")
+    assert a.data == b.data && a.table.columns.len() == 6
+    // Its steps and its original come back with the work.
+    let c = App.new()
+    c.act("tables", 0, a.sent("tables"))
+    assert c.sides[0].raw == MESSY && c.sides[0].recipe.len() == 7 && c.others[0].sheet.csv() == done
+}
+
+test "changing a source that is joined changes the model's table, and undo is its own" {
+    let a = shop()
+    a.act("other", 0, "shops.csv\n$SHOPS")
+    a.act("source", 0, "")
+    let _ = a.pressed("step-add", 0, "join shops by store")
+    let before = a.data.clone()
+    a.act("source", 1, "")
+    let _ = a.pressed("step-add", 0, "size = size * 2")
+    assert a.data != before && std.text.contains(a.data, ",200")
+    assert a.recipe.len() == 1 && a.past.len() == 1 && a.sides[0].past.len() == 1
+    let _ = a.pressed("step-undo", 0, "")
+    assert a.data == before && a.recipe.len() == 1
+    // A step that can't run stops the join, by name.
+    let _ = a.pressed("step-add", 0, "keep rows where size > 0")
+    a.act("step-edit", 0, "")
+    assert !a.pressed("step-add", 0, "drop nothing_here")
+    assert a.trouble == "shops isn't ready to be used. Its step 1 can't run." && !a.ready
+    let _ = a.pressed("step-gone", 0, "")
+    assert a.ready && a.data == before
+    // A newer file goes through the same steps.
+    let _ = a.pressed("step-add", 0, "size = size * 2")
+    a.act("other", 2, "newer.csv\nstore,size\ns1,7\ns2,8\n")
+    let (model, raw) = (a.model.clone(), a.raw.clone())
+    let _ = a.edit(model, raw)
+    assert a.others[0].name == "shops" && std.text.contains(a.data, ",14") && a.raw == STORES
+}
+
+test "several sources are kept apart, whatever is in them" {
+    let a = shop()
+    a.act("other", 0, "a.csv\nx,y\n1,é\n\n")
+    let _ = a.pressed("step-add", 0, "y = \"é 5\"")
+    a.act("other", 0, "a.csv\nx,z\n\"b 3\",2\n")
+    let kept = a.sent("tables")
+    let b = App.new()
+    b.act("tables", 0, kept)
+    assert b.others.len() == 2 && b.others[0].name == "a" && b.others[1].name == "a_2"
+    assert b.others[0].sheet.csv() == a.others[0].sheet.csv() && b.others[1].sheet.cells == a.others[1].sheet.cells
+    // The one that is open stays open when one before it goes.
+    b.act("source", 2, "")
+    b.act("step-table", 0, "")
+    assert b.others.len() == 1 && b.others[0].name == "a_2" && b.source == 1
+    b.act("step-table", 0, "")
+    assert b.source == 0
+    // Work from before sources had steps.
+    b.act("tables", 0, "old 8\nx,y\n1,2\nnew 8\nx,z\n1,3\n")
+    assert b.others.len() == 2 && b.others[1].sheet.csv() == "x,z\n1,3\n"
+    for bad in ["x", "x 5\nab", "x -1\nab", "\n\n", "x 1e300\n", "x 2 9\nab", "x 2 -1 3\nab"] { b.act("tables", 0, bad) }
+    assert b.others.len() == 0
+}
+
+test "an empty file isn't taken" {
+    let a = shop()
+    a.act("other", 0, "none.csv\n")
+    assert a.others.len() == 0 && a.told == "none.csv is empty."
+    a.act("other", 1, "huge.csv\n")
+    assert a.others.len() == 0 && std.text.contains(a.told, "over 20 MB")
+}
+
+test "one press puts a file right that has several things wrong, and one undo takes it back" {
+    let a = App.new()
+    a.act("recipe", 0, "")
+    assert !a.bring("", "Sales report\nstore,sales,sales,ads\nN,1,2,3\nS,4,5,6\nE,4\n")
+    assert a.view == CLEAN && a.concerns[0].cures[0].0 == "Skip the first line, fill short rows with blanks and number the names"
+    a.act("try", 0, "pad short rows")
+    assert std.text.contains(a.sent("text"), "Not enough on its own.")
+    a.act("try", 0, "drop ads")
+    assert a.sent("text") == "The text can't be read yet, so say how to read it first."
+    assert a.pressed("step-cure", 0, "")
+    assert a.recipe.len() == 3 && a.table.rows == 3 && a.table.columns.len() == 4
+    assert !a.pressed("step-undo", 0, "")
+    assert a.recipe.len() == 0
+}
+
+test "the form words the new shapes" {
+    let a = shop()
+    a.act("tool", 0, "19")
+    a.act("part", 0, "sales")
+    a.act("part", 1, "1")
+    assert a.draft.text == "spread sales by region"
+    a.act("part", 1, "2")
+    assert a.draft.text == ""
+    a.act("tool", 0, "20")
+    a.act("part", 0, "store")
+    assert a.draft.text == ""
+    a.act("tool", 0, "21")
+    assert a.draft.text == ""
+    a.act("other", 0, "more.csv\nshop,ads\ns1,5\n")
+    a.act("source", 0, "")
+    a.act("tool", 0, "20")
+    a.act("part", 0, "store")
+    a.act("part", 2, "shop")
+    assert a.draft.text == "join more by store = shop"
+    a.act("tool", 0, "21")
+    assert a.draft.text == "add rows of more"
+}

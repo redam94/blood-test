@@ -1,0 +1,204 @@
+/// A small software 3D pipeline. It turns world-space lines, walls and dots into one triangle strip
+/// of clip-space vertices, so the browser only has to draw what it is handed.
+namespace lab.canvas
+
+@derive(Copy)
+pub struct V3 {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+pub fn v3(x: f64, y: f64, z: f64) -> V3 { V3 { x, y, z } }
+
+@derive(Copy)
+pub struct Rgb {
+    pub r: f64
+    pub g: f64
+    pub b: f64
+}
+
+/// From a hex colour such as 0x606d3d.
+pub fn rgb(hex: u64) -> Rgb {
+    Rgb { r: (hex >> 16 & 255).to_f64(), g: (hex >> 8 & 255).to_f64(), b: (hex & 255).to_f64() }
+}
+
+pub fn Rgb.mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
+    Rgb { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t }
+}
+
+/// Little-endian RGBA bytes.
+pub fn Rgb.pack(c: Rgb, alpha: f64) -> u32 {
+    let a = std.f64.clamp(alpha, 0.0, 1.0) * 255.0
+    c.r.to_u32() | c.g.to_u32() << 8 | c.b.to_u32() << 16 | a.to_u32() << 24
+}
+
+@derive(Copy)
+pub struct Clip {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+    pub w: f64
+}
+
+@derive(Copy)
+pub struct Camera {
+    pub eye: V3
+    pub right: V3
+    pub up: V3
+    pub ahead: V3
+    /// Focal scale on each axis.
+    pub fx: f64
+    pub fy: f64
+    /// Horizontal shift in clip units, which makes room for the panel.
+    pub shift: f64
+    pub w: f64
+    pub h: f64
+}
+
+const NEAR: f64 = 3.0
+const FAR: f64 = 70.0
+
+/// Orbit `target` at `dist`. The scene moves right by `shift` pixels.
+pub fn orbit(target: V3, yaw: f64, pitch: f64, dist: f64, w: f64, h: f64, shift: f64) -> Camera {
+    let (sy, cy) = std.f64.sin_cos(yaw)
+    let (sp, cp) = std.f64.sin_cos(pitch)
+    let fy = 1.0 / std.f64.tan(17.0 * std.f64.PI / 180.0)
+    Camera {
+        eye: v3(target.x + dist * cp * sy, target.y + dist * sp, target.z + dist * cp * cy)
+        right: v3(cy, 0.0, -sy)
+        up: v3(-sp * sy, cp, -sp * cy)
+        ahead: v3(-cp * sy, -sp, -cp * cy)
+        fx: fy * h / w
+        fy
+        shift: 2.0 * shift / w
+        w
+        h
+    }
+}
+
+pub fn Camera.clip(c: Camera, p: V3) -> Clip {
+    let x = p.x - c.eye.x
+    let y = p.y - c.eye.y
+    let z = p.z - c.eye.z
+    let w = x * c.ahead.x + y * c.ahead.y + z * c.ahead.z
+    Clip {
+        x: (x * c.right.x + z * c.right.z) * c.fx + c.shift * w
+        y: (x * c.up.x + y * c.up.y + z * c.up.z) * c.fy
+        z: (w * (FAR + NEAR) - 2.0 * FAR * NEAR) / (FAR - NEAR)
+        w
+    }
+}
+
+/// Where a world point lands, in CSS pixels from the top left.
+pub fn Camera.pixel(c: Camera, p: V3) -> (f64, f64) {
+    let q = c.clip(p)
+    ((q.x / q.w + 1.0) * c.w / 2.0, (1.0 - q.y / q.w) * c.h / 2.0)
+}
+
+/// Where the ray through a pixel meets the horizontal plane at height `y`.
+pub fn Camera.ground(c: Camera, px: f64, py: f64, y: f64) -> Option<(f64, f64)> {
+    let a = (2.0 * px / c.w - 1.0 - c.shift) / c.fx
+    let b = (1.0 - 2.0 * py / c.h) / c.fy
+    let dy = c.ahead.y + b * c.up.y
+    let t = (y - c.eye.y) / dy
+    if !(t > 0.0) || !std.f64.is_finite(t) { return .None }
+    let dx = c.ahead.x + a * c.right.x + b * c.up.x
+    let dz = c.ahead.z + a * c.right.z + b * c.up.z
+    .Some((c.eye.x + t * dx, c.eye.z + t * dz))
+}
+
+@derive(Copy)
+struct Dot {
+    at: Clip
+    color: u32
+    half: f64
+}
+
+/// Five words a vertex: clip x, y, z, w as f32 bits, then the packed colour.
+pub const WORDS: u64 = 5
+
+pub struct Painter {
+    pub words: Vec<u32>
+    priv line: Vec<Dot>
+    priv fresh: bool
+}
+
+pub fn Painter.new() -> Painter { Painter { words: [], line: [], fresh: true } }
+
+pub fn Painter.reset(mut p: Painter) {
+    p.words.clear()
+    p.line.clear()
+    p.fresh = true
+}
+
+/// Start a new piece. The strip is stitched to the last one with empty triangles.
+pub fn Painter.lift(mut p: Painter) { p.fresh = true }
+
+priv fn push(mut words: Vec<u32>, c: Clip, color: u32) {
+    words.push(c.x.to_f32().to_bits())
+    words.push(c.y.to_f32().to_bits())
+    words.push(c.z.to_f32().to_bits())
+    words.push(c.w.to_f32().to_bits())
+    words.push(color)
+}
+
+pub fn Painter.vertex(mut p: Painter, c: Clip, color: u32) {
+    if p.fresh {
+        let n = p.words.len()
+        if n > 0 {
+            for i in 0..WORDS {
+                let word = p.words[n - WORDS + i]
+                p.words.push(word)
+            }
+            push(mut p.words, c, color)
+        }
+        p.fresh = false
+    }
+    push(mut p.words, c, color)
+}
+
+/// Add a point to the current line, `px` wide.
+pub fn Painter.to(mut p: Painter, at: Clip, color: u32, px: f64) { p.line.push(Dot { at, color, half: px / 2.0 }) }
+
+/// Draw the current line as a ribbon of constant screen width, pulled toward the viewer by `bias`.
+pub fn Painter.stroke(mut p: Painter, cam: Camera, bias: f64) {
+    let n = p.line.len()
+    if n >= 2 {
+        p.lift()
+        for i in 0..n {
+            let d = p.line[i]
+            let (a, b) = if i + 1 < n { (d.at, p.line[i + 1].at) } else { (p.line[i - 1].at, d.at) }
+            let dx = (b.x / b.w - a.x / a.w) * cam.w
+            let dy = (b.y / b.w - a.y / a.w) * cam.h
+            let len = std.f64.hypot(dx, dy)
+            let ux: f64 = if len > 0.000001 { dx / len } else { 1.0 }
+            let uy: f64 = if len > 0.000001 { dy / len } else { 0.0 }
+            let ox = -uy * d.half * 2.0 / cam.w * d.at.w
+            let oy = ux * d.half * 2.0 / cam.h * d.at.w
+            let z = d.at.z - bias * d.at.w
+            p.vertex(Clip { x: d.at.x + ox, y: d.at.y + oy, z, w: d.at.w }, d.color)
+            p.vertex(Clip { x: d.at.x - ox, y: d.at.y - oy, z, w: d.at.w }, d.color)
+        }
+    }
+    p.line.clear()
+}
+
+/// A flat polygon facing the viewer: a disc with many sides, a diamond with four.
+pub fn Painter.disc(mut p: Painter, cam: Camera, at: Clip, radius: f64, sides: u64, color: u32, bias: f64) {
+    p.lift()
+    for k in 0..sides {
+        // Zigzag across the polygon so it closes as a strip: 0, 1, n-1, 2, n-2, ...
+        let i = if k % 2 == 1 { (k + 1) / 2 } else { (sides - k / 2) % sides }
+        let (s, c) = std.f64.sin_cos(std.f64.TAU * i.to_f64() / sides.to_f64())
+        p.vertex(
+            Clip {
+                x: at.x + s * radius * 2.0 / cam.w * at.w
+                y: at.y + c * radius * 2.0 / cam.h * at.w
+                z: at.z - bias * at.w
+                w: at.w
+            },
+            color,
+        )
+    }
+}

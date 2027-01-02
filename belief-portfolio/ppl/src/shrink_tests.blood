@@ -1,0 +1,70 @@
+namespace ppl
+
+/// Six standard normal predictors, of which the first two matter.
+priv fn wide(rows: u64, seed: u64) -> str {
+    let r = ppl.nuts.Rng.new(seed)
+    let csv = "y"
+    for j in 1..7u64 { csv.push(",x$j") }
+    for _ in 0..rows {
+        let y = r.normal()
+        let line = ""
+        for j in 0..6u64 {
+            let x = r.normal()
+            y += if j == 0 { 2.0 * x } else if j == 1 { -1.5 * x } else { 0.0 }
+            line.push(",$x")
+        }
+        csv.push("\n$y$line")
+    }
+    csv
+}
+
+const ALL: str = "[x1, x2, x3, x4, x5, x6]"
+
+priv fn averages(src: str, csv: str) -> (Vec<f64>, u64) fails { Bad } {
+    let m = compile(src, csv)?
+    let w = m.labels.len()
+    let sum = Vec.filled<f64>(2 * w, 0.0)
+    let lost: u64 = 0
+    for seed in 1..5u64 {
+        let .Some(f) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed, warmup: 500, draws: 1000, target: 0.95 }) else { return ([], 0) }
+        lost += f.divergences
+        for t in 0..1000u64 { for j in 0..w {
+            sum[j] += f.draws[t * w + j] / 4000.0
+            sum[w + j] += f.draws[t * w + j] * f.draws[t * w + j] / 4000.0
+        } }
+    }
+    for j in 0..w { sum[w + j] = std.f64.sqrt(sum[w + j] - sum[j] * sum[j]) }
+    (sum, lost)
+}
+
+test "the named shrinkage priors are the ones written out in full" {
+    let csv = wide(30, 3)
+    let end = "y ~ normal(a + $ALL @ b, s)"
+    let head = "s ~ half_normal(2)\na ~ normal(0, 2)\n"
+    let pairs: Vec<(str, str)> = [
+        ("b[6] ~ horseshoe(0.2, 2)", "tau ~ half_cauchy(0.2)\nown[6] ~ half_cauchy(1)\nc ~ inv_gamma(2, 2)\nz[6] ~ normal(0, 1)\nb = z * own * tau * sqrt(4 * c / (4 * c + (own * tau)^2))"),
+        ("b[6] ~ r2d2(0.6, 4, s)", "r ~ beta(0.6 * 4, 0.4 * 4)\nshare[6] ~ dirichlet(0.5)\nz[6] ~ normal(0, 1)\nb = z * s * sqrt(share * r / (1 - r))"),
+    ]
+    for (short, long) in pairs {
+        let (x, _) = averages("$head$short\n$end\nq = b * 1", csv)?
+        let (y, _) = averages("$head$long\n$end\nq = b * 1", csv)?
+        let (v, w) = (x.len() / 2, y.len() / 2)
+        assert v == 14
+        for j in 0..6u64 {
+            let gap = std.f64.abs(x[v - 6 + j] - y[w - 6 + j])
+            let wider = std.f64.abs(x[2 * v - 6 + j] - y[2 * w - 6 + j])
+            if gap > 0.07 || wider > 0.07 { let _ = dbg("$short ${j + 1}: ${x[v - 6 + j]} against ${y[w - 6 + j]}, sd ${x[2 * v - 6 + j]} against ${y[2 * w - 6 + j]}") }
+            assert gap < 0.07 && wider < 0.07
+        }
+        // What matters stays, and what doesn't is pulled in.
+        assert x[v - 6] > 1.4 && x[v - 5] < -1.0
+    }
+}
+
+test "shrinkage priors explain their mistakes" {
+    for t in [("b ~ horseshoe(1, 2)", "several names on the left"), ("b[3] ~ horseshoe(1)", "how large the real ones can be"), ("b[3] ~ horseshoe(-1, 2)", "above zero"), ("b[3] ~ r2d2(2, 4, 1)", "between 0 and 1"), ("b[3, 2] ~ r2d2(0.5, 4, 1)", "one coefficient in each place"), ("b[1] ~ horseshoe(1, 2)", "at least two")] {
+        let (_, _, message) = complaint(t.0, "y\n1\n2\n")
+        if !std.text.contains(message, t.1) { let _ = dbg("${t.0}: $message") }
+        assert std.text.contains(message, t.1)
+    }
+}

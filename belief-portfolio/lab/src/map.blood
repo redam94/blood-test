@@ -1,0 +1,347 @@
+/// The model as a picture: what depends on what, in the manner of a plate diagram. Shape and fill say what
+/// each thing is, so no meaning hangs on colour alone. After a fit, each node shows what was learned.
+namespace lab.app
+
+const PAPER: str = "#0a0a0a"
+const INK: str = "#eeeeee"
+const RED: str = "#e8304a"
+const FAINT: str = "#a8a5a0"
+/// What is given, the boxes around what repeats, and the lines between.
+const GIVEN: str = "#3a3633"
+const FRAME: str = "#161513"
+const LINK: str = "#8d8880"
+/// Entries of one quantity that fit on a node.
+const STRIP: u64 = 60
+const LONGEST: u64 = 22
+
+priv fn short(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let owned = std.bytes.of_str(s)
+    "${std.text.from_utf8_lossy(owned.view_of()[0..most - 1])}\u{2026}"
+}
+
+/// Letters as they will be drawn: the sign for "and so on" is several bytes, but one letter.
+priv fn letters(s: str) -> f64 { (if s.ends_with("\u{2026}") { s.len() - 2 } else { s.len() }).to_f64() }
+
+/// The second line of a node: how it is drawn, or how it is worked out.
+pub fn App.caption(a: App, k: u64) -> str {
+    let p = a.pieces[k]
+    match p.stand {
+        .Data => "data",
+        .Derived => "= ${short(tight(p.rule), 18)}",
+        .Term => "own likelihood",
+        _ => short(p.dist, 24),
+    }
+}
+
+/// The same, with how big it is if it holds several.
+pub fn App.under(a: App, k: u64) -> str {
+    let p = a.pieces[k]
+    if p.size.len() == 0 { return a.caption(k) }
+    if std.text.contains(p.size, " by ") { return if p.stand == .Derived { "matrix, ${p.size}" } else { "${p.dist}, ${p.size}" } }
+    if p.stand == .Derived { "vector of ${p.size}" } else { "${p.dist}, ${p.size} of them" }
+}
+
+/// One line, with single spaces and no comments.
+priv fn tight(s: str) -> str {
+    let words: Vec<str> = []
+    for l in std.text.split(s, "\n") {
+        for w in std.text.split(std.text.replace(std.text.split(l, "#")[0], "\t", " "), " ") { if w.len() > 0 { words.push(w.clone()) } }
+    }
+    std.text.join(words, " ")
+}
+
+/// Which quantities of the result belong to a piece.
+pub fn App.entries(a: App, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for j in 0..a.labels.len() {
+        if a.labels[j] == name || a.labels[j].starts_with("$name[") { out.push(j) }
+    }
+    out
+}
+
+/// What the fit found, small enough for a node 96 wide and 24 tall: a curve, or an interval for each entry.
+pub fn App.strip(a: App, name: str) -> str {
+    let own = a.entries(name)
+    if own.len() == 0 || own.len() > STRIP { return "" }
+    let (low, high) = (std.f64.INFINITY, -std.f64.INFINITY)
+    if own.len() == 1 {
+        let b = a.briefs[own[0]]
+        if !std.f64.is_finite(b.mean) || !(b.sd > 0.0) { return "" }
+        let xs = a.quantity(own[0])
+        std.slice.sort_f64(mut xs)
+        low = ppl.diagnose.quantile(xs, 0.004)
+        high = ppl.diagnose.quantile(xs, 0.996)
+        if !(high > low) { return "" }
+        let heights = smooth(xs, low, high, 48)
+        let top: f64 = 0.0
+        for h in heights { top = std.f64.max(top, h) }
+        if !(top > 0.0) { return "" }
+        let d = "M0 24"
+        for i in 0..heights.len() { d.push("L${point((i.to_f64() + 0.5) / 48.0 * 96.0, 24.0 - heights[i] / top * 22.0)}") }
+        let m = std.f64.clamp(place(b.mean, low, high), 0.0, 1.0) * 96.0
+        return "<path d=\"${d}L96 24Z\" fill=\"$RED\" fill-opacity=\"0.28\" stroke=\"$RED\" stroke-width=\"1.2\"/><path d=\"M${point(m, 24.0)}V4\" stroke=\"$INK\" stroke-width=\"1.2\"/>"
+    }
+    for j in own {
+        let b = a.briefs[j]
+        if !std.f64.is_finite(b.low) || !std.f64.is_finite(b.high) { return "" }
+        low = std.f64.min(low, b.low)
+        high = std.f64.max(high, b.high)
+    }
+    if !(high > low) { return "" }
+    let (bars, dots) = ("", "")
+    for i in 0..own.len() {
+        let b = a.briefs[own[i]]
+        let x = (i.to_f64() + 0.5) / own.len().to_f64() * 96.0
+        bars.push("M${point(x, 23.0 - 22.0 * place(b.low, low, high))}L${point(x, 23.0 - 22.0 * place(b.high, low, high))}")
+        dots.push("M${point(x, 23.0 - 22.0 * place(b.mean, low, high))}h0.01")
+    }
+    let wide = std.f64.min(3.0, 50.0 / own.len().to_f64())
+    "<path d=\"$bars\" stroke=\"$RED\" stroke-opacity=\"0.45\" stroke-width=\"${std.text.fmt_f64_fixed(wide, 1)}\" fill=\"none\"/><path d=\"$dots\" stroke=\"$INK\" stroke-width=\"${std.text.fmt_f64_fixed(wide + 1.0, 1)}\" stroke-linecap=\"round\" fill=\"none\"/>"
+}
+
+/// A new model, or new results on it: lay the picture out again.
+pub fn App.redraw(mut a: App) {
+    a.strips = []
+    let fitted = a.whole() && !a.stale
+    let sizes: Vec<(f64, f64)> = []
+    for k in 0..a.pieces.len() {
+        let extra = if fitted && a.pieces[k].stand != .Data && a.pieces[k].stand != .Observed && a.pieces[k].stand != .Term { a.strip(a.pieces[k].name) } else { "" }
+        let name = letters(short(a.pieces[k].name, LONGEST)) * 8.2
+        let under = letters(a.under(k)) * 7.0
+        let w = std.f64.max(std.f64.max(name, under) + 34.0, if extra.len() > 0 { 128.0 } else { 76.0 })
+        sizes.push((w, if extra.len() > 0 { 74.0 } else { 46.0 }))
+        a.strips.push(extra)
+    }
+    a.drawing = lab.layout.arrange(a.pieces, sizes)
+}
+
+priv fn num(x: f64) -> str { std.text.fmt_f64_fixed(x, 1) }
+
+/// A box: rounded all the way for something random, square for something known or worked out.
+priv fn outline(s: Look, w: f64, h: f64, inset: f64) -> str {
+    let r = if s.round { std.f64.min(0.5 * h - inset, 23.0) } else { 0.0 }
+    "<rect x=\"${num(-0.5 * w + inset)}\" y=\"${num(-0.5 * h + inset)}\" width=\"${num(w - 2.0 * inset)}\" height=\"${num(h - 2.0 * inset)}\" rx=\"${num(r)}\" fill=\"${s.fill}\" stroke=\"${s.edge}\" stroke-width=\"1.5\"/>"
+}
+
+/// How a kind of thing is drawn.
+priv struct Look {
+    round: bool
+    fill: str
+    edge: str
+    text: str
+    under: str
+}
+
+priv fn look_of(s: ppl.Stand) -> Look {
+    match s {
+        .Parameter => Look { round: true, fill: "$PAPER", edge: "$RED", text: "$INK", under: "$FAINT" },
+        .Whole => Look { round: true, fill: "$PAPER", edge: "$RED", text: "$INK", under: "$FAINT" },
+        .Observed => Look { round: true, fill: "$RED", edge: "$RED", text: "$PAPER", under: "$PAPER" },
+        .Derived => Look { round: false, fill: "$PAPER", edge: "$FAINT", text: "$INK", under: "$FAINT" },
+        .Data => Look { round: false, fill: "$GIVEN", edge: "$GIVEN", text: "$INK", under: "#c9c6c0" },
+        .Term => Look { round: true, fill: "$INK", edge: "$INK", text: "$PAPER", under: "#3a3633" },
+    }
+}
+
+/// A link as one smooth line that leaves and arrives straight up and down.
+priv fn bend(d: lab.layout.Drawing, path: [u64]) -> str {
+    let out = ""
+    let (x, y): (f64, f64) = (0.0, 0.0)
+    for i in 0..path.len() {
+        let s = d.spots[path[i]]
+        let top = if i + 1 == path.len() { s.y - 0.5 * s.h - 7.0 } else { s.y }
+        if i == 0 {
+            y = s.y + 0.5 * s.h
+            out.push("M${point(s.x, y)}")
+        } else {
+            let half = 0.5 * (y + top)
+            out.push("C${point(x, half)} ${point(s.x, half)} ${point(s.x, top)}")
+            y = top
+        }
+        x = s.x
+    }
+    out
+}
+
+/// The picture. With `alive`, its nodes can be pressed. Without, it is a file that stands on its own.
+pub fn App.picture(a: App, alive: bool) -> str {
+    let d = a.drawing
+    let back = ""
+    let names = ""
+    for f in d.frames {
+        let label = if f.name == "row" { "${f.copies} row${if f.copies == 1 { "" } else { "s" }}" } else { "each ${short(f.name, 18)} (${f.copies})" }
+        back.push("<rect x=\"${num(f.x)}\" y=\"${num(f.y)}\" width=\"${num(f.w)}\" height=\"${num(f.h)}\" fill=\"$FRAME\" stroke=\"#57534e\"/>")
+        names.push("<text x=\"${num(f.x + f.w - 12.0)}\" y=\"${num(f.y + f.h - 9.0)}\" text-anchor=\"end\" font-size=\"11\" fill=\"$FAINT\" stroke=\"$FRAME\" stroke-width=\"5\" stroke-linejoin=\"round\" paint-order=\"stroke\">${escape(label)}</text>")
+    }
+    let links = ""
+    let above = ""
+    for l in d.links {
+        let from = d.spots[l.path[0]].piece
+        let to = l.path[l.path.len() - 1]
+        let near = alive && a.chosen != NONE && (a.holds(l.path[0]) || a.holds(to))
+        let edge = if near { "$INK" } else { "$LINK" }
+        let tip = d.spots[to]
+        let (x, y) = (tip.x, tip.y - 0.5 * tip.h)
+        let one = "<g class=\"link\" data-from=\"$from\" data-to=\"${tip.piece}\"${if near { " data-near=\"true\"" } else { "" }}><path d=\"${bend(d, l.path)}\" fill=\"none\" stroke=\"$edge\" stroke-width=\"${if near { "2" } else { "1.3" }}\"/><path d=\"M${point(x - 4.5, y - 9.0)}L${point(x + 4.5, y - 9.0)}L${point(x, y - 1.0)}Z\" fill=\"$edge\"/></g>"
+        if near { above.push(one) } else { links.push(one) }
+    }
+    let nodes = ""
+    for i in 0..d.spots.len() {
+        let s = d.spots[i]
+        if s.piece == NONE { continue }
+        let k = s.piece
+        let p = a.pieces[k]
+        let look = look_of(p.stand)
+        let many = s.others.len()
+        let name = short(p.name, LONGEST)
+        let under = if many > 0 { "and $many more like it" } else { a.under(k) }
+        let strip = if k < a.strips.len() { a.strips[k].clone() } else { "" }
+        let base = if strip.len() > 0 { -20.0 } else { -4.0 }
+        let body = outline(look, s.w, s.h, 0.8)
+        if p.stand == .Whole { body.push(outline(look, s.w, s.h, 4.0)) }
+        if many > 0 { body = "<g transform=\"translate(4 4)\">${outline(look, s.w, s.h, 0.8)}</g>$body" }
+        body.push("<text y=\"${num(base + 2.0)}\" text-anchor=\"middle\" font-size=\"13.5\" font-weight=\"600\" font-family=\"ui-monospace, SF Mono, Menlo, Consolas, monospace\" fill=\"${look.text}\">${escape(name)}</text><text y=\"${num(base + 17.0)}\" text-anchor=\"middle\" font-size=\"11.5\" fill=\"${look.under}\">${escape(under)}</text>")
+        if strip.len() > 0 { body.push("<g transform=\"translate(-48 6)\">$strip</g>") }
+        let own = if !alive { "" } else {
+            let what = "${p.name}, ${kind_of(p.stand)}"
+            " class=\"node\" id=\"node$k\" data-act=\"piece\" data-n=\"$k\" tabindex=\"0\" role=\"button\" aria-pressed=\"${a.holds(i)}\" aria-label=\"${escape(what)}\""
+        }
+        nodes.push("<g$own transform=\"translate(${point(s.x, s.y)})\">$body</g>")
+    }
+    let (w, h) = (std.f64.ceil(d.w), std.f64.ceil(d.h))
+    // A file is opened on paper of any colour, so it brings its own.
+    let ground = if alive { "" } else { "<rect width=\"100%\" height=\"100%\" fill=\"$PAPER\"/>" }
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${num(w)} ${num(h)}\"${if alive { " style=\"min-width:${num(std.f64.min(0.62 * w, w))}px\"" } else { "" }} width=\"${num(w)}\" height=\"${num(h)}\" font-family=\"ui-monospace, SF Mono, Menlo, Consolas, monospace\"${if alive { " role=\"group\" aria-label=\"The model as a graph\"" } else { "" }}>$ground$back$links$above$names$nodes</svg>"
+}
+
+/// Whether a spot holds the chosen piece.
+pub fn App.holds(a: App, spot: u64) -> bool {
+    a.chosen != NONE && (a.drawing.spots[spot].piece == a.chosen || a.drawing.spots[spot].others.contains(a.chosen))
+}
+
+/// A picture without words, for the shelf of examples.
+pub fn thumbnail(pieces: [ppl.Piece]) -> str {
+    let d = lab.layout.arrange(pieces, Vec.filled<(f64, f64)>(pieces.len(), (34.0, 24.0)))
+    let out = ""
+    for f in d.frames { out.push("<rect x=\"${num(f.x)}\" y=\"${num(f.y)}\" width=\"${num(f.w)}\" height=\"${num(f.h - 12.0)}\" fill=\"#24211f\"/>") }
+    for l in d.links { out.push("<path d=\"${bend(d, l.path)}\" fill=\"none\" stroke=\"#75716a\" stroke-width=\"2.5\"/>") }
+    for s in d.spots {
+        if s.piece == NONE { continue }
+        let look = look_of(pieces[s.piece].stand)
+        if pieces[s.piece].stand == .Data { look.fill = "#75716a"
+            look.edge = "#75716a" }
+        out.push("<g transform=\"translate(${point(s.x, s.y)})\">${std.text.replace(outline(look, s.w, s.h, 0.0), "stroke-width=\"1.5\"", "stroke-width=\"3\"")}</g>")
+    }
+    "<svg viewBox=\"-3 0 ${num(d.w + 6.0)} ${num(d.h)}\" aria-hidden=\"true\">$out</svg>"
+}
+
+priv fn kind_of(s: ppl.Stand) -> str {
+    match s {
+        .Parameter => "a parameter",
+        .Whole => "a whole-number parameter",
+        .Observed => "an outcome the model explains",
+        .Derived => "worked out from the rest",
+        .Data => "a column the model uses",
+        .Term => "a likelihood of your own",
+    }
+}
+
+/// Names that can be pressed to go to their node.
+pub fn App.names_of(a: App, which: [u64]) -> str {
+    let out: Vec<str> = []
+    for k in which { out.push("<button type=\"button\" class=\"text\" data-act=\"piece\" data-n=\"$k\"><code>${escape(a.pieces[k].name)}</code></button>") }
+    std.text.join(out, ", ")
+}
+
+/// What there is to know about the chosen piece, or how to read the picture.
+pub fn App.inspect(a: App) -> str {
+    let k = a.chosen
+    if k >= a.pieces.len() {
+        let kinds: Vec<(ppl.Stand, str)> = [(.Parameter, "parameter"), (.Whole, "whole number"), (.Observed, "outcome"), (.Derived, "worked out"), (.Data, "column"), (.Term, "own likelihood")]
+        let key = ""
+        for (s, word) in kinds {
+            let here = false
+            for p in a.pieces { here = here || p.stand == s }
+            if !here { continue }
+            let look = look_of(s)
+            let double = if s == .Whole { outline(look, 24.0, 15.0, 3.2) } else { "" }
+            key.push("<span><svg viewBox=\"-13 -9 26 18\" width=\"26\" height=\"18\" aria-hidden=\"true\">${outline(look, 24.0, 15.0, 0.8)}$double</svg>$word</span>")
+        }
+        return "<p class=\"key\">$key</p><p class=\"note\">Arrows run from what is used to what uses it. A box holds one of everything inside it for each row or group. Press anything to see more.</p>"
+    }
+    let p = a.pieces[k]
+    let before: Vec<u64> = []
+    let after: Vec<u64> = []
+    for j in 0..a.pieces.len() {
+        if p.from.contains(a.pieces[j].name) && j != k { before.push(j) }
+        if a.pieces[j].from.contains(p.name) && j != k { after.push(j) }
+    }
+    let many = if p.plate == "row" { " There is one for each of the ${p.copies} rows." } else if p.plate.len() > 0 { " There is one for each ${escape(p.plate)}, so ${p.copies}." } else { "" }
+    let sized = if p.size.len() == 0 { "" } else if std.text.contains(p.size, " by ") { " It is a matrix, ${p.size}." } else { " It is a vector of ${p.size}." }
+    let kind = kind_of(p.stand)
+    let rows = ""
+    if p.rule.len() > 0 { rows.push("<dt>${if p.stand == .Derived || p.stand == .Term { "Worked out as" } else { "Drawn from" }}</dt><dd><code>${escape(tight(p.rule))}</code></dd>") }
+    if before.len() > 0 { rows.push("<dt>Uses</dt><dd>${a.names_of(before)}</dd>") }
+    if after.len() > 0 { rows.push("<dt>Used by</dt><dd>${a.names_of(after)}</dd>") }
+    let own = if a.whole() && !a.stale { a.entries(p.name) } else { [] }
+    let open = ""
+    if own.len() > 0 && p.stand != .Observed {
+        let b = a.briefs[own[0]]
+        if own.len() == 1 && std.f64.is_finite(b.mean) { rows.push("<dt>Estimate</dt><dd>${figure(b.mean)}, with a 94% interval from ${figure(b.low)} to ${figure(b.high)}</dd>") }
+        open = "<button type=\"button\" class=\"quiet\" data-act=\"focus\" data-n=\"${own[0]}\">Look closer</button>"
+    }
+    let line = if p.line > 0 { "<button type=\"button\" class=\"quiet\" data-act=\"line\" data-n=\"${p.line}\">Go to line ${p.line}</button>" } else { "" }
+    let what = "${kind[0..1].upper()}${kind[1..kind.len()]}"
+    "<h3><code>${escape(p.name)}</code></h3><p>$what.$many$sized</p><dl>$rows</dl><p class=\"picks\">$line$open</p>"
+}
+
+/// Put the graph on the page.
+pub fn App.chart(mut a: App) {
+    if a.pieces.len() == 0 {
+        a.send("html", "#map", "<div class=\"empty\"><h2>Nothing to draw yet</h2><p class=\"note\">Write a line such as <code>mu ~ normal(0, 1)</code> and the model takes shape here.</p></div>")
+        return
+    }
+    let html = a.picture(true)
+    let more = a.inspect()
+    let late = if a.flaws.len() > 0 && !a.partial { "<p class=\"note late\">This is the model as it was before the mistake.</p>" } else if a.partial { "<p class=\"note late\">Only the lines that can be read are drawn.</p>" } else { "" }
+    let grow = if a.drawing.w > 560.0 { "<button type=\"button\" class=\"quiet grow\" data-act=\"wide\" aria-pressed=\"${a.wide}\">${if a.wide { "Beside the model" } else { "Enlarge" }}</button>" } else { "" }
+    a.send("@data-wide", "#map", "${a.wide && a.drawing.w > 560.0}")
+    a.send("html", "#map", "<div class=\"split\"><h2>How the model fits together</h2>$grow<p class=\"note\">Download <button type=\"button\" class=\"text\" data-act=\"save\" data-n=\"3\">SVG</button> <button type=\"button\" class=\"text\" data-act=\"save\" data-n=\"4\">Graphviz</button></p></div>$late<div class=\"scroll graph\">$html</div><div id=\"piece\">$more</div>")
+}
+
+pub fn App.dot_node(a: App, k: u64) -> str {
+    let p = a.pieces[k]
+    let style = match p.stand {
+        .Observed => "shape=ellipse, style=filled, fillcolor=\"lightgrey\"",
+        .Derived => "shape=box",
+        .Data => "shape=box, style=\"rounded, filled\"",
+        .Whole => "shape=ellipse, peripheries=2",
+        .Term => "shape=octagon",
+        .Parameter => "shape=ellipse",
+    }
+    let under = match p.stand { .Data => "Data", .Derived => "Deterministic", .Term => "Potential", _ => p.dist.clone() }
+    "${quoted_dot(p.name)} [label=${std.text.replace(quoted_dot("${p.name}|~|$under"), "|", "\\n")}, $style]\n"
+}
+
+/// The same graph for Graphviz.
+pub fn App.dot(a: App) -> str {
+    let out = "digraph model {\n"
+    for k in 0..a.pieces.len() { if a.pieces[k].plate.len() == 0 { out.push("  ${a.dot_node(k)}") } }
+    let done: Vec<str> = []
+    for i in 0..a.pieces.len() {
+        let name = a.pieces[i].plate.clone()
+        if name.len() == 0 || done.contains(name) { continue }
+        out.push("  subgraph ${quoted_dot("cluster$name")} {\n    label=${quoted_dot("$name (${a.pieces[i].copies})")}; labeljust=r; labelloc=b; style=rounded\n")
+        for k in i..a.pieces.len() { if a.pieces[k].plate == name { out.push("    ${a.dot_node(k)}") } }
+        out.push("  }\n")
+        done.push(name)
+    }
+    for p in a.pieces {
+        for x in p.from { out.push("  ${quoted_dot(x)} -> ${quoted_dot(p.name)}\n") }
+    }
+    out.push("}\n")
+    out
+}
+
+priv fn quoted_dot(s: str) -> str { "\"${std.text.replace(std.text.replace(s, "\\", "\\\\"), "\"", "\\\"")}\"" }

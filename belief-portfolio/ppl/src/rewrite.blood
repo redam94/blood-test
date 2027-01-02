@@ -1,0 +1,100 @@
+/// Finding a form of the same model that is easier to sample.
+///
+/// Which form suits depends on the data, so try them: short runs of each, one change at a time, keeping
+/// a change when it buys clearly more effective draws for the same work. Every form has the same posterior.
+namespace ppl.rewrite
+
+const PILOT: u64 = 400
+/// How many times better a change has to be. Short runs are noisy.
+const WORTH: f64 = 1.4
+const CHANGES: u64 = 12
+
+pub struct Easier {
+    pub model: str
+    /// What was changed, in words. Empty if the model is best left alone.
+    pub changes: Vec<str>
+    /// Effective draws for each thousand gradients, before and after.
+    pub before: f64
+    pub after: f64
+}
+
+/// Effective draws for each thousand gradients in a short run, less for every sign of trouble.
+pub fn worth(src: str, csv: str) -> f64 {
+    let made = try { Option.Some<ppl.Model>(ppl.compile(src, csv)?) } catch { ppl.Bad { .. } => Option.None<ppl.Model> }
+    let .Some(m) = made else { return -1.0 }
+    let least = std.f64.INFINITY
+    let gradients: u64 = 0
+    let lost: u64 = 0
+    let all: Vec<Vec<f64>> = []
+    let width = m.labels.len()
+    for seed in 1..3u64 {
+        let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: seed * 31, warmup: PILOT, draws: PILOT }) else { return -1.0 }
+        gradients += r.gradients
+        lost += r.divergences
+        all.push(r.draws)
+    }
+    for j in 0..width {
+        let xs: Vec<f64> = []
+        for c in all { for t in 0..PILOT { xs.push(c[t * width + j]) } }
+        let s = ppl.diagnose.summarize(xs, 2)
+        if s.still { continue }
+        let own = std.f64.min(s.bulk, s.tail) / (if s.rhat < 1.05 { 1.0 } else { 10.0 })
+        if std.f64.is_finite(own) { least = std.f64.min(least, own) }
+    }
+    if least == std.f64.INFINITY { return -1.0 }
+    // Summing out a whole number works through its values for every gradient.
+    let work = if m.graph.held.len() == 1 && m.graph.held[0].summed { 1.0 + (m.graph.held[0].high - m.graph.held[0].low) / 10.0 } else { 1.0 }
+    1000.0 * least / work / std.num.max(gradients, 1).to_f64() / (1.0 + lost.to_f64())
+}
+
+/// The model with line `k` changed, and what the change is. Nothing if the line has only one form.
+priv fn turned(lines: [str], k: u64) -> Option<(str, str)> {
+    let parts = std.text.split(lines[k], "#")
+    let line = parts[0].trim()
+    if !std.text.contains(line, "~") { return .None }
+    let name = std.text.split(line, "~")[0].trim()
+    let (body, change) = if line.ends_with(" noncentered") {
+        (line[0..line.len() - 12].trim(), "${name} without noncentered")
+    } else if line.ends_with(" summed") {
+        (line[0..line.len() - 7].trim(), "${name} without summed")
+    } else {
+        let after = std.text.split(line, "~")[1].trim()
+        let whole = after.starts_with("uniform_int(") || after.starts_with("bernoulli(") || after.starts_with("binomial(") || after.starts_with("categorical(")
+        // Plain numbers inside make both forms the same but for scale, which warm-up sees to.
+        let words = false
+        for c in std.bytes.of_str(std.text.split("$after(", "(")[1]).view_of() { words = words || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) }
+        if !whole && !words { return .None }
+        let word = if whole { "summed" } else { "noncentered" }
+        ("$line $word", "${name} $word")
+    }
+    if parts.len() > 1 { body.push("  #${lines[k][parts[0].len() + 1..lines[k].len()]}") }
+    let out: Vec<str> = []
+    for i in 0..lines.len() { out.push(if i == k { body.clone() } else { lines[i].clone() }) }
+    .Some((std.text.join(out, "\n"), change))
+}
+
+pub fn easier(src: str, csv: str) -> Easier {
+    let best = src.clone()
+    let first = worth(src, csv)
+    let now = first
+    let changes: Vec<str> = []
+    let tried: u64 = 0
+    let lines = std.text.split(src, "\n")
+    for k in 0..lines.len() {
+        let current = std.text.split(best, "\n")
+        if turned(current, k) is .Some((model, change)) {
+            // Lines the word doesn't belong on don't compile, and cost nothing.
+            let compiles = try { ppl.compile(model, csv)?.labels.len() > 0 } catch { ppl.Bad { .. } => false }
+            if !compiles { continue }
+            tried += 1
+            if tried > CHANGES { break }
+            let score = worth(model, csv)
+            if score > 0.0 && score > WORTH * now {
+                now = score
+                best = model
+                changes.push(change)
+            }
+        }
+    }
+    Easier { model: move best, changes: move changes, before: std.f64.max(first, 0.0), after: now }
+}

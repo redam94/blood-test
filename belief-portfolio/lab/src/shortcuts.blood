@@ -1,0 +1,433 @@
+/// The figures about the engine's other shortcuts. Each one runs the code it explains: paths from the sampler, shapes from
+/// warm-up's own learning, the pass that sums a discrete unknown out, the peaks behind guided effects, and Pathfinder's climb.
+namespace lab.inside
+
+pub struct More {
+    pub twin: Vec<ppl.Model> = []
+    pub twin_push: [f64; 2] = [-2.1, 1.3]
+    pub twin_flick: u64 = 0
+    /// Effective draws for each thousand slopes, as written and noncentered, for each amount of data.
+    pub forms: Vec<(f64, f64)> = []
+    pub batch: u64 = 1
+    /// The model with the change summed out, then the same one holding it.
+    pub shift: Vec<ppl.Model> = []
+    pub rates: [f64; 2] = [1.1, 1.1]
+    pub target: u64 = 0
+    pub stops: Vec<ppl.path.Stop> = []
+    pub cast: Vec<f64> = []
+    /// Unknowns in that model.
+    pub wide: u64 = 2
+    pub reach: f64 = 0.0
+    pub spent: u64 = 0
+}
+
+priv fn fixed(x: f64, places: u64) -> str { std.text.fmt_f64_fixed(x, places) }
+
+priv fn line(points: Vec<str>) -> str { "M${std.text.join(points, "L")}" }
+
+priv fn picture(tall: f64, name: str, move inner: str) -> str { "<svg viewBox=\"0 0 $WIDE $tall\" role=\"img\" aria-label=\"$name\">$inner</svg>" }
+
+// Write it another way.
+
+pub const TWIN: str = "v ~ normal(0, 3)\nx ~ normal(0, exp(v / 2)) noncentered\n"
+const TWIN_FROM: [f64; 2] = [1.0, 0.6]
+/// How far the picture of the bowl goes to each side.
+const BOWL_SIDE: f64 = 3.6
+
+/// A place in the bowl, in the units of the funnel's picture.
+priv fn in_bowl(v: f64, z: f64) -> str { place(v, z * SIDE / BOWL_SIDE) }
+
+/// One path, over the bowl the sampler moves in and over the funnel it stands for.
+pub fn Inside.twins(mut s: Inside) {
+    if s.more.twin.len() == 0 { s.more.twin = made(TWIN, "g\na\n") }
+    if s.more.twin.len() == 0 { return }
+    let push = s.more.twin_push
+    let g = ppl.nuts.glimpse(mut s.more.twin[0], TWIN_FROM, push, 0.5, 0.9, false, 40, true)
+    let (bowl, funnel): (Vec<str>, Vec<str>) = ([], [])
+    let (low, worst) = (TWIN_FROM[0], 0.0f64)
+    for i in 0..g.leaps.len() / 2 {
+        let (v, z) = (g.leaps[2 * i], g.leaps[2 * i + 1])
+        low = std.f64.min(low, v)
+        bowl.push(in_bowl(v, z))
+        funnel.push(place(v, z * std.f64.exp(0.5 * v)))
+    }
+    for e in g.errors { worst = std.f64.max(worst, std.f64.abs(e)) }
+    let under = ""
+    for r in [2.6f64, 2.0, 1.4, 0.8] {
+        let ring: Vec<str> = []
+        for i in 0..72u64 {
+            let t = std.f64.PI * i.to_f64() / 36.0
+            ring.push(in_bowl(3.0 * r * std.f64.cos(t), r * std.f64.sin(t)))
+        }
+        under.push("<path class=\"level\" d=\"${line(ring)}Z\"/>")
+    }
+    let tip = [std.f64.clamp(TWIN_FROM[0] + REACH * push[0], BOTTOM + 0.3, TOP - 0.3), std.f64.clamp(TWIN_FROM[1] + push[1], 0.1 - BOWL_SIDE, BOWL_SIDE - 0.1)]
+    s.send("#twin-bowl", drawn(bowl, g.pieces, under, in_bowl(tip[0], tip[1]), TALL, "one", "The path over v and z, where the surface is a bowl"))
+    s.send("#twin-funnel", drawn(funnel, g.pieces, contours(), funnel[0], TALL, "one", "The same path over v and x, where the surface is a funnel"))
+    s.hold("#twin-tip", (tip[1] / BOWL_SIDE + 1.0) * 0.5, (TOP - tip[0]) / (TOP - BOTTOM))
+    let n = g.pieces.len()
+    s.send("#twin-told", "${if g.diverged { "<b class=\"bad\">Diverged</b> after" } else { "" }} $n leap${if n == 1 { "" } else { "s" }}, all of one size. Largest energy error ${lab.app.figure(worst)}. At its lowest, <code>v</code> is ${lab.app.figure(low)}, where the funnel is ${lab.app.figure(std.f64.exp(0.5 * low))} wide and the bowl is still 1.")
+}
+
+pub fn Inside.twin_aim(mut s: Inside, u: f64, v: f64) {
+    s.more.twin_push = [short_of((TOP - v * (TOP - BOTTOM) - TWIN_FROM[0]) / REACH), short_of((2.0 * u - 1.0) * BOWL_SIDE - TWIN_FROM[1])]
+    s.twins()
+}
+
+pub fn Inside.twin_again(mut s: Inside) {
+    s.more.twin_flick += 1
+    s.more.twin_push = push_of(s.more.twin_flick)
+    s.twins()
+}
+
+pub const FORM_ROWS: [u64; 5] = [1, 3, 10, 30, 100]
+pub const FORM: str = "mu ~ normal(0, 5)\ntau ~ half_normal(5)\nlevel[g] ~ normal(mu, tau)\ny ~ normal(level[g], 5)\n"
+
+/// Eight groups that differ by about 2, and rows that scatter by 5.
+priv fn form_data(rows: u64) -> str {
+    let r = ppl.nuts.Rng.new(11)
+    let out = "g,y\n"
+    let levels: Vec<f64> = []
+    for _ in 0..8u64 { levels.push(2.0 * r.normal()) }
+    for g in 0..8u64 {
+        for _ in 0..rows { out.push("g$g,${fixed(levels[g] + 5.0 * r.normal(), 3)}\n") }
+    }
+    out
+}
+
+/// Measure both forms for the next amount of data. Returns whether any are left.
+pub fn Inside.form(mut s: Inside, first: bool) -> bool {
+    if first { s.more.forms.clear() }
+    let i = s.more.forms.len()
+    if i < FORM_ROWS.len() {
+        let data = form_data(FORM_ROWS[i])
+        s.more.forms.push((ppl.rewrite.worth(FORM, data), ppl.rewrite.worth(std.text.replace(FORM, "normal(mu, tau)", "normal(mu, tau) noncentered"), data)))
+    }
+    let most: f64 = 1.0
+    for (a, b) in s.more.forms { most = std.f64.max(most, std.f64.max(a, b)) }
+    let out = ""
+    for k in 0..FORM_ROWS.len() {
+        let pair: (f64, f64) = if k < s.more.forms.len() { s.more.forms[k] } else { (0.0f64, 0.0f64) }
+        let (a, b) = pair
+        let known = k < s.more.forms.len()
+        let bars = ""
+        for (word, class, x) in [("As written", "slow", a), ("Noncentered", "fast", b)] {
+            bars.push("<dt>$word</dt><dd><i class=\"$class\" style=\"width:${fixed(70.0 * std.f64.max(x, 0.0) / most, 1)}%\"></i>${if known { lab.app.figure(std.f64.max(x, 0.0)) } else { "..." }}</dd>")
+        }
+        out.push("<li><p>${FORM_ROWS[k]} row${if FORM_ROWS[k] == 1 { "" } else { "s" }} a group</p><dl>$bars</dl></li>")
+    }
+    s.send("#forms", move out)
+    s.more.forms.len() < FORM_ROWS.len()
+}
+
+// Learned directions.
+
+/// A symmetric two by two matrix: both variances, then what they share.
+@derive(Copy)
+pub struct Pair {
+    pub a: f64
+    pub b: f64
+    pub c: f64
+}
+
+/// The variance a shape stands for, in its first two unknowns.
+priv fn pair_of(s: ppl.shape.Shape) -> Pair {
+    let n = s.scale.len()
+    let (x, y) = (Vec.filled<f64>(n, 0.0), Vec.filled<f64>(n, 0.0))
+    let (first, second) = (Vec.filled<f64>(n, 0.0), Vec.filled<f64>(n, 0.0))
+    first[0] = 1.0
+    second[1] = 1.0
+    s.apply(first, mut x)
+    s.apply(second, mut y)
+    Pair { a: x[0], b: y[1], c: 0.5 * (x[1] + y[0]) }
+}
+
+/// Longest against shortest width of a normal with variance `of`, seen by a sampler that believes it is `by`.
+pub fn lopsided(of: Pair, by: Pair) -> f64 {
+    let det = by.a * by.b - by.c * by.c
+    let half = 0.5 * (by.b * of.a - 2.0 * by.c * of.c + by.a * of.b) / det
+    let rest = (of.a * of.b - of.c * of.c) / det
+    let apart = std.f64.sqrt(std.f64.max(0.0, half * half - rest))
+    std.f64.sqrt((half + apart) / (half - apart))
+}
+
+/// Places around the middle at `r` standard deviations.
+priv fn oval(p: Pair, r: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let first = std.f64.sqrt(p.a)
+    let second = std.f64.sqrt(std.f64.max(0.0, p.b - p.c * p.c / p.a))
+    for i in 0..64u64 {
+        let t = std.f64.PI * i.to_f64() / 32.0
+        out.push((r * first * std.f64.cos(t), r * (p.c / first * std.f64.cos(t) + second * std.f64.sin(t))))
+    }
+    out
+}
+
+priv fn on_plane(a: f64, b: f64) -> str { lab.app.point(0.5 * WIDE + 50.0 * std.f64.clamp(a, -99.0, 99.0), 0.5 * TALL - 50.0 * std.f64.clamp(b, -99.0, 99.0)) }
+
+priv fn plane_oval(p: Pair, r: f64) -> str {
+    let points: Vec<str> = []
+    for (a, b) in oval(p, r) { points.push(on_plane(a, b)) }
+    "${line(points)}Z"
+}
+
+/// What warm-up would learn from a few draws of two unknowns that go together.
+pub fn Inside.learn(mut s: Inside, together: f64, seen: u64, fresh: bool) -> [f64; 4] {
+    if fresh { s.more.batch += 1 }
+    let rho = std.f64.clamp(if std.f64.is_finite(together) { together } else { 0.9 }, 0.0, 0.99)
+    let count = std.num.min(std.num.max(seen, 5), ppl.shape.KEPT)
+    let rest = std.f64.sqrt(1.0 - rho * rho)
+    let all = made("a ~ normal(0, 1)\nb ~ normal(${fixed(rho, 6)} * a, ${fixed(rest, 12)})\n", "g\na\n")
+    if all.len() == 0 { return [0.0, 0.0, 0.0, 0.0] }
+    let r = ppl.nuts.Rng.new(s.more.batch * 101)
+    let (q, g): (Vec<f64>, Vec<f64>) = ([], [])
+    let (dots, uphill) = ("", "")
+    let slope: Vec<f64> = [0.0, 0.0]
+    let (ma, mb, aa, bb, ab) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for _ in 0..count {
+        let a = r.normal()
+        let b = rho * a + rest * r.normal()
+        let _ = all[0].graph.gradient([a, b], mut slope)
+        q.push(a)
+        q.push(b)
+        g.push(slope[0])
+        g.push(slope[1])
+        dots.push("M${on_plane(a, b)}h0")
+        let size = std.f64.sqrt(slope[0] * slope[0] + slope[1] * slope[1])
+        let long = 0.6 / (1.0 + size)
+        uphill.push("M${on_plane(a, b)}L${on_plane(a + long * slope[0], b + long * slope[1])}")
+        ma += a / count.to_f64()
+        mb += b / count.to_f64()
+    }
+    for t in 0..count {
+        let (x, y) = (q[2 * t] - ma, q[2 * t + 1] - mb)
+        aa += x * x / (count - 1).to_f64()
+        bb += y * y / (count - 1).to_f64()
+        ab += x * y / (count - 1).to_f64()
+    }
+    let truth = Pair { a: 1.0, b: 1.0, c: rho }
+    let alone = Pair { a: aa, b: bb, c: ab }
+    let .Some(shape) = ppl.shape.learn(q, g, 2) else { return [0.0, 0.0, 0.0, 0.0] }
+    let both = pair_of(shape)
+    let plain = Pair { a: shape.scale[0], b: shape.scale[1], c: 0.0 }
+    let out = [lopsided(truth, plain), lopsided(truth, alone), lopsided(truth, both), shape.stretch.len().to_f64()]
+    s.send("#way-picture", picture(TALL, "Draws of two unknowns that go together, and the shapes learned from them", "<path class=\"level\" d=\"${plane_oval(truth, 2.0)}\"/><path class=\"level\" d=\"${plane_oval(truth, 1.0)}\"/><path class=\"uphill\" d=\"$uphill\"/><path class=\"drop\" d=\"$dots\"/><path class=\"alone\" d=\"${plane_oval(alone, 2.0)}\"/><path class=\"learned\" d=\"${plane_oval(both, 2.0)}\"/>"))
+    let kept = ""
+    for k in 0..shape.stretch.len() { kept.push("${if k > 0 { " and " } else { "" }}${lab.app.figure(shape.stretch[k])}") }
+    s.send("#way-told", if shape.stretch.len() == 0 { "<b>No direction kept.</b> Every stretch is between a half and 2, so a scale for each unknown will do." } else { "<b class=\"good\">${shape.stretch.len()} direction${if shape.stretch.len() == 1 { "" } else { "s" }} kept,</b> with the variance along ${if shape.stretch.len() == 1 { "it" } else { "them" }} multiplied by $kept." })
+    let rows = ""
+    for (word, x) in [("A scale for each unknown", out[0]), ("Directions, from the draws alone", out[1]), ("Directions, from draws and slopes", out[2])] { rows.push("<tr><th scope=\"row\">$word</th><td>${fixed(x, 2)}</td></tr>") }
+    s.send("#way-table", move rows)
+    s.send("#together-now", fixed(rho, 2))
+    s.send("#seen-now", "$count")
+    out
+}
+
+// Summing out.
+
+const COUNTS: [u64; 24] = [4, 7, 5, 3, 6, 5, 8, 4, 5, 2, 6, 5, 4, 7, 3, 1, 2, 0, 2, 3, 1, 2, 4, 1]
+pub const SHIFT: str = "early ~ normal(0, 2)\nlate ~ normal(0, 2)\nchange ~ uniform_int(1, 24) summed\ny ~ poisson_log(if(t < change, early, late))\n"
+
+/// The weight of every change, at these log rates, and the slopes: averaged by hand, then from the engine's one pass.
+pub fn Inside.shares(mut s: Inside, early: f64, late: f64) -> [f64; 4] {
+    if s.more.shift.len() == 0 {
+        let data = "t,y\n"
+        for i in 0..24u64 { data.push("${i + 1},${COUNTS[i]}\n") }
+        s.more.shift = made(SHIFT, data)
+        for m in made(std.text.replace(SHIFT, " summed", ""), data) { s.more.shift.push(m.clone()) }
+    }
+    if s.more.shift.len() < 2 { return [0.0, 0.0, 0.0, 0.0] }
+    let q = [std.f64.clamp(if std.f64.is_finite(early) { early } else { 0.0 }, -2.0, 3.0), std.f64.clamp(if std.f64.is_finite(late) { late } else { 0.0 }, -2.0, 3.0)]
+    s.more.rates = q
+    let one: Vec<f64> = [0.0, 0.0]
+    let _ = s.more.shift[0].graph.gradient(q, mut one)
+    let held: u64 = 0
+    for i in 0..s.more.shift[1].graph.nodes.len() { if s.more.shift[1].graph.nodes[i].op == .Held { held = i } }
+    let g: Vec<f64> = [0.0, 0.0]
+    let hand = [0.0f64, 0.0]
+    let share: Vec<f64> = []
+    let (top, at) = (0.0f64, 0u64)
+    let skipped: u64 = 0
+    let (lps, slopes): (Vec<f64>, Vec<f64>) = ([], [])
+    let whole = -std.f64.INFINITY
+    for k in 0..24u64 {
+        s.more.shift[1].graph.v[held][0] = (k + 1).to_f64()
+        let lp = s.more.shift[1].graph.gradient(q, mut g)
+        whole = ppl.special.log_add(whole, lp)
+        lps.push(lp)
+        slopes.push(g[0])
+        slopes.push(g[1])
+    }
+    for k in 0..24u64 {
+        let lp = lps[k]
+        let w = std.f64.exp(lp - whole)
+        if lp - whole <= -35.0 { skipped += 1 }
+        for j in 0..2u64 { hand[j] += w * slopes[2 * k + j] }
+        if w > top {
+            top = w
+            at = k + 1
+        }
+        share.push(w)
+    }
+    let (data, bars) = ("", "")
+    for k in 0..24u64 {
+        let x = 400.0 * k.to_f64() / 24.0 + 1.5
+        data.push("M${lab.app.point(x, 120.0)}v-${fixed(12.0 * COUNTS[k].to_f64(), 1)}h13.6v${fixed(12.0 * COUNTS[k].to_f64(), 1)}z")
+        bars.push("M${lab.app.point(x, 220.0)}v-${fixed(0.5 + 80.0 * share[k], 1)}h13.6v${fixed(0.5 + 80.0 * share[k], 1)}z")
+    }
+    let edge = 400.0 * (at - 1).to_f64() / 24.0
+    let (up, down) = (120.0 - 12.0 * std.f64.min(std.f64.exp(q[0]), 9.9), 120.0 - 12.0 * std.f64.min(std.f64.exp(q[1]), 9.9))
+    s.send("#sum-picture", picture(221.0, "Counts for 24 years, the two rates, and how much weight each year has as the change", "<path class=\"counts\" d=\"$data\"/><path class=\"rates\" d=\"M0.0 ${fixed(up, 1)}L${fixed(edge, 1)} ${fixed(up, 1)}L${fixed(edge, 1)} ${fixed(down, 1)}L400.0 ${fixed(down, 1)}\"/><path class=\"bars\" d=\"$bars\"/>"))
+    s.send("#sum-told", "${if top < 0.042 { "Every year is about as likely as any other, because the two rates are about the same." } else { "Year <b>$at</b> is the likeliest change, with ${fixed(100.0 * top, 0)}% of the weight." }} ${if skipped == 0 { "All 24 values count." } else { "$skipped of the 24 are too unlikely to count, and are skipped on the way back." }}")
+    let rows = ""
+    for (j, word) in [(0u64, "early"), (1u64, "late")] { rows.push("<tr><th scope=\"row\"><code>$word</code></th><td>${lab.app.figure(hand[j])}</td><td>${lab.app.figure(one[j])}</td></tr>") }
+    s.send("#sum-table", move rows)
+    for j in 0..2u64 { s.send("#rate$j-now", fixed(std.f64.exp(q[j]), 1)) }
+    [hand[0], hand[1], one[0], one[1]]
+}
+
+/// A small step the way the slopes point. Returns whether there was still somewhere to go.
+pub fn Inside.uphill(mut s: Inside) -> bool {
+    let q = s.more.rates
+    let g = s.shares(q[0], q[1])
+    let _ = s.shares(q[0] + 0.006 * g[2], q[1] + 0.006 * g[3])
+    for j in 0..2u64 { s.patches.push(lab.app.Patch { op: "value", target: "#rate$j", value: fixed(std.f64.exp(s.more.rates[j]), 2) }) }
+    std.f64.abs(g[2]) + std.f64.abs(g[3]) > 0.3
+}
+
+// Guided effects.
+
+const SALES: [u64; 10] = [3, 1, 4, 2, 3, 5, 2, 1, 3, 4]
+
+/// A curve over a grid, from log densities, with its middle and spread.
+priv fn curve(lps: [f64], low: f64, step: f64, tall: f64) -> (str, f64, f64) {
+    let most = -std.f64.INFINITY
+    for x in lps { if std.f64.is_finite(x) { most = std.f64.max(most, x) } }
+    let (sum, mean, square) = (0.0f64, 0.0f64, 0.0f64)
+    let points: Vec<str> = []
+    for i in 0..lps.len() {
+        let w = if std.f64.is_finite(lps[i]) { std.f64.exp(lps[i] - most) } else { 0.0 }
+        let x = low + step * i.to_f64()
+        sum += w
+        mean += w * x
+        square += w * x * x
+        points.push(lab.app.point(WIDE * i.to_f64() / (lps.len() - 1).to_f64(), tall - 1.0 - (tall - 12.0) * w))
+    }
+    mean /= sum
+    (line(points), mean, std.f64.sqrt(square / sum - mean * mean))
+}
+
+/// One group's effect, on its own scale and as the sampler moves it. Returns both spreads.
+pub fn Inside.guide(mut s: Inside, rows: u64, spread: f64) -> [f64; 4] {
+    let n = std.num.min(std.num.max(rows, 1), 60)
+    let sd = std.f64.clamp(if std.f64.is_finite(spread) { spread } else { 1.0 }, 0.05, 5.0)
+    let (data, ys, groups): (str, Vec<f64>, Vec<u64>) = ("g,y\n", [], [])
+    for i in 0..n {
+        data.push("a,${SALES[i % 10]}\n")
+        ys.push(SALES[i % 10].to_f64())
+        groups.push(0)
+    }
+    let plain = made("u ~ normal(0, ${fixed(sd, 4)})\ny ~ poisson_log(u)\n", data)
+    let guided = made("u[g] ~ guided(normal(0, ${fixed(sd, 4)}), y ~ poisson_log(0))\n", data)
+    if plain.len() == 0 || guided.len() == 0 { return [0.0, 0.0, 0.0, 0.0] }
+    let peak: Vec<f64> = [0.0, 0.0]
+    ppl.peak.find(mut peak, 0, [0.0], [sd], [0.0], [1.0], ys, groups)
+    let (one, two, bell, unit): (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [], [])
+    let g: Vec<f64> = [0.0]
+    for i in 0..=240u64 {
+        let u = -3.0 + 6.0 * i.to_f64() / 240.0
+        let z = -4.0 + 8.0 * i.to_f64() / 240.0
+        one.push(plain[0].graph.gradient([u], mut g))
+        bell.push(-0.5 * peak[1] * (u - peak[0]) * (u - peak[0]))
+        two.push(guided[0].graph.gradient([z], mut g))
+        unit.push(-0.5 * z * z)
+    }
+    let (a, _, wide) = curve(one, -3.0, 6.0 / 240.0, 170.0)
+    let (b, _, _) = curve(bell, -3.0, 6.0 / 240.0, 170.0)
+    let (c, _, own) = curve(two, -4.0, 8.0 / 240.0, 170.0)
+    let (d, _, _) = curve(unit, -4.0, 8.0 / 240.0, 170.0)
+    s.send("#guide-effect", picture(170.0, "What is known about the effect", "<path class=\"known\" d=\"${a}L400 170L0 170Z\"/><path class=\"bell\" d=\"$b\"/>"))
+    s.send("#guide-unit", picture(170.0, "The same, as the sampler moves it", "<path class=\"known\" d=\"${c}L400 170L0 170Z\"/><path class=\"bell\" d=\"$d\"/>"))
+    s.send("#guide-told", "The peak is at <b>${lab.app.figure(peak[0])}</b>, with sharpness <b>${lab.app.figure(peak[1])}</b>. The effect has a spread of ${fixed(wide, 2)}. What the sampler moves has a spread of <b>${fixed(own, 2)}</b>.")
+    s.send("#rows-now", "$n")
+    s.send("#spread-now", fixed(sd, 2))
+    [wide, own, peak[0], peak[1]]
+}
+
+// Quick look.
+
+pub const BELL: str = "v ~ normal(0, 2)\nx ~ normal(v, 1.5)\n"
+const STARTS: [[f64; 2]; 4] = [[3.6, -6.0], [2.0, 6.5], [4.0, 7.5], [3.2, -2.0]]
+
+/// Climb from one of the starting places. Returns how many stages there are to look at.
+pub fn Inside.look(mut s: Inside, target: u64, turn: u64) -> u64 {
+    let start = turn % STARTS.len()
+    s.more.reach = std.f64.INFINITY
+    s.more.spent = 0
+    let all = made(if target == 0 { BELL } else { FUNNEL_FIVE }, if target == 0 { "g\na\n" } else { FIVE })
+    if all.len() == 0 { return 0 }
+    s.more.target = target
+    s.more.stops.clear()
+    s.more.cast.clear()
+    let r = ppl.nuts.Rng.new(start * 31 + 7)
+    let first = STARTS[start % 4].to_vec()
+    // The funnel has more effects than can be drawn.
+    while first.len() < all[0].graph.size { first.push(4.0 * r.normal()) }
+    s.more.wide = first.len()
+    let found = ppl.path.watched(mut all[0].graph, first, 400, mut r, true, mut s.more.stops)
+    if found is .Some(f) {
+        for x in f.draws { s.more.cast.push(x) }
+        s.more.reach = f.reach
+        s.more.spent = f.gradients
+    }
+    let from_here = ppl.path.Stop { at: first.clone(), middle: [], shape: ppl.shape.Shape { scale: [] }, score: -std.f64.INFINITY }
+    let stops: Vec<ppl.path.Stop> = [move from_here]
+    for x in s.more.stops { stops.push(x.clone()) }
+    s.more.stops = move stops
+    s.more.stops.len() + 1
+}
+
+/// Show the climb as far as stop `n`. One past the last shows what was made of it.
+pub fn Inside.stage(mut s: Inside, n: u64) {
+    let count = s.more.stops.len()
+    if count == 0 { return }
+    let under = ""
+    if s.more.target == 0 {
+        for r in [2.1f64, 1.5, 0.9, 0.3] {
+            let ring: Vec<str> = []
+            for (v, x) in oval(Pair { a: 4.0, b: 6.25, c: 4.0 }, r) { ring.push(place(v, x)) }
+            under.push("<path class=\"level\" d=\"${line(ring)}Z\"/>")
+        }
+    } else { under = contours() }
+    let done = n >= count
+    let last = std.num.min(n, count - 1)
+    let best: u64 = 0
+    for i in 1..last + 1 { if best == 0 || s.more.stops[i].score > s.more.stops[best].score { best = i } }
+    let (way, marks): (Vec<str>, str) = ([], "")
+    for i in 0..=last {
+        let p = place(s.more.stops[i].at[0], s.more.stops[i].at[1])
+        if i > 0 { marks.push("M${p}h0") }
+        way.push(move p)
+    }
+    let shown = if done { best } else { last }
+    let shape = ""
+    if shown > 0 {
+        let middle = s.more.stops[shown].middle.clone()
+        for r in [1.0f64, 2.0] {
+            let ring: Vec<str> = []
+            for (v, x) in oval(pair_of(s.more.stops[shown].shape), r) { ring.push(place(middle[0] + v, middle[1] + x)) }
+            shape.push("<path class=\"learned\" d=\"${line(ring)}Z\"/>")
+        }
+    }
+    let dots = ""
+    if done { for t in 0..s.more.cast.len() / s.more.wide { dots.push("M${place(s.more.cast[s.more.wide * t], s.more.cast[s.more.wide * t + 1])}h0") } }
+    s.send("#look-picture", picture(TALL, "The climb towards the peak, and the normal it suggests", "$under<path class=\"drop\" d=\"$dots\"/><path class=\"climb\" d=\"${line(way)}\"/><path class=\"large\" d=\"$marks\"/><path class=\"begin\" d=\"M${way[0]}h0\"/>$shape"))
+    let words = if done && s.more.cast.len() == 0 { "No normal on this climb could be scored, so there is nothing to draw from. Use the full fit." } else if done {
+        let fine = s.more.reach <= 0.7
+        "Stop $best had the best score, so its normal is kept. 400 draws from it are weighed against the model. Pareto k is <b class=\"${if fine { "good" } else { "bad" }}\">${fixed(s.more.reach, 2)}</b>, ${if fine { "under 0.7, so the weights can correct what is left." } else { "over 0.7, so the normal is too far off for weights to correct. Use the full fit." }} ${s.more.spent} slopes in all."
+    } else if last == 0 { "The start. Nothing is known about the shape yet." } else {
+        "Stop $last of ${count - 1}. The score of this normal is <b>${lab.app.figure(s.more.stops[last].score)}</b>${if best == last { ", the best so far." } else { ". Stop $best did better." }}"
+    }
+    s.send("#look-told", move words)
+    s.send("#stage-now", if done { "the result" } else { "$last" })
+}

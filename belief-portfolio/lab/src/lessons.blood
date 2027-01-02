@@ -1,0 +1,173 @@
+/// The tutorial's models: what each lesson opens with, and the changes it offers. Every one is fitted by a test.
+namespace lab.lessons
+
+/// A change to try: what its button says, and the whole model it writes.
+pub struct Change {
+    pub name: str
+    pub model: str
+}
+
+pub struct Lesson {
+    /// What the lab calls it when it is opened there.
+    pub name: str
+    pub model: str
+    pub data: str
+    pub changes: Vec<Change>
+    /// Which picture goes with it: 0 the fit over the data, 1 rows on a line, 2 groups, 3 the neck of a funnel.
+    pub picture: u64
+}
+
+/// Simulated. Six cafes with between 3 and 20 weeks each. Their true levels are 58, 49, 44, 61, 52 and 40, every
+/// hundred of ads adds 1.5, and weeks vary by 6.
+const CAFES: str = "shop,ads,sales\nHarbor,6.6,64.5\nHarbor,10,68.8\nHarbor,1.7,57.3\nHarbor,8.3,65.3\nHarbor,7.9,66.4\nHarbor,2.3,62.4\nHarbor,8.7,79.9\nHarbor,4.7,58.6\nHarbor,2.8,67.2\nHarbor,8.7,65.4\nHarbor,8.2,72.3\nHarbor,3.2,57.0\nHarbor,9.7,72.7\nHarbor,2.3,65.9\nHarbor,8.2,65.3\nHarbor,8.5,77.9\nHarbor,5.9,65.9\nHarbor,4,63.8\nHarbor,3.8,58.4\nHarbor,9.4,78.4\nMill,2.5,51.2\nMill,0.1,48.2\nMill,4.2,56.7\nMill,4.8,60.5\nMill,6.1,67.4\nMill,5.5,50.7\nMill,6.6,53.9\nMill,9.5,59.3\nMill,9.1,70.8\nMill,6.4,51.6\nMill,8,59.1\nMill,7.9,41.2\nMill,1.9,48.2\nMill,8.6,59.2\nMill,0.9,62.3\nMill,2.4,54.8\nPark,3.1,49.8\nPark,8,50.4\nPark,0.1,42.8\nPark,8.3,67.1\nPark,5.9,48.7\nPark,0.1,39.6\nPark,6.5,49.5\nPark,4.9,59.0\nPark,6.8,51.3\nPark,2.1,38.7\nPark,3.2,43.2\nPark,3.8,47.5\nStation,1.2,70.2\nStation,7,74.8\nStation,8,67.8\nStation,4.8,70.7\nStation,3.4,65.5\nStation,3.9,68.7\nStation,1.2,63.2\nStation,7.1,65.9\nOld Town,2.2,61.3\nOld Town,3.1,58.7\nOld Town,3.6,60.1\nOld Town,2.5,63.6\nAirport,2.5,40.4\nAirport,8.2,47.4\nAirport,7.3,48.5\n"
+
+/// Simulated in the same way: five weeks at one new cafe.
+const NEW_CAFE: str = "sales\n41\n55\n47\n58\n49\n"
+
+const ADS: str = r#"# Do ads sell coffee?
+typical ~ normal(50, 20)
+per_ad ~ normal(0, 5)
+noise ~ half_normal(20)
+sales ~ normal(typical + per_ad * ads, noise)
+"#
+
+const ADS_HELP: str = r#"# Do ads sell coffee, if they can't do harm?
+typical ~ normal(50, 20)
+per_ad ~ half_normal(5)
+noise ~ half_normal(20)
+sales ~ normal(typical + per_ad * ads, noise)
+"#
+
+const ADS_LEVEL: str = r#"# Do ads sell coffee, a little less each time?
+typical ~ normal(50, 20)
+most ~ half_normal(40)
+half ~ gamma(4, 1)
+noise ~ half_normal(20)
+sales ~ normal(typical + most * ads / (ads + half), noise)
+"#
+
+const ONE: str = r#"# What does a typical week sell?
+typical ~ normal(50, 20)
+spread ~ half_normal(20)
+sales ~ normal(typical, spread)
+"#
+
+const ONE_SURE: str = r#"# What if we had been sure it was 30?
+typical ~ normal(30, 2)
+spread ~ half_normal(20)
+sales ~ normal(typical, spread)
+"#
+
+const ONE_VAGUE: str = r#"# What if we had no idea?
+typical ~ normal(50, 1000)
+spread ~ half_normal(20)
+sales ~ normal(typical, spread)
+"#
+
+const SHARE: str = r#"# A level for each shop, learned together
+typical ~ normal(50, 20)
+between ~ half_normal(15)
+level[shop] ~ normal(typical, between)
+per_ad ~ normal(0, 5)
+noise ~ half_normal(20)
+sales ~ normal(level[shop] + per_ad * ads, noise)
+"#
+
+const SHARE_NOTHING: str = r#"# A level for each shop, each on its own
+level[shop] ~ normal(50, 1000)
+per_ad ~ normal(0, 5)
+noise ~ half_normal(20)
+sales ~ normal(level[shop] + per_ad * ads, noise)
+"#
+
+const SHARE_ALL: str = r#"# Shops that hardly differ
+typical ~ normal(50, 20)
+level[shop] ~ normal(typical, 0.5) noncentered
+per_ad ~ normal(0, 5)
+noise ~ half_normal(20)
+sales ~ normal(level[shop] + per_ad * ads, noise)
+"#
+
+const ASK_HEAD: str = r#"typical ~ normal(50, 20)
+between ~ half_normal(15)
+level[shop] ~ normal(typical, between)
+per_ad ~ normal(0, 5)
+noise ~ half_normal(20)
+mu = level[shop] + per_ad * ads
+sales ~ normal(mu, noise)
+"#
+
+const ASK: str = r#"
+# What did ads bring in, in an average week?
+from_ads = mean(mu - do(ads = 0, mu))
+# Does Harbor beat Old Town?
+lead = level["Harbor"] - level["Old Town"]
+ahead = if(lead > 0, 1, 0)
+"#
+
+const ASK_DOUBLE: str = r#"
+# What would twice the ads add to an average week?
+extra = mean(do(ads = 2 * ads, mu) - mu)
+"#
+
+const ASK_SHOPS: str = r#"
+# What did ads bring in altogether, shop by shop?
+from_ads = sum(mu - do(ads = 0, mu), shop)
+"#
+
+const FAIL: str = r#"# How much did coaching raise scores at each school?
+mu ~ normal(0, 5)
+tau ~ half_cauchy(5)
+theta[school] ~ normal(mu, tau)
+effect ~ normal(theta[school], error)
+"#
+
+const FAIL_FIXED: str = r#"# How much did coaching raise scores at each school?
+mu ~ normal(0, 5)
+tau ~ half_cauchy(5)
+theta[school] ~ normal(mu, tau) noncentered
+effect ~ normal(theta[school], error)
+"#
+
+/// The eight schools of Rubin (1981).
+const SCHOOLS: str = "school,effect,error\nA,28,15\nB,8,10\nC,-3,16\nD,7,11\nE,-1,9\nF,1,11\nG,18,10\nH,12,18\n"
+
+pub fn all() -> Vec<Lesson> {
+    [
+        Lesson { name: "Cafe ads (simulated)", model: ADS, data: CAFES, picture: 0, changes: [Change { name: "Ads can only help", model: ADS_HELP }, Change { name: "Let the effect level off", model: ADS_LEVEL }] },
+        Lesson { name: "A new cafe (simulated)", model: ONE, data: NEW_CAFE, picture: 1, changes: [Change { name: "Be sure it is 30", model: ONE_SURE }, Change { name: "Know nothing at all", model: ONE_VAGUE }] },
+        Lesson { name: "Six cafes (simulated)", model: SHARE, data: CAFES, picture: 2, changes: [Change { name: "Share nothing", model: SHARE_NOTHING }, Change { name: "Hardly let them differ", model: SHARE_ALL }] },
+        Lesson { name: "Questions about cafes (simulated)", model: "$ASK_HEAD$ASK", data: CAFES, picture: 4, changes: [Change { name: "Twice the ads", model: "$ASK_HEAD$ASK_DOUBLE" }, Change { name: "Shop by shop", model: "$ASK_HEAD$ASK_SHOPS" }] },
+        Lesson { name: "Eight schools", model: FAIL, data: SCHOOLS, picture: 3, changes: [Change { name: "Add noncentered", model: FAIL_FIXED }] },
+    ]
+}
+
+/// The model whose posterior the sampler is shown moving over. Two unknowns, so that it can be drawn.
+pub const HILL: str = r#"typical ~ normal(50, 20)
+per_ad ~ normal(0, 5)
+sales ~ normal(typical + per_ad * (ads - 5), 9)
+"#
+
+pub fn hill_data() -> str { CAFES }
+
+/// What can be written, what it means, and a whole model that uses it, for the test.
+pub struct Form {
+    pub code: str
+    pub means: str
+    pub whole: str
+}
+
+pub fn forms() -> Vec<Form> {
+    [
+        Form { code: "name ~ normal(0, 5)", means: "An unknown, and what you think of it before the data", whole: "name ~ normal(0, 5)\nsales ~ normal(name, 9)" },
+        Form { code: "sales ~ normal(mu, noise)", means: "The same sign with a column on the left: how the data came about", whole: "mu ~ normal(50, 20)\nnoise ~ half_normal(20)\nsales ~ normal(mu, noise)" },
+        Form { code: "mu = typical + per_ad * ads", means: "Something worked out from the rest. Columns go in by name", whole: "typical ~ normal(50, 20)\nper_ad ~ normal(0, 5)\nmu = typical + per_ad * ads\nsales ~ normal(mu, 9)" },
+        Form { code: "level[shop] ~ normal(typical, between)", means: "One unknown for each shop", whole: "typical ~ normal(50, 20)\nbetween ~ half_normal(15)\nlevel[shop] ~ normal(typical, between)\nsales ~ normal(level[shop], 9)" },
+        Form { code: "level[\"Harbor\"] - level[\"Mill\"]", means: "One group set against another", whole: "level[shop] ~ normal(50, 20)\nsales ~ normal(level[shop], 9)\nlead = level[\"Harbor\"] - level[\"Mill\"]" },
+        Form { code: "sum(per_ad * ads, shop)", means: "A total for each shop. Also mean, sd, min, max and quantile", whole: "per_ad ~ normal(0, 5)\nsales ~ normal(50 + per_ad * ads, 9)\ntotal = sum(per_ad * ads, shop)" },
+        Form { code: "do(ads = 0, mu)", means: "What something would have been if a column or an unknown were different", whole: "per_ad ~ normal(0, 5)\nmu = 50 + per_ad * ads\nsales ~ normal(mu, 9)\nwithout = mean(do(ads = 0, mu))" },
+        Form { code: "curve(x, half) = x / (x + half)", means: "A function of your own", whole: "curve(x, half) = x / (x + half)\nhalf ~ gamma(4, 1)\nsales ~ normal(50 + 20 * curve(ads, half), 9)" },
+        Form { code: "trend[ads] ~ fast_gp(5, 2)", means: "A smooth curve of any shape", whole: "trend[ads] ~ fast_gp(5, 2)\nsales ~ normal(50 + trend[ads], 9)" },
+        Form { code: "sales ~ mixture([0.9, 0.1], normal(mu, 5), normal(mu, 30))", means: "Two kinds of row, without being told which is which", whole: "mu ~ normal(50, 20)\nsales ~ mixture([0.9, 0.1], normal(mu, 5), normal(mu, 30))" },
+    ]
+}

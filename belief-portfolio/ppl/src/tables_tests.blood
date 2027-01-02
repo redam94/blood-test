@@ -1,0 +1,99 @@
+namespace ppl
+
+const SALES: str = "store,week,sales\nN,1,10\nN,2,12\nS,1,30\nE,1,7\n,2,5\n"
+
+priv fn beside(name: str, csv: str) -> Vec<Other> { [Other { name: name.clone(), sheet: prepare(csv, [], 0).sheet }] }
+
+priv fn after(csv: str, steps: [str], tables: [Other]) -> str {
+    let c = prepare_with(csv, steps, 99, tables)
+    if c.trouble.len() > 0 { c.trouble } else { c.sheet.csv() }
+}
+
+test "join adds the other table's columns to every row that matches" {
+    let shops = beside("shops", "store,size,sales\nN,100,1\nS,200,2\nW,300,3\n")
+    assert after(SALES, ["join shops by store"], shops) == "store,week,sales,size,sales_shops\nN,1,10,100,1\nN,2,12,100,1\nS,1,30,200,2\nE,1,7,,\n,2,5,,\n"
+    assert prepare_with(SALES, ["join shops by store"], 9, shops).done[0].note == "3 of 5 rows have a match, the rest are blank"
+    assert after(SALES, ["join shops by store only matches"], shops) == "store,week,sales,size,sales_shops\nN,1,10,100,1\nN,2,12,100,1\nS,1,30,200,2\n"
+}
+
+test "join by several columns, under other names, however numbers are written" {
+    let ads = beside("ads", "shop,week,tv\nN,1.0,5\nN,02,6\nS,1,7\n")
+    assert after(SALES, ["join ads by store = shop, week only matches"], ads) == "store,week,sales,tv\nN,1,10,5\nN,2,12,6\nS,1,30,7\n"
+}
+
+test "join refuses to double rows" {
+    let two = beside("two", "store,x\nN,1\nN,2\nS,3\n")
+    assert after(SALES, ["join two by store"], two) == "two has 2 rows for store N, so it isn't clear which one to take. Join by more columns, or sum that table up first so that each has one row."
+    // Copies that nothing here matches do no harm, and blanks match nothing, not even each other.
+    let more = beside("more", "store,x\nW,1\nW,2\nS,3\n,8\n,9\n")
+    assert after(SALES, ["join more by store only matches"], more) == "store,week,sales,x\nS,1,30,3\n"
+}
+
+test "join says what is wrong" {
+    let shops = beside("shops", "shop,size\nn,100\n")
+    assert after(SALES, ["join shop by store"], []) == "There is no other table called shop. Add its file under Sources first."
+    assert std.text.contains(after(SALES, ["join shop by store"], shops), "There is no other table called shop. There is")
+    assert std.text.contains(after(SALES, ["join shops by store"], shops), "If it goes by another name there, write store = its name.")
+    assert after(SALES, ["join shops by store = shop"], shops) == "No row has a match in shops. store holds values such as \"N\" here and \"n\" there."
+    // A column may still be called join or add.
+    assert after("x\n1\n", ["join = x + 1", "add = join * 2"], []) == "x,join,add\n1,2,4\n"
+}
+
+test "add rows of another table by the names of its columns" {
+    let feb = beside("feb", "sales,store,note\n9,N,ok\n8,S,\n")
+    let c = prepare_with("store,week,sales\nN,1,10\nS,1,30\n", ["sort by sales descending", "add rows of feb"], 9, feb)
+    assert c.sheet.csv() == "store,week,sales,note\nS,1,30,\nN,1,10,\nN,,9,ok\nS,,8,\n"
+    assert c.sheet.from == [2, 1, 3, 4]
+    assert c.done[1].rows_after == 4 && std.text.contains(c.done[1].note, "2 more rows. Only feb has")
+    assert std.text.contains(after("a,b\n1,2\n", ["add rows of feb"], feb), "feb has none of the same columns.")
+}
+
+test "spread makes a column for each label" {
+    let long = "week,channel,spend,clicks\n1,tv,5,50\n1,web ads,6,60\n2,tv,7,70\n"
+    assert after(long, ["drop clicks", "spread spend by channel"], []) == "week,tv,web_ads\n1,5,6\n2,7,\n"
+    assert after(long, ["spread spend, clicks by channel"], []) == "week,spend_tv,spend_web_ads,clicks_tv,clicks_web_ads\n1,5,6,50,60\n2,7,,70,\n"
+    // Labels that are numbers or taken get a name that can be used.
+    assert after("shop,year,x\na,2023,1\na,2024,2\n", ["spread x by year"], []) == "shop,x_2023,x_2024\na,1,2\n"
+    assert after("shop,k,x\na,shop,1\na,b,2\n", ["spread x by k"], []) == "shop,shop_x,b\na,1,2\n"
+}
+
+test "spread says what stops it" {
+    assert after("w,k,x\n1,a,1\n1,a,2\n", ["spread x by k"], []) == "Rows 1 and 2 are both a and agree on everything else. Sum them up first, so that there is one of each."
+    assert after("w,k,x\n1,,1\n", ["spread x by k"], []) == "k is blank in row 1, so its value has no column to go to."
+    assert after("k,x\na,1\nb,2\n", ["spread x by k"], []) == "Nothing would be left to tell the rows apart."
+}
+
+test "spread undoes stack" {
+    let wide = "week,tv,radio\n1,5,6\n2,7,\n3,,9\n"
+    assert after(wide, ["stack tv, radio into channel, spend", "spread spend by channel"], []) == wide
+}
+
+test "each column of a sort has its own direction" {
+    let raw = "a,b\n1,1\n2,1\n1,2\n2,2\n,5\n"
+    assert after(raw, ["sort by a, b descending"], []) == "a,b\n1,2\n1,1\n2,2\n2,1\n,5\n"
+    assert after(raw, ["sort by a descending, b"], []) == "a,b\n2,1\n2,2\n1,1\n1,2\n,5\n"
+    assert after(raw, ["sort by a descending, b descending"], []) == "a,b\n2,2\n2,1\n1,2\n1,1\n,5\n"
+}
+
+test "several things wrong with a file are put right together" {
+    let raw = "Sales report\nMade by hand, in May\nstore,sales,sales,ads\nN,1,2,3\nS,4\n"
+    assert first_aid(raw) == [("Skip the first 2 lines, fill short rows with blanks and number the names", "skip first 2 lines\npad short rows\nnumber repeated names")]
+    let c = prepare(raw, std.text.split(first_aid(raw)[0].1, "\n"), 9)
+    assert c.trouble == "" && c.sheet.csv() == "store,sales,sales_2,ads\nN,1,2,3\nS,4,,\n"
+    assert first_aid("Report\nshop,2023,2024\nN,1,2\n")[0].1 == "skip first 1 lines"
+    assert first_aid("a,a\n1,2\n3\n")[0].1 == "pad short rows\nnumber repeated names"
+}
+
+test "a file's name becomes one a step can use" {
+    assert table_name("Prices 2024 (final).csv", []) == "Prices_2024_final"
+    assert table_name("2024.csv", []) == "_2024"
+    assert table_name("prices.csv", beside("prices", "a\n1\n")) == "prices_2"
+    assert table_name("价格.csv", []) == "table"
+}
+
+test "long numbers only match when every digit does" {
+    let ids = beside("ids", "id,x\n12345678901234567,1\n12345678901234568,2\n")
+    assert after("id\n12345678901234568\n12345678901234566\n", ["join ids by id"], ids) == "id,x\n12345678901234568,2\n12345678901234566,\n"
+    // Codes such as 1E5 are not a hundred thousand.
+    assert after("id\n1E5\n7\n", ["join ids by id"], beside("ids", "id,x\n100000,1\n7.0,2\n")) == "id,x\n1E5,\n7,2\n"
+}

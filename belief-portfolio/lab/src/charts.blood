@@ -1,0 +1,87 @@
+/// Small charts, as SVG text.
+namespace lab.app
+
+/// A number between 0 and 1 for where `x` falls, without holding it inside.
+priv fn place(x: f64, low: f64, high: f64) -> f64 { (x - low) / (high - low) }
+
+/// Dots at the given places, from 0 to 1 across and up. Drawn as strokes, so they stay round however
+/// the chart is stretched.
+priv fn dots(xs: [f64], ys: [f64], class: str) -> str {
+    let d = ""
+    for i in 0..xs.len() {
+        if !(xs[i] >= 0.0 && xs[i] <= 1.0 && ys[i] >= 0.0 && ys[i] <= 1.0) { continue }
+        d.push("M${point(xs[i] * 600.0, 300.0 - ys[i] * 300.0)}h0")
+    }
+    "<path class=\"$class\" d=\"$d\"/>"
+}
+
+priv fn line(xs: [f64], ys: [f64], class: str) -> str {
+    let d = ""
+    for i in 0..xs.len() { d.push("${if i == 0 { "M" } else { "L" }}${point(xs[i] * 600.0, 300.0 - ys[i] * 300.0)}") }
+    "<path class=\"$class\" d=\"$d\"/>"
+}
+
+/// A chart with its axes named and their ends written out.
+priv fn framed(body: str, x: str, y: str, x_ends: (str, str), y_ends: (str, str), about: str) -> str {
+    """
+    <figure class="chart"><div class="up" aria-hidden="true"><span>${y_ends.1}</span><span class="axis">${escape(y)}</span><span>${y_ends.0}</span></div><svg viewBox="0 0 600 300" preserveAspectRatio="none" role="img" aria-label="${escape(about)}">$body</svg><div class="over" aria-hidden="true"><span>${x_ends.0}</span><span class="axis">${escape(x)}</span><span>${x_ends.1}</span></div></figure>
+    """
+}
+
+/// Values a reader can point at on one chart.
+const MARKS: u64 = 2000
+
+/// Let a chart be read by pointing at it, or with the arrow keys. `range` is what its edges stand for,
+/// across and then up, and each mark is a place and what to say about it.
+priv fn legible(chart: str, range: [f64; 4], marks: [(f64, f64, str)]) -> str {
+    let say = ""
+    for i in 0..std.num.min(marks.len(), MARKS) {
+        let m = marks[i]
+        if !(m.0 >= 0.0 && m.0 <= 1.0 && m.1 >= 0.0 && m.1 <= 1.0) { continue }
+        if say.len() > 0 { say.push("|") }
+        say.push("${std.text.fmt_f64_fixed(m.0, 4)} ${std.text.fmt_f64_fixed(m.1, 4)} ${escape(std.text.replace(m.2, "|", "/"))}")
+    }
+    let own = if say.len() > 0 { " data-marks=\"$say\"" } else { "" }
+    std.text.replace(chart, "<figure class=\"chart\">", "<figure class=\"chart\" tabindex=\"0\" data-range=\"${range[0]} ${range[1]} ${range[2]} ${range[3]}\"$own>")
+}
+
+/// A smoothed histogram, scaled so that its peak is 1.
+priv fn smooth(xs: [f64], low: f64, high: f64, bins: u64) -> Vec<f64> {
+    let count = Vec.filled<f64>(bins, 0.0)
+    for x in xs {
+        let at = place(x, low, high) * bins.to_f64()
+        if at >= 0.0 && at < bins.to_f64() { count[at.to_u64()] += 1.0 }
+    }
+    let out: Vec<f64> = []
+    let top: f64 = 0.0
+    for i in 0..bins {
+        let sum: f64 = 0.0
+        let weight: f64 = 0.0
+        for j in std.num.max(i, 8) - 8..std.num.min(i + 9, bins) {
+            let d = i.to_f64() - j.to_f64()
+            let k = std.f64.exp(-d * d / 18.0)
+            sum += k * count[j]
+            weight += k
+        }
+        out.push(sum / weight)
+        top = std.f64.max(top, sum / weight)
+    }
+    if top > 0.0 { for i in 0..bins { out[i] /= top } }
+    out
+}
+
+/// Ends that hold every finite value, with a little room.
+priv fn ends(xs: [f64]) -> (f64, f64) {
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    for x in xs {
+        if !std.f64.is_finite(x) { continue }
+        low = std.f64.min(low, x)
+        high = std.f64.max(high, x)
+    }
+    if !(high >= low) { return (0.0, 1.0) }
+    let room = if high > low { 0.04 * (high - low) } else { std.f64.max(0.5, 0.1 * std.f64.abs(high)) }
+    (low - room, high + room)
+}
+
+priv fn option(value: u64, name: str, chosen: bool) -> str { "<option value=\"$value\"${if chosen { " selected" } else { "" }}>${escape(name)}</option>" }

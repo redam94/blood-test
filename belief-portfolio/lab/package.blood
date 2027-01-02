@@ -1,0 +1,9 @@
+/// Blood Lab's state, words, charts and examples. No host access.
+Package {
+    name: "lab"
+    version: "0.1.0"
+    src: "src"
+    deps: [Dep { name: "ppl", caps: [] }]
+    caps: []
+    test_caps: []
+}

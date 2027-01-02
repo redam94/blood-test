@@ -1,0 +1,1710 @@
+/// The language.
+///
+///   name ~ dist(...)          a parameter and its prior
+///   name[column] ~ dist(...)  one parameter for each value in that column
+///   column ~ dist(...)        observed data
+///   name = expression         a quantity worked out from the rest
+///   name(x, k) = expression   a function to use below
+///   log_density(expression)   a term of the model's own
+///   (a[column], b[column]) ~ multi_normal((mean, mean), (sd, sd), lkj(2))
+///                             effects that vary together, or observed columns that do
+///   name[3] ~ dist(...)       a vector, and name[column, 3] or name[2, 3] a matrix
+///   [column, column] ~ dist(...)
+///                             observed columns that share one multivariate distribution
+///
+/// A blank outcome is left out of the fit and predicted. A blank in a column that has its own model
+/// and is used further down becomes a parameter.
+///
+/// The parser builds the operation graph as it reads, so a name must be defined above where it is used.
+namespace ppl
+
+const ONE: u64 = 0
+const ROWS: u64 = 1
+/// Shapes from here on mean one value for each level of a group.
+const GROUPS: u64 = 2
+/// Shapes from here on are a plain length, with nothing in the data to name its entries.
+const PLAIN: u64 = 1000000
+
+const MAX_DEPTH: u64 = 100
+const MAX_SIZE: u64 = 500
+const MAX_CELLS: u64 = 20000000
+const MAX_TOGETHER: u64 = 10
+/// Cells of a matrix worth listing among the results.
+const MAX_LISTED: u64 = 500
+const TOGETHER: str = "multi_normal((mean, mean), (sd, sd), lkj(shape))"
+
+@derive(Copy)
+priv struct Val {
+    node: u64
+    shape: u64
+    /// For a matrix, the shape its columns follow. Entries are stored row by row.
+    cols: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum Role { Data, Parameter, Derived }
+
+priv struct Symbol {
+    name: str
+    val: Val
+    role: Role
+    used: bool = false
+    /// A column with blanks and, so far, no model for them.
+    open: bool = false
+    /// Whether the statement being read uses it, and whether any has.
+    read: bool = false
+    drawn: bool = false
+}
+
+pub struct Group {
+    pub column: u64
+    pub levels: Vec<str>
+    index: Vec<u64>
+    /// For the rows of a source, its name. There is no column then, and no index.
+    source: str = ""
+}
+
+priv struct Report {
+    name: str
+    val: Val
+    /// Data rows the values belong to, for blanks filled in.
+    rows: Vec<u64> = []
+}
+
+pub struct Model {
+    pub graph: ppl.graph.Graph
+    /// A name for every number a draw reports, such as `theta[Choate]`.
+    pub labels: Vec<str>
+    priv nodes: Vec<u64>
+    pub rows: u64
+    /// How many observed statements there are. Zero means the data is never used.
+    pub observed: u64
+    /// Columns the model never mentions. A misspelled outcome shows up here.
+    pub unused: Vec<str>
+    /// What becomes of the blanks in the data, in words.
+    pub notes: Vec<str>
+    /// The observed statements, ready to simulate.
+    pub sites: Vec<Site>
+    /// How to simulate the statements that cover several columns.
+    joints: Vec<Joint>
+    tops: Vec<Top>
+    prior: bool
+    /// Statements that score the data without saying how it came about.
+    own_terms: u64
+    /// How many values the discrete parameters hold.
+    pub discrete: u64
+    /// Places where one series runs on into the next, with a cure for each.
+    pub leaks: Vec<Flaw>
+    /// What it says, statement by statement, and the functions it defines.
+    pub pieces: Vec<Piece>
+    pub functions: Vec<str>
+    /// Why outcomes simulated from it can't stand in for the real ones, if they can't. See `ppl.recover`.
+    pub lonely: str
+}
+
+/// Write the reported quantities at position `q` to the end of `out`.
+pub fn Model.report(mut m: Model, q: [f64], mut out: Vec<f64>) {
+    m.graph.evaluate(q)
+    for id in m.nodes {
+        for x in m.graph.v[id] { out.push(x) }
+    }
+}
+
+/// The last reported quantity at position `q`, with its slopes left in `grad`. It has to be what a `log_density` line adds.
+pub fn Model.last(mut m: Model, q: [f64], mut grad: [f64]) -> f64 {
+    let _ = m.graph.gradient(q, mut grad)
+    m.graph.v[m.nodes[m.nodes.len() - 1]][0]
+}
+
+pub struct Parser {
+    src: str
+    tokens: Vec<Token>
+    i: u64 = 0
+    depth: u64 = 0
+    table: Table
+    g: ppl.graph.Graph = ppl.graph.Graph.new()
+    symbols: Vec<Symbol> = []
+    groups: Vec<Group> = []
+    reports: Vec<Report> = []
+    /// Shape of the name being defined. Inside `a[school] ~`, `b[school]` means b itself.
+    plate: u64 = 0
+    observed: u64 = 0
+    cells: u64 = 0
+    notes: Vec<str> = []
+    /// Whether the left side of a `~` is being read.
+    left: bool = false
+    sites: Vec<Site> = []
+    joints: Vec<Joint> = []
+    mixes: Vec<Vec<ppl.graph.Part>> = []
+    tops: Vec<Top> = []
+    /// Shape of the columns of the name being defined, when it is a matrix.
+    wide: u64 = 0
+    discrete: u64 = 0
+    /// The model's own functions, how often they were used, which can be seen, and where their inputs start.
+    owns: Vec<Own> = []
+    calls: u64 = 0
+    ceiling: u64 = 0xffffffff
+    frame: u64 = 0xffffffff
+    /// Statements read so far, and names a `do` has made meaningless.
+    pasts: Vec<Past> = []
+    stale: Vec<str> = []
+    /// Summaries in the statement being read, for `do`, and where a `do` is.
+    scales: Vec<Scale> = []
+    doing: Doing = .Nothing
+    scale: u64 = 0
+    /// Set inside a limit, where a value can be infinite.
+    endless: bool = false
+    /// Effects worked out exactly: where each is written, its noise, and the terms allowed to depend on that.
+    apart: Vec<(Token, u64, u64, u64)> = []
+    /// Outcomes with a hidden state: the column, the node that reports on the states, and how many there are.
+    chains: Vec<(str, u64, Val, u64)> = []
+    /// Lines of `log_density` about the data.
+    own_terms: u64 = 0
+    pieces: Vec<Piece> = []
+    leaks: Vec<Flaw> = []
+    /// The column that splits the rows into series, once looked for.
+    panel: Option<Option<u64>> = .None
+    /// The sources beside the main table, and which column each symbol after the main table's own stands for.
+    lent: Vec<Lent> = []
+    borrowed: Vec<Borrowed> = []
+    /// Whether observed values are to be left out, so that only the priors speak.
+    prior: bool = false
+    /// Shape of the outcome of the statement being read.
+    reading: u64 = 0
+    /// A second set of outcomes for each observed statement, to be explained by the same parameters.
+    echo: Vec<Vec<f64>> = []
+    /// Set while a statement is read again for those, to the first of them.
+    again: u64 = ppl.graph.NONE
+    lonely: str = ""
+    /// The correlations in the last line that had any, which a second reading shares.
+    ties: Vec<u64> = []
+}
+
+/// Read a model and its data.
+pub fn compile(src: str, csv: str) -> Model fails { Bad } { build(src, csv, false, [])? }
+
+/// The same model before it has seen any outcome. Fitting it samples the priors.
+pub fn compile_prior(src: str, csv: str) -> Model fails { Bad } { build(src, csv, true, [])? }
+
+/// The same parameters explaining the data and a second set of outcomes, which has a list for each of the model's `sites`.
+pub fn compile_twice(src: str, csv: str, move echo: Vec<Vec<f64>>) -> Model fails { Bad } { build(src, csv, false, move echo)? }
+
+priv fn build(src: str, csv: str, prior: bool, move echo: Vec<Vec<f64>>) -> Model fails { Bad } {
+    let (table, lent) = unpack(csv)?
+    let tokens = lex(src)?
+    let p = seed(src, move tokens, move table, prior)
+    p.borrow(move lent)
+    p.echo = move echo
+    while p.peek().kind != .End {
+        let start = p.i
+        let whole = p.discrete
+        let sites = p.sites.len()
+        p.statement()?
+        if p.sites.len() > sites { p.alone(start, sites) }
+        if p.echo.len() > 0 && p.sites.len() > sites && !p.sites[sites].helper && !p.guides(start) { p.repeat(start, sites)? }
+        p.passed(start)
+        p.sketch(start, whole)
+    }
+    p.supplies()
+    for l in p.lent {
+        if l.shape > 0 { p.notes.push("${l.name} is read at its own length, ${rows_of(l.rows)}.") }
+    }
+    if p.g.size + p.discrete == 0 { fail bad_at(p.peek(), "There is nothing to fit yet. Add a parameter, such as mu ~ normal(0, 1).") }
+    if p.g.held.len() > 1 {
+        for h in p.g.held {
+            if h.summed { fail bad_at(p.peek(), "summed works when there is only one discrete parameter.") }
+        }
+    }
+    for (t, z, low, high) in p.apart {
+        if p.g.strays(z, low, high) && low == high { fail bad_at(t, "${p.text(t)} is worked out after each draw, so no prior, outcome or log_density can depend on it. It can go in a quantity, such as an average.") }
+        if p.g.strays(z, low, high) { fail bad_at(t, "Another prior, outcome or log_density depends on ${p.text(t)}, so it can't be worked out from this line alone. Write guided instead of integrated, which samples it.") }
+    }
+    p.g.finish()
+    let m = Model { graph: std.mem.take(mut p.g), labels: [], nodes: [], rows: p.table.rows, observed: p.observed, unused: [], notes: std.mem.take(mut p.notes), sites: std.mem.take(mut p.sites), joints: std.mem.take(mut p.joints), tops: std.mem.take(mut p.tops), prior, own_terms: p.own_terms, discrete: p.discrete, leaks: std.mem.take(mut p.leaks), pieces: std.mem.take(mut p.pieces), functions: p.signatures(), lonely: p.lonely.clone() }
+    for i in 0..p.table.columns.len() {
+        if !p.symbols[i].used { m.unused.push(p.symbols[i].name.clone()) }
+    }
+    // Filled blanks go last, so that a long list of them hides nothing.
+    let order: Vec<u64> = []
+    for last in [false, true] {
+        for i in 0..p.reports.len() {
+            if (p.reports[i].rows.len() > 0) == last { order.push(i) }
+        }
+    }
+    for i in order {
+        let r = p.reports[i]
+        m.nodes.push(r.val.node)
+        if r.rows.len() > 0 {
+            for row in r.rows { m.labels.push("${r.name}[row ${row + 1}]") }
+        } else if r.val.cols != ONE {
+            for i in 0..p.size(r.val.shape) {
+                for j in 0..p.size(r.val.cols) { m.labels.push("${r.name}[${p.entry(r.val.shape, i)},${p.entry(r.val.cols, j)}]") }
+            }
+        } else if r.val.shape < GROUPS {
+            m.labels.push(r.name.clone())
+        } else {
+            for i in 0..p.size(r.val.shape) { m.labels.push("${r.name}[${p.entry(r.val.shape, i)}]") }
+        }
+    }
+    m
+}
+
+/// Read the statement at `start` again, about the second set of outcomes.
+priv fn Parser.repeat(mut p: Parser, start: u64, sites: u64) fails { Bad } {
+    let (end, seen) = (p.i, p.observed)
+    let (joints, chains, notes) = (p.joints.len(), p.chains.len(), p.notes.len())
+    let (held, reports, size) = (p.sites.len(), p.reports.len(), p.g.size)
+    // Blanks are marked as dealt with by the first reading.
+    p.i = start
+    p.again = sites
+    p.statement()?
+    p.again = ppl.graph.NONE
+    p.i = end
+    p.observed = seen
+    if p.g.size != size { fail bad_at(p.tokens[start], "This line has parameters of its own.") }
+    p.sites.truncate(held)
+    p.reports.truncate(reports)
+    p.joints.truncate(joints)
+    p.chains.truncate(chains)
+    p.notes.truncate(notes)
+}
+
+/// The second set of outcomes for the statement being read, `slot` columns in.
+pub fn Parser.echoed(mut p: Parser, slot: u64) -> Option<u64> {
+    let k = (if p.again == ppl.graph.NONE { p.sites.len() } else { p.again }) + slot
+    if p.echo.len() <= k { return .None }
+    .Some(p.g.fixed(p.echo[k].clone()))
+}
+
+/// Whether the statement at `start` is a parameter measured from its outcomes, which reads both sets itself.
+priv fn Parser.guides(p: Parser, start: u64) -> bool {
+    for k in start..p.i {
+        if p.tokens[k].kind == .Name && (p.text(p.tokens[k]) == "guided" || p.text(p.tokens[k]) == "integrated") && marks(p.tokens[k + 1], 40) { return true }
+    }
+    false
+}
+
+/// Note whether the outcomes of the statement just read are used anywhere but on its left. If they are, new ones can't be
+/// simulated without changing what the rest of the model is given.
+priv fn Parser.alone(mut p: Parser, start: u64, sites: u64) {
+    if p.lonely.len() > 0 || p.sites[sites].helper { return }
+    let waves: Vec<u64> = []
+    for k in start..p.i { if marks(p.tokens[k], 126) { waves.push(k) } }
+    if waves.len() == 0 { return }
+    // In a guided statement the first is about the effect.
+    let wave = waves[waves.len() - 1]
+    let own: Vec<u64> = []
+    let depth: u64 = 0
+    let k = wave
+    while k > start {
+        k -= 1
+        let t = p.tokens[k]
+        if marks(t, 41) || marks(t, 93) { depth += 1 }
+        if marks(t, 40) || marks(t, 91) {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        if depth == 0 && marks(t, 44) { break }
+        if t.kind != .Name { continue }
+        if p.find(p.text(t)) is .Some(i) { if p.symbols[i].role == .Data { own.push(k) } }
+    }
+    for s in p.sites[sites..p.sites.len()] {
+        if s.gaps.len() > 0 && s.mix.len() > 0 {
+            p.lonely = "${s.name} has blanks that are filled in as part of the fit."
+            return
+        }
+    }
+    for mine in own {
+        let name = p.text(p.tokens[mine])
+        for k in 0..p.tokens.len() {
+            if k == mine || p.tokens[k].kind != .Name || p.text(p.tokens[k]) != name { continue }
+            if k > 1 && marks(p.tokens[k - 1], 40) && p.text(p.tokens[k - 2]) == "in_state" { continue }
+            p.lonely = "$name is also used somewhere other than the left of its own line."
+            return
+        }
+    }
+}
+
+/// A parser that knows the columns and has read nothing yet.
+priv fn seed(src: str, move tokens: Vec<Token>, move table: Table, prior: bool) -> Parser {
+    let p = Parser { src: src.clone(), tokens, table, prior }
+    for i in 0..p.table.columns.len() {
+        let numbers = p.table.columns[i].numbers.clone()
+        let node = if numbers.len() > 0 { p.g.fixed(move numbers) } else { ppl.graph.NONE }
+        p.symbols.push(Symbol { name: p.table.columns[i].name.clone(), val: Val { node, shape: ROWS }, role: .Data, open: p.table.columns[i].gaps.len() > 0 })
+    }
+    p
+}
+
+pub fn Parser.peek(p: Parser) -> Token { p.tokens[p.i] }
+
+pub fn Parser.next(mut p: Parser) -> Token {
+    let t = p.tokens[p.i]
+    if t.kind != .End { p.i += 1 }
+    t
+}
+
+pub fn Parser.look(p: Parser, ahead: u64) -> Token { p.tokens[std.num.min(p.i + ahead, p.tokens.len() - 1)] }
+
+pub fn Parser.text(p: Parser, t: Token) -> str {
+    match t.kind {
+        .Line => "the end of the line",
+        .End => "the end of the model",
+        _ => p.src[t.at..t.end].clone(),
+    }
+}
+
+pub fn Parser.eat(mut p: Parser, mark: u8, after: str) fails { Bad } {
+    let t = p.next()
+    if !marks(t, mark) {
+        let want = std.text.from_utf8_lossy([mark])
+        fail bad_at(t, "Expected $want $after, but found ${p.text(t)}.")
+    }
+}
+
+pub fn Parser.find(p: Parser, name: str) -> Option<u64> {
+    // The newest first, so that a function's inputs hide columns of the same name.
+    let i = p.symbols.len()
+    while i > 0 {
+        i -= 1
+        if p.symbols[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Parser.shape(p: Parser, shape: u64) -> str {
+    if shape == ONE { return "a single number" }
+    if shape == ROWS { return "one value for each row" }
+    if shape >= PLAIN { return "a vector of ${shape - PLAIN}" }
+    if p.source_of(shape).len() > 0 { return "one value for each row of ${p.source_of(shape)}" }
+    "one value for each ${p.over(shape)}"
+}
+
+/// What a value looks like, in words.
+pub fn Parser.form(p: Parser, v: Val) -> str {
+    if v.cols == ONE { return p.shape(v.shape) }
+    "a matrix, ${p.size(v.shape)} by ${p.size(v.cols)}"
+}
+
+pub fn Parser.size(p: Parser, shape: u64) -> u64 {
+    if shape >= PLAIN { return shape - PLAIN }
+    if shape >= GROUPS { return p.groups[shape - GROUPS].levels.len() }
+    if shape == ROWS { p.table.rows } else { 1 }
+}
+
+/// The name of one entry along a shape.
+pub fn Parser.entry(p: Parser, shape: u64, i: u64) -> str {
+    if shape >= GROUPS && shape < PLAIN { p.groups[shape - GROUPS].levels[i].clone() } else { "${i + 1}" }
+}
+
+/// The group formed by a column's distinct values.
+pub fn Parser.group(mut p: Parser, t: Token) -> u64 fails { Bad } {
+    if t.kind != .Name { fail bad_at(t, "Put a column name between the brackets.") }
+    let name = p.text(t)
+    if std.text.contains(name, ".") { fail bad_at(t, "$name can pick from a group, as in name[$name], but the groups themselves come from the main table.") }
+    let column = p.table.columns.len()
+    for i in 0..p.table.columns.len() {
+        if p.table.columns[i].name == name { column = i }
+    }
+    if column == p.table.columns.len() { fail bad_at(t, "$name isn't a column in the data.") }
+    let hole = if p.table.columns[column].gaps.len() > 0 { p.table.columns[column].gaps[0] } else { p.table.rows }
+    for i in 0..p.table.rows {
+        if i < hole && p.table.columns[column].text[i].len() == 0 { hole = i }
+    }
+    if hole < p.table.rows { fail bad_at(t, "$name is blank in data row ${hole + 1}, so that row belongs to no group. Fill it in or remove the row.") }
+    // Columns are the first symbols, in the same order.
+    p.symbols[column].used = true
+    for i in 0..p.groups.len() {
+        if p.groups[i].column == column { return GROUPS + i }
+    }
+    let seen: Map<str, u64> = Map.new()
+    let g = Group { column, levels: [], index: [] }
+    for s in p.table.columns[column].text {
+        if seen.get_cloned(s) is .Some(at) {
+            g.index.push(at)
+        } else {
+            g.index.push(g.levels.len())
+            seen.insert(s.clone(), g.levels.len())
+            g.levels.push(s.clone())
+        }
+    }
+    if g.levels.len() > MAX_SIZE { fail bad_at(t, "$name has ${g.levels.len()} different values. The limit is $MAX_SIZE.") }
+    p.groups.push(move g)
+    GROUPS + p.groups.len() - 1
+}
+
+/// Accept a new node, unless data alone already makes it break.
+pub fn Parser.made(mut p: Parser, t: Token, node: u64, shape: u64) -> Val fails { Bad } { p.matrix(t, node, shape, ONE)? }
+
+pub fn Parser.matrix(mut p: Parser, t: Token, node: u64, shape: u64, cols: u64) -> Val fails { Bad } {
+    p.cells += p.g.len(node)
+    if p.cells > MAX_CELLS { fail bad_at(t, "This model and data together are too big for the browser.") }
+    if !p.g.nodes[node].live {
+        for i in 0..p.g.len(node) {
+            if !std.f64.is_finite(p.g.v[node][i]) && !(p.endless && !std.f64.is_nan(p.g.v[node][i])) {
+                fail bad_at(t, if shape == ROWS { "This has no finite value in data row ${i / p.size(cols) + 1}." } else { "This has no finite value." })
+            }
+        }
+    }
+    Val { node, shape, cols }
+}
+
+pub fn Parser.statement(mut p: Parser) fails { Bad } {
+    let t = p.peek()
+    p.sourced()?
+    let past = p.brackets()
+    let indexed = past > 1
+    let after = p.look(past)
+    p.plate = ONE
+    p.wide = ONE
+    if marks(t, 91) { return p.columns()? }
+    if p.defines() { return p.define()? }
+    if t.kind == .Name && p.text(t) == "log_density" && marks(p.look(1), 40) { return p.added(t)? }
+    if p.listed() { return p.together()? }
+    if t.kind == .Name && (marks(after, 126) || marks(after, 61)) {
+        let name = p.text(t)
+        let known = p.find(name)
+        if known is .Some(i) {
+            let role = p.symbols[i].role
+            if marks(after, 61) || role != .Data {
+                fail bad_at(t, match role {
+                    .Data => "$name is a column in the data. Pick another name.",
+                    .Parameter => "$name already has a prior.",
+                    .Derived => "$name is already defined.",
+                })
+            }
+            if indexed { fail bad_at(p.look(1), "Write $name on its own. Every row is observed.") }
+            if p.symbols[i].open {
+                let _ = p.next()
+                let _ = p.next()
+                p.gapped(t, i)?
+                return p.finish_line()?
+            }
+            if p.live(i) { fail bad_at(t, "$name already has a model, which fills in its blanks.") }
+        } else {
+            let _ = p.next()
+            let shape = ONE
+            if indexed {
+                let _ = p.next()
+                shape = p.along()?
+                if marks(p.peek(), 44) {
+                    let _ = p.next()
+                    p.wide = p.along()?
+                }
+                p.eat(93, "after the size")?
+            }
+            p.plate = shape
+            let _ = p.next()
+            if marks(after, 126) { p.parameter(t, move name, shape)? } else { p.derived(t, move name, shape, indexed)? }
+            return p.finish_line()?
+        }
+    }
+    p.left = true
+    let y = p.sum()?
+    p.left = false
+    if y.cols != ONE || y.shape >= PLAIN { fail bad_at(t, "To model several columns together, list them: [y1, y2] ~ multi_normal(mean, covariance).") }
+    let tilde = p.next()
+    if marks(tilde, 61) { fail bad_at(t, "Only a new name can go on the left of =.") }
+    if !marks(tilde, 126) { fail bad_at(tilde, "Expected ~ or = here, but found ${p.text(tilde)}.") }
+    if p.g.nodes[y.node].live { fail bad_at(t, "Only data or a new name can go on the left of ~. This depends on a parameter.") }
+    p.observe(t, y, p.src[t.at..tilde.at].trim())?
+    p.finish_line()?
+}
+
+/// How far ahead the first token after `name` or `name[...]` is.
+pub fn Parser.brackets(p: Parser) -> u64 {
+    if p.peek().kind != .Name || !marks(p.look(1), 91) { return 1 }
+    let depth: u64 = 0
+    for k in p.i + 1..p.tokens.len() {
+        if marks(p.tokens[k], 91) { depth += 1 }
+        if marks(p.tokens[k], 93) { depth -= 1 }
+        if p.tokens[k].kind == .Line { return 1 }
+        if depth == 0 { return k + 1 - p.i }
+    }
+    1
+}
+
+/// One side of a new vector or matrix: a column to have an entry for each value of, or a length.
+pub fn Parser.along(mut p: Parser) -> u64 fails { Bad } {
+    let t = p.next()
+    if t.kind != .Number { return p.group(t)? }
+    if !(t.number >= 1.0 && t.number <= MAX_SIZE.to_f64() && t.number == std.f64.floor(t.number)) { fail bad_at(t, "A length is a whole number from 1 to $MAX_SIZE.") }
+    PLAIN + t.number.to_u64()
+}
+
+/// Whether a column's blanks have been filled in by parameters.
+pub fn Parser.live(p: Parser, i: u64) -> bool {
+    let id = p.symbols[i].val.node
+    id != ppl.graph.NONE && p.g.nodes[id].live
+}
+
+pub fn Parser.finish_line(mut p: Parser) fails { Bad } {
+    let t = p.next()
+    if t.kind != .Line && t.kind != .End { fail bad_at(t, "Expected a new line here, but found ${p.text(t)}.") }
+}
+
+pub fn Parser.derived(mut p: Parser, t: Token, move name: str, shape: u64, indexed: bool) fails { Bad } {
+    let v = p.sum()?
+    if p.wide != ONE { fail bad_at(t, "Write $name = without the brackets. Its size comes from the right side.") }
+    if indexed && v.shape != shape && v.shape != ONE {
+        fail bad_at(t, "$name should be ${p.shape(shape)}, but this gives ${p.shape(v.shape)}.")
+    }
+    if indexed && v.shape == ONE { fail bad_at(t, "This gives a single number, so write $name without the brackets.") }
+    if v.shape != ROWS && v.cols != ROWS && p.g.nodes[v.node].live {
+        if p.g.len(v.node) <= MAX_LISTED { p.reports.push(Report { name: name.clone(), val: v }) } else { p.notes.push("$name has ${p.g.len(v.node)} entries, so it isn't listed.") }
+    }
+    p.symbols.push(Symbol { name, val: v, role: .Derived })
+}
+
+/// A distribution call, with its arguments checked against what they multiply out to.
+@derive(Copy)
+priv struct Call {
+    info: ppl.dist.Info
+    args: [u64; 3]
+    /// Weights of the categories, or of the components in list `parts`, in `k` columns.
+    weights: u64 = ppl.graph.NONE
+    k: u64 = 0
+    parts: u64 = ppl.graph.NONE
+    /// Whether a hidden state picks the component.
+    hidden: bool = false
+    limits: ppl.limits.Limits = ppl.limits.Limits {}
+}
+
+pub fn Call.usage(c: Call) -> str {
+    if c.hidden { return "hidden_markov(start, move, ...)" }
+    if c.parts != ppl.graph.NONE { return "mixture(weights, ...)" }
+    if c.weights != ppl.graph.NONE { return "categorical(weights)" }
+    let own = ppl.dist.usage(c.info.dist)
+    match c.limits.form {
+        .Censored => "censored($own, low, high)",
+        .Truncated => "truncated($own, low, high)",
+        .Ordered => "ordered_logistic(center, cuts)",
+        .Plain => own,
+    }
+}
+
+/// Read an argument and stretch it to the size of the left side. A vector as long as a matrix is wide
+/// gives one entry to each column.
+pub fn Parser.argument(mut p: Parser, shape: u64, what: str) -> Val fails { Bad } {
+    let at = p.peek()
+    let v = p.sum()?
+    if v.shape == ONE && v.cols == ONE { return v }
+    if v.shape == shape && v.cols == p.wide { return v }
+    if v.cols == ONE && p.wide != ONE && (v.shape == p.wide || v.shape == shape) {
+        let k = p.size(p.wide)
+        let index: Vec<u64> = []
+        for i in 0..p.size(shape) * k { index.push(if v.shape == p.wide { i % k } else { i / k }) }
+        let node = p.g.lookup(v.node, move index)
+        return p.matrix(at, node, shape, p.wide)?
+    }
+    let hint = if v.cols == ONE && v.shape >= GROUPS && v.shape < PLAIN && shape == ROWS { " Index it by its column, as in name[column]." } else if v.cols == ONE && p.source_of(shape).len() > 0 && v.shape == ROWS { " This line is about ${p.source_of(shape)}, so it can only use columns of that source and what they pick out." } else if v.cols == ONE && p.source_of(shape).len() > 0 && v.shape >= GROUPS && v.shape < PLAIN { " Pick the ones that belong to each test or row, as in name[${p.source_of(shape)}.column]." } else { "" }
+    fail bad_at(at, "$what is ${p.form(Val { node: 0, shape, cols: p.wide })}, but this is ${p.form(v)}.$hint")
+}
+
+/// Weights that go across: one set for everything, or a matrix with a row for each entry of the left side.
+pub fn Parser.weights(mut p: Parser, shape: u64, usage: str) -> (u64, u64) fails { Bad } {
+    let at = p.peek()
+    let v = p.sum()?
+    let k = if v.cols == ONE { p.g.len(v.node) } else { p.size(v.cols) }
+    if v.cols != ONE && v.shape != shape { fail bad_at(at, "In $usage, the weights need a row for each entry on the left, or one set for all.") }
+    if k < 2 || (v.cols == ONE && v.shape == ROWS) { fail bad_at(at, "In $usage, the weights are a vector with one for each choice, such as [0.2, 0.3, 0.5].") }
+    if !p.g.nodes[v.node].live {
+        for r in 0..p.g.len(v.node) / k {
+            let sum: f64 = 0.0
+            for x in p.g.v[v.node][r * k..(r + 1) * k] { sum += if x >= 0.0 { x } else { std.f64.NAN } }
+            if !(sum > 0.0) { fail bad_at(at, "In $usage, weights can't be negative, and at least one must be above zero.") }
+        }
+    }
+    (v.node, k)
+}
+
+/// `categorical(weights)`, after its name.
+pub fn Parser.category(mut p: Parser, shape: u64) -> Call fails { Bad } {
+    p.eat(40, "after categorical")?
+    let (w, k) = p.weights(shape, "categorical(weights)")?
+    p.eat(41, "to close categorical")?
+    let none = ppl.graph.NONE
+    Call { info: ppl.dist.Info { dist: .Point, support: .Category, arity: 1, needs: [.Any, .Any, .Any] }, args: [none, none, none], weights: w, k }
+}
+
+/// `mixture(weights, dist(...), dist(...))`, after its name.
+pub fn Parser.mixture(mut p: Parser, shape: u64, what: str) -> Call fails { Bad } {
+    p.eat(40, "after mixture")?
+    let at = p.peek()
+    let (w, k) = p.weights(shape, "mixture(weights, ...)")?
+    let parts: Vec<ppl.graph.Part> = []
+    let info = ppl.dist.Info { dist: .Point, support: .Real, arity: 1, needs: [.Any, .Any, .Any] }
+    let named = false
+    while marks(p.peek(), 44) {
+        let _ = p.next()
+        let c = p.peek()
+        let one = p.call(shape, what)?
+        if one.weights != ppl.graph.NONE || one.limits.form != .Plain { fail bad_at(c, "Only plain distributions can go inside a mixture.") }
+        if one.info.dist != .Point {
+            let both = one.info.support == info.support || (one.info.support != .Range && info.support != .Range && counts(one.info.support) && counts(info.support))
+            if named && !both { fail bad_at(c, "The parts of a mixture need to cover the same kind of values, and ${ppl.dist.usage(one.info.dist)} doesn't match ${ppl.dist.usage(info.dist)}.") }
+            if !named || one.info.support == .Count { info = one.info }
+            named = true
+        }
+        parts.push(ppl.graph.Part { dist: one.info.dist, args: one.args })
+    }
+    p.eat(41, "to close mixture")?
+    if !named { fail bad_at(at, "A mixture needs distributions after its weights, as in mixture([0.3, 0.7], normal(0, 1), normal(5, 1)).") }
+    if parts.len() != k { fail bad_at(at, "There are $k weights for ${parts.len()} distributions.") }
+    if info.support == .Range { fail bad_at(at, "uniform can't be part of a mixture. A wide normal or a beta does a similar job.") }
+    p.mixes.push(move parts)
+    let none = ppl.graph.NONE
+    Call { info, args: [none, none, none], weights: w, k, parts: p.mixes.len() - 1 }
+}
+
+priv fn counts(s: ppl.dist.Support) -> bool { s == .Binary || s == .Count }
+
+/// Score values `y` under a call.
+pub fn Parser.score(mut p: Parser, c: Call, y: u64) {
+    if c.parts != ppl.graph.NONE {
+        let parts = p.mixes[c.parts].clone()
+        p.g.mixture(y, c.weights, move parts)
+    } else if c.weights != ppl.graph.NONE {
+        p.g.category(y, c.weights, c.k)
+    } else if c.limits.form != .Plain {
+        p.g.limited(c.limits, c.info.dist, y, c.args[0], c.args[1], c.args[2])
+    } else {
+        p.g.density(c.info.dist, y, c.args[0], c.args[1], c.args[2])
+    }
+}
+
+/// Score observed values, unless only the priors are wanted.
+pub fn Parser.weigh(mut p: Parser, c: Call, y: u64) {
+    p.g.mute = p.prior
+    p.score(c, y)
+    p.g.mute = false
+}
+
+/// The same call for some of the rows only.
+pub fn Parser.only(mut p: Parser, c: Call, kept: [u64]) -> Call {
+    let out = c
+    out.args = p.pick_rows(c.args, kept)
+    if c.limits.form == .Censored || c.limits.form == .Truncated {
+        let ends = p.pick_rows([c.limits.low, c.limits.high, ppl.graph.NONE], kept)
+        out.limits.low = ends[0]
+        out.limits.high = ends[1]
+    }
+    if c.weights != ppl.graph.NONE && p.g.len(c.weights) > c.k {
+        let cells: Vec<u64> = []
+        for r in kept {
+            for j in 0..c.k { cells.push(r * c.k + j) }
+        }
+        out.weights = p.g.lookup(c.weights, move cells)
+    }
+    if c.parts != ppl.graph.NONE {
+        let parts: Vec<ppl.graph.Part> = []
+        for j in 0..p.mixes[c.parts].len() {
+            let one = p.mixes[c.parts][j]
+            let args = p.pick_rows(one.args, kept)
+            parts.push(ppl.graph.Part { dist: one.dist, args })
+        }
+        p.mixes.push(move parts)
+        out.parts = p.mixes.len() - 1
+    }
+    out
+}
+
+pub fn Parser.pick_rows(mut p: Parser, args: [u64; 3], kept: [u64]) -> [u64; 3] {
+    let out = args
+    for k in 0..3 {
+        if out[k] != ppl.graph.NONE && p.g.len(out[k]) > 1 { out[k] = p.g.lookup(out[k], kept.to_vec()) }
+    }
+    out
+}
+
+pub fn Parser.call(mut p: Parser, shape: u64, what: str) -> Call fails { Bad } {
+    let t = p.next()
+    if t.kind != .Name { fail bad_at(t, "Expected a distribution here, such as normal(0, 1).") }
+    let name = p.text(t)
+    if name == "categorical" { return p.category(shape)? }
+    if name == "mixture" { return p.mixture(shape, what)? }
+    if name == "hidden_markov" { fail bad_at(t, "hidden_markov explains a column of outcomes, as in y ~ hidden_markov(start, move, normal(low, s), normal(high, s)). It can't be a prior or go inside another distribution.") }
+    if name == "censored" || name == "truncated" { return p.bounded(name, shape, what)? }
+    if name == "ordered_logistic" { return p.classes(shape, what)? }
+    if name == "ordered" { fail bad_at(t, "ordered makes a vector that only goes up, as in cuts[4] ~ ordered(normal(0, 2)).") }
+    if grand(name) { fail bad_at(t, "$name needs several names on the left, as in ${example(name)}.") }
+    let .Some(info) = ppl.dist.find(name) else {
+        fail bad_at(t, "$name isn't a distribution I know. Some that are: normal, student_t, half_normal, exponential, gamma, beta, bernoulli_logit, poisson_log.")
+    }
+    let usage = ppl.dist.usage(info.dist)
+    p.eat(40, "after $name")?
+    let args: [u64; 3] = [ppl.graph.NONE, ppl.graph.NONE, ppl.graph.NONE]
+    let n: u64 = 0
+    while !marks(p.peek(), 41) {
+        if n > 0 { p.eat(44, "between arguments")? }
+        let at = p.peek()
+        let v = p.argument(shape, what)?
+        if n == info.arity { fail bad_at(at, "Too many arguments. Write $usage.") }
+        p.check(at, v, info.needs[n], usage)?
+        args[n] = v.node
+        n += 1
+    }
+    let close = p.next()
+    if n < info.arity { fail bad_at(close, "Not enough arguments. Write $usage.") }
+    Call { info, args }
+}
+
+pub fn Parser.check(p: Parser, t: Token, v: Val, need: ppl.dist.Need, usage: str) fails { Bad } {
+    let live = p.g.nodes[v.node].live
+    if live && (need == .Constant || need == .Whole || (need == .Count && p.g.nodes[v.node].smooth)) { fail bad_at(t, "In $usage, this must come from data or be a plain number.") }
+    if need == .Constant && v.shape != ONE { fail bad_at(t, "In $usage, this must be a single number.") }
+    if live { return }
+    for x in p.g.v[v.node] {
+        let good = match need {
+            .Positive => x > 0.0,
+            .Unit => x >= 0.0 && x <= 1.0,
+            .Count => x >= 0.0 && x == std.f64.floor(x),
+            .Whole => x == std.f64.floor(x),
+            _ => true,
+        }
+        let want = match need {
+            .Positive => "above zero",
+            .Unit => "between 0 and 1",
+            .Whole => "a whole number",
+            _ => "a whole number, zero or more",
+        }
+        if !good { fail bad_at(t, "In $usage, this must be $want, but it is $x.") }
+    }
+}
+
+/// `censored(dist(...), low, high)` or `truncated(...)`, after its name.
+pub fn Parser.bounded(mut p: Parser, name: str, shape: u64, what: str) -> Call fails { Bad } {
+    let usage = "$name(dist(...), low, high)"
+    p.eat(40, "after $name")?
+    let at = p.peek()
+    let c = p.call(shape, what)?
+    if c.weights != ppl.graph.NONE || c.limits.form != .Plain || !ppl.limits.allowed(c.info.dist) {
+        fail bad_at(at, "$name takes normal, half_normal, lognormal, laplace, cauchy, half_cauchy, logistic, exponential, weibull, poisson or poisson_log.")
+    }
+    p.eat(44, "and the limits, as in $usage")?
+    let low = p.end(shape, what)?
+    p.eat(44, "and a high limit, as in $usage. Write inf for no limit")?
+    let high = p.end(shape, what)?
+    p.eat(41, "to close $name")?
+    for i in 0..std.num.max(p.g.len(low), p.g.len(high)) {
+        let a = p.g.v[low][if p.g.len(low) == 1 { 0 } else { i }]
+        let b = p.g.v[high][if p.g.len(high) == 1 { 0 } else { i }]
+        if !(a < b) { fail bad_at(at, "In $usage, low must be below high.") }
+        if c.info.support == .Count && ((std.f64.is_finite(a) && a != std.f64.floor(a)) || (std.f64.is_finite(b) && b != std.f64.floor(b)) || b < 0.0) { fail bad_at(at, "${ppl.dist.usage(c.info.dist)} makes whole numbers, so its limits must be whole numbers too.") }
+        if c.info.support == .Positive && b <= 0.0 { fail bad_at(at, "${ppl.dist.usage(c.info.dist)} is always above zero, so the high limit must be too.") }
+    }
+    c.limits = ppl.limits.Limits { form: if name == "censored" { .Censored } else { .Truncated }, low, high }
+    c
+}
+
+/// A limit: a number, a column, or `inf` either way.
+pub fn Parser.end(mut p: Parser, shape: u64, what: str) -> u64 fails { Bad } {
+    let minus = marks(p.peek(), 45)
+    let word = p.look(if minus { 1 } else { 0 })
+    if word.kind == .Name && p.text(word) == "inf" && p.find("inf").is_none() {
+        let _ = p.next()
+        if minus { let _ = p.next() }
+        return p.g.number(if minus { -std.f64.INFINITY } else { std.f64.INFINITY })
+    }
+    let at = p.peek()
+    p.endless = true
+    let v = p.argument(shape, what)?
+    p.endless = false
+    if p.g.nodes[v.node].live { fail bad_at(at, "A limit must come from data or be a plain number.") }
+    v.node
+}
+
+/// `ordered_logistic(center, cuts)`, after its name.
+pub fn Parser.classes(mut p: Parser, shape: u64, what: str) -> Call fails { Bad } {
+    let usage = "ordered_logistic(center, cuts)"
+    p.eat(40, "after ordered_logistic")?
+    let center = p.argument(shape, what)?
+    p.eat(44, "and the cut points, as in $usage")?
+    let at = p.peek()
+    let cuts = p.sum()?
+    p.eat(41, "to close ordered_logistic")?
+    if cuts.cols != ONE || cuts.shape < PLAIN { fail bad_at(at, "In $usage, the cut points are a vector that goes up, as in cuts[4] ~ ordered(normal(0, 2)), one fewer than there are classes.") }
+    let k = p.g.len(cuts.node)
+    if !p.g.nodes[cuts.node].live {
+        for i in 1..k {
+            if !(p.g.v[cuts.node][i] > p.g.v[cuts.node][i - 1]) { fail bad_at(at, "In $usage, the cut points must go up.") }
+        }
+    }
+    let none = ppl.graph.NONE
+    Call { info: ppl.dist.Info { dist: .Point, support: .Category, arity: 1, needs: [.Any, .Any, .Any] }, args: [center.node, none, none], k: k + 1, limits: ppl.limits.Limits { form: .Ordered, low: cuts.node } }
+}
+
+/// `name[n] ~ ordered(dist(...))`: a vector that only goes up.
+pub fn Parser.rising(mut p: Parser, t: Token, move name: str, shape: u64) fails { Bad } {
+    let open = p.next()
+    p.eat(40, "after ordered")?
+    if shape < PLAIN || p.wide != ONE { fail bad_at(open, "ordered makes a vector, as in $name[4] ~ ordered(normal(0, 2)).") }
+    let at = p.peek()
+    let c = p.call(shape, name)?
+    p.eat(41, "to close ordered")?
+    if c.info.support != .Real || c.parts != ppl.graph.NONE || c.limits.form != .Plain || c.info.dist == .Point { fail bad_at(at, "ordered takes a distribution over all numbers, such as normal(0, 2).") }
+    let n = p.size(shape)
+    if p.g.size + n > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE parameters.") }
+    let z = p.g.input(n)
+    let node = z
+    if n > 1 {
+        // The first is free, and each one after adds a positive step.
+        let first = p.g.lookup(z, [0])
+        let later: Vec<u64> = []
+        for i in 1..n { later.push(i) }
+        let rest = p.g.lookup(z, move later)
+        p.g.volume(.Exp, rest)
+        let steps = p.g.unary(.Exp, rest)
+        let all = p.g.gather_of(.Stack, [first, steps])
+        let ones: Vec<f64> = []
+        for i in 0..n {
+            for j in 0..n { ones.push(if j <= i { 1.0 } else { 0.0 }) }
+        }
+        let sums = p.g.fixed(move ones)
+        node = p.g.matrix(.Multiply, sums, all, n)
+    }
+    p.score(c, node)
+    let v = p.matrix(t, node, shape, ONE)?
+    p.reports.push(Report { name: name.clone(), val: v })
+    p.symbols.push(Symbol { name, val: v, role: .Parameter })
+}
+
+/// Map unbounded coordinates to where a distribution lives, and account for the change of volume.
+pub fn Parser.confine(mut p: Parser, t: Token, at: Token, name: str, c: Call, z: u64) -> u64 fails { Bad } {
+    if c.limits.form != .Plain {
+        if c.limits.form == .Censored { fail bad_at(at, "censored is for data that stops at a limit. To keep $name inside limits, use truncated.") }
+        let (low, high) = (c.limits.low, c.limits.high)
+        if c.info.support == .Positive {
+            let floor: Vec<f64> = []
+            for x in p.g.v[low] { floor.push(std.f64.max(x, 0.0)) }
+            low = p.g.fixed(move floor)
+        }
+        let (below, above) = (p.g.v[low][0] > -std.f64.INFINITY, p.g.v[high][0] < std.f64.INFINITY)
+        for x in p.g.v[low] { if (x > -std.f64.INFINITY) != below { fail bad_at(at, "Every value of $name needs the same kind of limits.") } }
+        for x in p.g.v[high] { if (x < std.f64.INFINITY) != above { fail bad_at(at, "Every value of $name needs the same kind of limits.") } }
+        if below && above {
+            p.g.volume(.Logistic, z)
+            let u = p.g.unary(.Logistic, z)
+            let width = p.g.binary(.Sub, high, low)
+            let scaled = p.g.binary(.Mul, width, u)
+            return p.g.binary(.Add, scaled, low)
+        }
+        if !below && !above { return z }
+        p.g.volume(.Exp, z)
+        let away = p.g.unary(.Exp, z)
+        return if below { p.g.binary(.Add, away, low) } else { p.g.binary(.Sub, high, away) }
+    }
+    match c.info.support {
+        .Real => z,
+        .Positive => {
+            p.g.volume(.Exp, z)
+            p.g.unary(.Exp, z)
+        },
+        .Unit => {
+            p.g.volume(.Logistic, z)
+            p.g.unary(.Logistic, z)
+        },
+        .Range => {
+            // A uniform density and the width of its range cancel, which leaves only the logistic volume.
+            let low = p.g.v[c.args[0]][0]
+            let high = p.g.v[c.args[1]][0]
+            if !(low < high) { fail bad_at(at, "uniform(low, high) needs low to be below high.") }
+            p.g.volume(.Logistic, z)
+            let u = p.g.unary(.Logistic, z)
+            let width = p.g.number(high - low)
+            let scaled = p.g.binary(.Mul, u, width)
+            p.g.binary(.Add, scaled, c.args[0])
+        },
+        .Binary | .Count | .Category => { fail bad_at(t, "$name can't be a discrete parameter here.") },
+    }
+}
+
+/// Add a parameter with `n` values that follows `c`, and score it.
+pub fn Parser.latent(mut p: Parser, t: Token, at: Token, name: str, c: Call, n: u64) -> u64 fails { Bad } {
+    let s = c.info.support
+    if counts(s) || s == .Category {
+        if c.limits.form != .Plain { fail bad_at(at, "${c.usage()} works for data here, not for a parameter.") }
+        if c.parts != ppl.graph.NONE { fail bad_at(at, "A mixture of counts works for data, not for a parameter.") }
+        p.discrete += n
+        if p.discrete > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE discrete values.") }
+        let low: f64 = if s == .Category { 1.0 } else { 0.0 }
+        let high: f64 = if s == .Category { c.k.to_f64() } else if s == .Binary { 1.0 } else { std.f64.INFINITY }
+        let ends = c.info.dist == .UniformInt
+        if ends || ((c.info.dist == .Binomial || c.info.dist == .BinomialLogit) && !p.g.nodes[c.args[0]].live) {
+            high = -std.f64.INFINITY
+            for x in p.g.v[c.args[if ends { 1 } else { 0 }]] { high = std.f64.max(high, x) }
+        }
+        if ends {
+            low = std.f64.INFINITY
+            for x in p.g.v[c.args[0]] { low = std.f64.min(low, x) }
+            for i in 0..n {
+                let a = p.g.v[c.args[0]][if p.g.len(c.args[0]) == 1 { 0 } else { i }]
+                let b = p.g.v[c.args[1]][if p.g.len(c.args[1]) == 1 { 0 } else { i }]
+                if a > b { fail bad_at(at, "uniform_int(low, high) needs low to be at most high.") }
+            }
+        }
+        let z = p.g.hold(n, low, high)
+        p.score(c, z)
+        return z
+    }
+    if c.parts != ppl.graph.NONE {
+        for one in p.mixes[c.parts] {
+            if one.dist == .Point { fail bad_at(at, "point only works in a mixture for data.") }
+        }
+    } else if c.info.dist == .Point { fail bad_at(at, "point only works in a mixture for data. To give $name a value, write $name = instead.") }
+    let z = p.g.input(n)
+    let x = p.confine(t, at, name, c, z)?
+    if s != .Range { p.score(c, x) }
+    x
+}
+
+pub fn Parser.parameter(mut p: Parser, t: Token, move name: str, shape: u64) fails { Bad } {
+    let at = p.peek()
+    if p.wide != ONE && p.size(shape) * p.size(p.wide) > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE parameters.") }
+    if at.kind == .Name && grand(p.text(at)) && marks(p.look(1), 40) { return p.grandly(t, at, move name, shape)? }
+    if at.kind == .Name && (p.text(at) == "guided" || p.text(at) == "integrated") && marks(p.look(1), 40) { return p.guided(t, move name, shape, p.text(at) == "integrated")? }
+    if at.kind == .Name && p.text(at) == "ordered" && marks(p.look(1), 40) { return p.rising(t, move name, shape)? }
+    let c = p.call(shape, name)?
+    let n = p.size(shape) * p.size(p.wide)
+    if p.g.size + n > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE parameters.") }
+    let (a, b) = (c.args[0], c.args[1])
+    let free = p.peek()
+    let summed = free.kind == .Name && p.text(free) == "summed"
+    if summed {
+        let _ = p.next()
+        if n != 1 || !(counts(c.info.support) || c.info.support == .Category) { fail bad_at(free, "summed is for a single whole-number parameter, such as change ~ uniform_int(1, 100) summed.") }
+    }
+    let noncentered = free.kind == .Name && p.text(free) == "noncentered"
+    if noncentered {
+        let _ = p.next()
+        if c.info.dist != .Normal || c.limits.form != .Plain { fail bad_at(free, "noncentered only works with normal(mean, sd).") }
+    }
+    let node = if noncentered {
+        let z = p.g.input(n)
+        let zero = p.g.number(0.0)
+        let one = p.g.number(1.0)
+        p.g.density(.Normal, z, zero, one, ppl.graph.NONE)
+        let spread = p.g.binary(.Mul, b, z)
+        p.g.binary(.Add, spread, a)
+    } else {
+        p.latent(t, at, name, c, n)?
+    }
+    if summed || (p.g.held.len() > 1 && p.g.held[0].summed) {
+        let last = p.g.held.len() - 1
+        if p.g.held.len() > 1 { fail bad_at(free, "summed works when there is only one discrete parameter.") }
+        if p.g.held[last].high - p.g.held[last].low >= 500.0 { fail bad_at(free, "summed goes through every value, so there can be 500 at most.") }
+        p.g.held[last].summed = true
+    }
+    p.top(c, node)
+    let v = p.matrix(t, node, shape, p.wide)?
+    p.reports.push(Report { name: name.clone(), val: v })
+    p.symbols.push(Symbol { name, val: v, role: .Parameter })
+}
+
+/// Check that observed values are possible at all.
+pub fn Parser.inspect(p: Parser, t: Token, what: str, y: Val, c: Call) fails { Bad } {
+    let (a, b, _) = (c.args[0], c.args[1], c.args[2])
+    let trials = c.parts == ppl.graph.NONE && (c.info.dist == .Binomial || c.info.dist == .BinomialLogit) && !p.g.nodes[a].live
+    for i in 0..p.g.len(y.node) {
+        let x = p.g.v[y.node][i]
+        // A blank: nothing to check.
+        if std.f64.is_nan(x) { continue }
+        let whole = x >= 0.0 && x == std.f64.floor(x)
+        let point = false
+        if c.parts != ppl.graph.NONE {
+            for one in p.mixes[c.parts] { point = point || one.dist == .Point }
+        }
+        let want = match c.info.support {
+            _ if point && x == 0.0 => "",
+            _ if c.info.dist == .UniformInt => if x == std.f64.floor(x) { "" } else { "a whole number" },
+            .Category => if whole && x >= 1.0 && x <= c.k.to_f64() { "" } else { "a whole number from 1 to ${c.k}" },
+            .Real => "",
+            .Positive => if x > 0.0 { "" } else { "above zero" },
+            .Unit => if x > 0.0 && x < 1.0 { "" } else { "between 0 and 1, without touching either" },
+            .Range => if x >= p.g.v[a][0] && x <= p.g.v[b][0] { "" } else { "inside the range" },
+            .Binary => if x == 0.0 || x == 1.0 { "" } else { "0 or 1" },
+            .Count => if whole { "" } else { "a whole number, zero or more" },
+        }
+        let where = if y.shape == ROWS { " in data row ${i + 1}" } else if p.source_of(y.shape).len() > 0 { " in row ${i + 1} of ${p.source_of(y.shape)}" } else { "" }
+        if want.len() == 0 && c.limits.form == .Truncated {
+            let (low, high) = (p.g.v[c.limits.low][if p.g.len(c.limits.low) == 1 { 0 } else { i }], p.g.v[c.limits.high][if p.g.len(c.limits.high) == 1 { 0 } else { i }])
+            if x < low || x > high { want = "inside the limits" }
+        }
+        if want.len() > 0 { fail bad_at(t, "${c.usage()} needs $what to be $want, but it is $x$where.") }
+        if trials && x > p.g.v[a][if p.g.len(a) == 1 { 0 } else { i }] { fail bad_at(t, "$what is more than the number of trials$where.") }
+    }
+}
+
+pub fn Parser.observe(mut p: Parser, t: Token, first: Val, move what: str) fails { Bad } {
+    let at = p.peek()
+    let y = first
+    if p.again != ppl.graph.NONE { if p.echoed(0) is .Some(other) { y.node = other } }
+    if y.shape == ROWS && at.kind == .Name && grand(p.text(at)) && marks(p.look(1), 40) { return p.whole(t, y, move what)? }
+    if at.kind == .Name && p.text(at) == "hidden_markov" && marks(p.look(1), 40) { return p.hidden(t, y, move what, [], false)? }
+    let c = p.call(y.shape, what)?
+    p.reading = y.shape
+    p.inspect(t, what, y, c)?
+    p.weigh(c, y.node)
+    p.watch(move what, c, y.node, [], false, [])
+    p.reading = ONE
+}
+
+/// Remember an observed statement so that it can be simulated.
+pub fn Parser.watch(mut p: Parser, move name: str, c: Call, y: u64, gaps: [u64], predict: bool, move mix: Vec<u64>) {
+    p.observed += 1
+    let parts: Vec<ppl.graph.Part> = if c.parts == ppl.graph.NONE { [] } else { p.mixes[c.parts].clone() }
+    let s = site_of(move name, c.info, c.args, p.g.v[y], gaps, predict, move mix)
+    s.weights = c.weights
+    s.k = c.k
+    s.parts = move parts
+    s.limits = c.limits
+    let from = before_dot(s.name)
+    for l in p.lent { if l.shape > 0 && (l.name == from || p.reading == l.shape) { s.source = l.name.clone() } }
+    p.sites.push(move s)
+}
+
+/// `column ~ dist(...)` for a column with blanks.
+pub fn Parser.gapped(mut p: Parser, t: Token, i: u64) fails { Bad } {
+    let name = p.symbols[i].name.clone()
+    let gaps = p.table.columns[i].gaps.clone()
+    let y = p.symbols[i].val
+    if p.again != ppl.graph.NONE { if p.echoed(0) is .Some(other) { y.node = other } }
+    let at = p.peek()
+    p.symbols[i].used = true
+    p.not_empty(t, i)?
+    if at.kind == .Name && p.text(at) == "hidden_markov" && marks(p.look(1), 40) { return p.hidden(t, y, move name, gaps, true)? }
+    let (inside, safe) = p.looks_back(name)
+    if inside {
+        // Each value leans on the one before it, so the blanks have to be there first.
+        if !safe { fail bad_at(t, "$name is blank in ${rows_of(gaps.len())}, so its own line can only use it as lag($name, first).") }
+        let info = ppl.dist.Info { dist: .Normal, support: .Real, arity: 2, needs: [.Any, .Any, .Any] }
+        let none = ppl.graph.NONE
+        let full = p.fill(t, at, i, Call { info, args: [none, none, none] })?
+        let c = p.call(ROWS, name)?
+        if c.info.support != .Real || c.limits.form != .Plain || c.parts != none { fail bad_at(at, "$name is blank in ${rows_of(gaps.len())} and leans on its own past, which only works with a distribution over all numbers, such as normal or student_t.") }
+        p.filled(c, full, gaps)
+        return p.watch(move name, c, y.node, gaps, false, [])
+    }
+    let again = false
+    for k in p.i..p.tokens.len() {
+        if p.tokens[k].kind == .Name && p.text(p.tokens[k]) == name { again = true }
+    }
+    let c = p.call(ROWS, name)?
+    p.inspect(t, name, y, c)?
+    if again {
+        if counts(c.info.support) || c.info.support == .Category {
+            // A discrete parameter is scored where it is made, so score the known rows apart from it.
+            let holes: Vec<u64> = []
+            let kept: Vec<u64> = []
+            for row in 0..p.table.rows {
+                if std.f64.is_nan(p.g.v[y.node][row]) { holes.push(row) } else { kept.push(row) }
+            }
+            let known = p.only(c, kept)
+            let seen = p.g.lookup(y.node, move kept)
+            p.weigh(known, seen)
+            let own = p.only(c, holes)
+            let _ = p.fill(t, at, i, own)?
+        } else {
+            let full = p.fill(t, at, i, c)?
+            p.filled(c, full, gaps)
+        }
+        p.watch(move name, c, y.node, gaps, false, [])
+        p.sites[p.sites.len() - 1].helper = true
+        return
+    }
+    // Leaving the rows out here, and not from the table, keeps them in place for everything else.
+    let kept: Vec<u64> = []
+    for row in 0..p.table.rows {
+        if !std.f64.is_nan(p.g.v[y.node][row]) { kept.push(row) }
+    }
+    let seen = p.g.lookup(y.node, kept.clone())
+    let known = p.only(c, kept)
+    p.weigh(known, seen)
+    p.notes.push("$name is blank in ${rows_of(gaps.len())}, which will be predicted.")
+    p.watch(move name, c, y.node, gaps, true, [])
+}
+
+/// Score a completed column. With the priors alone, only what fills its blanks counts.
+pub fn Parser.filled(mut p: Parser, c: Call, full: u64, gaps: [u64]) {
+    if !p.prior { return p.score(c, full) }
+    let holes = p.g.lookup(full, gaps.to_vec())
+    let own = p.only(c, gaps)
+    p.score(own, holes)
+}
+
+priv fn rows_of(n: u64) -> str { if n == 1 { "1 row" } else { "$n rows" } }
+
+pub fn Parser.not_empty(p: Parser, t: Token, i: u64) fails { Bad } {
+    if p.table.columns[i].gaps.len() == p.table.rows { fail bad_at(t, "${p.symbols[i].name} has no values in the data.") }
+}
+
+/// Put a parameter in each of a column's blanks. Returns the completed column.
+pub fn Parser.fill(mut p: Parser, t: Token, at: Token, i: u64, c: Call) -> u64 fails { Bad } {
+    let name = p.symbols[i].name.clone()
+    let gaps = p.table.columns[i].gaps.clone()
+    let n = gaps.len()
+    if p.g.size + n > MAX_SIZE { fail bad_at(t, "$name is blank in ${rows_of(n)}, and each one needs a parameter. The limit is $MAX_SIZE.") }
+    let x = if counts(c.info.support) || c.info.support == .Category {
+        p.latent(t, at, name, c, n)?
+    } else {
+        if c.parts != ppl.graph.NONE {
+            for one in p.mixes[c.parts] {
+                if one.dist == .Point { fail bad_at(at, "$name has blanks and is used again below, which point can't fill in.") }
+            }
+        }
+        let z = p.g.input(n)
+        p.confine(t, at, name, c, z)?
+    }
+    let known = p.table.columns[i].numbers.clone()
+    let mask = Vec.filled<f64>(known.len(), 0.0)
+    let index = Vec.filled<u64>(known.len(), 0)
+    for k in 0..n {
+        known[gaps[k]] = 0.0
+        mask[gaps[k]] = 1.0
+        index[gaps[k]] = k
+    }
+    let spread = p.g.lookup(x, move index)
+    let holes = p.g.fixed(move mask)
+    let rest = p.g.fixed(move known)
+    let part = p.g.binary(.Mul, spread, holes)
+    let full = p.g.binary(.Add, part, rest)
+    let v = p.made(t, full, ROWS)?
+    p.reports.push(Report { name: name.clone(), val: Val { node: x, shape: ROWS }, rows: move gaps })
+    p.notes.push("$name is blank in ${rows_of(n)}, filled in by ${if n == 1 { "a parameter" } else { "$n parameters" }}.")
+    p.symbols[i].val = v
+    p.symbols[i].open = false
+    v.node
+}
+
+/// Whether an opening bracket comes next and holds a list.
+pub fn Parser.listed(p: Parser) -> bool {
+    if !marks(p.peek(), 40) { return false }
+    let depth: u64 = 0
+    for k in p.i..p.tokens.len() {
+        let t = p.tokens[k]
+        if marks(t, 40) || marks(t, 91) { depth += 1 }
+        if marks(t, 41) || marks(t, 93) { depth -= 1 }
+        if depth == 0 || t.kind == .Line { return false }
+        if depth == 1 && marks(t, 44) { return true }
+    }
+    false
+}
+
+/// One number or one value per group for each name, or a single expression shared by all of them.
+pub fn Parser.each(mut p: Parser, count: u64, shape: u64, what: str, need: ppl.dist.Need) -> Vec<u64> fails { Bad } {
+    let out: Vec<u64> = []
+    let list = p.listed()
+    let open = p.peek()
+    if list { let _ = p.next() }
+    loop {
+        let at = p.peek()
+        let v = p.sum()?
+        if v.cols != ONE || (v.shape != ONE && v.shape != shape) {
+            let hint = if v.cols == ONE && v.shape >= GROUPS && v.shape < PLAIN && shape == ROWS { " Index it by its column, as in name[column]." } else { "" }
+            fail bad_at(at, "Each name is ${p.shape(shape)}, but this is ${p.form(v)}.$hint")
+        }
+        p.check(at, v, need, TOGETHER)?
+        out.push(v.node)
+        if !list || !marks(p.peek(), 44) { break }
+        let _ = p.next()
+    }
+    if !list {
+        while out.len() < count { out.push(out[0]) }
+        return out
+    }
+    p.eat(41, "to close the $what")?
+    if out.len() != count { fail bad_at(open, "There are $count names on the left, but ${out.len()} $what here.") }
+    out
+}
+
+/// `(a[g], b[g]) ~ multi_normal((ma, mb), (sa, sb), lkj(shape))`
+///
+/// Each value is scored as a normal given the ones before it, so no matrix is ever built.
+pub fn Parser.together(mut p: Parser) fails { Bad } {
+    let first = p.peek()
+    let names: Vec<str> = []
+    let tokens: Vec<Token> = []
+    let columns: Vec<u64> = []
+    let shape = ONE
+    let data = false
+    loop {
+        // The opening bracket, then the commas.
+        let _ = p.next()
+        let t = p.next()
+        if t.kind != .Name { fail bad_at(t, "Expected a name here, but found ${p.text(t)}.") }
+        let name = p.text(t)
+        let own = ONE
+        if marks(p.peek(), 91) {
+            let _ = p.next()
+            let c = p.next()
+            own = p.group(c)?
+            p.eat(93, "after the column name")?
+        }
+        let column = false
+        if p.find(name) is .Some(i) {
+            if p.symbols[i].role == .Parameter { fail bad_at(t, "$name already has a prior.") }
+            if p.symbols[i].role == .Derived { fail bad_at(t, "$name is already defined.") }
+            if own != ONE { fail bad_at(t, "Write $name on its own. Every row is observed.") }
+            if p.from_source(i).is_some() { fail bad_at(t, "Columns of a source can't share a line here. Give each a line of its own, or join the source to the main table.") }
+            if p.symbols[i].val.node == ppl.graph.NONE { fail bad_at(t, "$name isn't all numbers (see data line ${p.table.columns[i].odd}).") }
+            if p.live(i) { fail bad_at(t, "$name already has a model, which fills in its blanks.") }
+            p.symbols[i].used = true
+            column = true
+            columns.push(i)
+            own = ROWS
+        }
+        for other in names {
+            if other == name { fail bad_at(t, "$name is here twice.") }
+        }
+        if names.len() == 0 {
+            shape = own
+            data = column
+        }
+        if data != column { fail bad_at(t, "Use either all new names or all columns from the data. These are mixed.") }
+        if own != shape { fail bad_at(t, "${names[0]} is ${p.shape(shape)}, but $name is ${p.shape(own)}. They need to match.") }
+        names.push(move name)
+        tokens.push(t)
+        if !marks(p.peek(), 44) { break }
+    }
+    p.eat(41, "after the names")?
+    p.eat(126, "after the names")?
+    let count = names.len()
+    if count > MAX_TOGETHER { fail bad_at(first, "That is more than $MAX_TOGETHER names together.") }
+    let d = p.next()
+    if d.kind != .Name || p.text(d) != "multi_normal" { fail bad_at(d, "Several names together need $TOGETHER. For columns in the data, [y1, y2] ~ takes other multivariate distributions.") }
+    p.plate = if data { ONE } else { shape }
+    p.eat(40, "after multi_normal")?
+    let means = p.each(count, shape, "means", .Any)?
+    p.eat(44, "after the means")?
+    let sds = p.each(count, shape, "sds", .Positive)?
+    p.eat(44, "after the sds")?
+    let l = p.next()
+    if l.kind != .Name || p.text(l) != "lkj" { fail bad_at(l, "Finish with lkj(shape), the prior for the correlations. lkj(2) leans gently towards none.") }
+    p.eat(40, "after lkj")?
+    let at = p.peek()
+    let eta = p.sum()?
+    if eta.shape != ONE || eta.cols != ONE { fail bad_at(at, "The lkj shape must be a single number.") }
+    p.check(at, eta, .Positive, "lkj(shape)")?
+    p.eat(41, "to close lkj")?
+    p.eat(41, "to close multi_normal")?
+    let free = p.peek()
+    let noncentered = free.kind == .Name && p.text(free) == "noncentered"
+    if noncentered {
+        let _ = p.next()
+        if data { fail bad_at(free, "noncentered is for parameters, and these are data.") }
+    }
+    p.finish_line()?
+
+    let n = if shape < GROUPS { 1u64 } else { p.size(shape) }
+    let more = count * (count - 1) / 2 + (if data { 0 } else { count * n })
+    if p.g.size + more > MAX_SIZE { fail bad_at(first, "That is more than $MAX_SIZE parameters.") }
+    if p.again == ppl.graph.NONE { p.ties = p.correlation(count, eta.node) }
+    let factor = p.ties.clone()
+    let zero = p.g.number(0.0)
+    let one = p.g.number(1.0)
+    let normal = ppl.dist.Info { dist: .Normal, support: .Real, arity: 2, needs: [.Any, .Positive, .Any] }
+    // Independent standard normals, one set per name so far.
+    let noise: Vec<u64> = []
+    for i in 0..count {
+        let row = i * (i + 1) / 2
+        let pull = zero
+        for j in 0..i {
+            let part = p.g.binary(.Mul, factor[row + j], noise[j])
+            pull = p.g.binary(.Add, pull, part)
+        }
+        let y = ppl.graph.NONE
+        if noncentered {
+            let w = p.g.input(n)
+            p.g.density(.Normal, w, zero, one, ppl.graph.NONE)
+            let part = p.g.binary(.Mul, factor[row + i], w)
+            let whole = p.g.binary(.Add, pull, part)
+            let scaled = p.g.binary(.Mul, sds[i], whole)
+            y = p.g.binary(.Add, scaled, means[i])
+            noise.push(w)
+        } else {
+            let shift = p.g.binary(.Mul, sds[i], pull)
+            let mean = p.g.binary(.Add, shift, means[i])
+            let sd = p.g.binary(.Mul, sds[i], factor[row + i])
+            if data {
+                let column = columns[i]
+                y = p.symbols[column].val.node
+                if p.again != ppl.graph.NONE { if p.echoed(i) is .Some(other) { y = other } }
+                let call = Call { info: normal, args: [means[i], sds[i], ppl.graph.NONE] }
+                let gaps = p.table.columns[column].gaps.clone()
+                p.not_empty(tokens[i], column)?
+                let mix: Vec<u64> = []
+                for j in 0..i + 1 { mix.push(factor[row + j]) }
+                p.watch(names[i].clone(), call, y, gaps, false, move mix)
+                if gaps.len() > 0 {
+                    y = p.fill(tokens[i], tokens[i], column, call)?
+                    if p.prior { p.filled(Call { info: normal, args: [mean, sd, ppl.graph.NONE] }, y, gaps) }
+                }
+            } else {
+                y = p.g.input(n)
+            }
+            p.g.mute = data && p.prior
+            p.g.density(.Normal, y, mean, sd, ppl.graph.NONE)
+            p.g.mute = false
+            if i + 1 < count {
+                let gap = p.g.binary(.Sub, y, mean)
+                let w = p.g.binary(.Div, gap, sd)
+                noise.push(w)
+            }
+        }
+        if !data {
+            let v = p.made(tokens[i], y, shape)?
+            p.reports.push(Report { name: names[i].clone(), val: v })
+            p.symbols.push(Symbol { name: names[i].clone(), val: v, role: .Parameter })
+        }
+    }
+    for i in 1..count {
+        for j in 0..i {
+            let sum = zero
+            for k in 0..j + 1 {
+                let part = p.g.binary(.Mul, factor[i * (i + 1) / 2 + k], factor[j * (j + 1) / 2 + k])
+                sum = p.g.binary(.Add, sum, part)
+            }
+            p.reports.push(Report { name: "corr(${names[j]}, ${names[i]})", val: Val { node: sum, shape: ONE } })
+        }
+    }
+}
+
+/// The Cholesky factor of a correlation matrix with an LKJ prior, row by row.
+///
+/// Built from partial correlations, which are independent betas stretched to (-1, 1) (Lewandowski,
+/// Kurowicka and Joe 2009).
+pub fn Parser.correlation(mut p: Parser, count: u64, eta: u64) -> Vec<u64> {
+    let one = p.g.number(1.0)
+    let two = p.g.number(2.0)
+    let four = p.g.number(4.0)
+    let out: Vec<u64> = []
+    for i in 0..count {
+        // What is left of this row's unit length.
+        let left = one
+        for j in 0..i {
+            let more = p.g.number((count - 2 - j).to_f64() / 2.0)
+            let shape = p.g.binary(.Add, eta, more)
+            let q = p.g.input(1)
+            p.g.volume(.Logistic, q)
+            let u = p.g.unary(.Logistic, q)
+            p.g.density(.Beta, u, shape, shape, ppl.graph.NONE)
+            let twice = p.g.binary(.Mul, u, two)
+            let partial = p.g.binary(.Sub, twice, one)
+            let length = p.g.unary(.Sqrt, left)
+            out.push(p.g.binary(.Mul, partial, length))
+            // 1 - partial^2, without losing digits near either end.
+            let rest = p.g.binary(.Sub, one, u)
+            let both = p.g.binary(.Mul, u, rest)
+            let scale = p.g.binary(.Mul, both, four)
+            left = p.g.binary(.Mul, left, scale)
+        }
+        out.push(p.g.unary(.Sqrt, left))
+    }
+    out
+}
+
+/// A whole expression. Comparisons bind loosest, and give 1 when true and 0 when not.
+pub fn Parser.sum(mut p: Parser) -> Val fails { Bad } {
+    let left = p.plus()?
+    let t = p.peek()
+    let less = marks(t, 60) || marks(t, 62)
+    if !less && !(t.kind == .Mark && t.mark >= AT_MOST) { return left }
+    let _ = p.next()
+    let right = p.plus()?
+    let op: ppl.graph.Op = if marks(t, SAME) { .Equal } else if less { .Less } else { .LessEqual }
+    let turn = marks(t, 62) || marks(t, AT_LEAST)
+    let v = if turn { p.binary(t, op, right, left)? } else { p.binary(t, op, left, right)? }
+    let again = p.peek()
+    if marks(again, 60) || marks(again, 62) || (again.kind == .Mark && again.mark >= AT_MOST) { fail bad_at(again, "Compare two things at a time.") }
+    v
+}
+
+pub fn Parser.plus(mut p: Parser) -> Val fails { Bad } {
+    p.depth += 1
+    if p.depth > MAX_DEPTH { fail bad_at(p.peek(), "This is nested too deeply.") }
+    let left = p.product()?
+    while marks(p.peek(), 43) || marks(p.peek(), 45) {
+        let t = p.next()
+        let right = p.product()?
+        left = p.binary(t, if marks(t, 43) { .Add } else { .Sub }, left, right)?
+    }
+    p.depth -= 1
+    left
+}
+
+pub fn Parser.product(mut p: Parser) -> Val fails { Bad } {
+    let left = p.signed()?
+    while marks(p.peek(), 42) || marks(p.peek(), 47) || marks(p.peek(), 64) {
+        let t = p.next()
+        let right = p.signed()?
+        left = if marks(t, 64) { p.multiply(t, left, right)? } else { p.binary(t, if marks(t, 42) { .Mul } else { .Div }, left, right)? }
+    }
+    left
+}
+
+pub fn Parser.signed(mut p: Parser) -> Val fails { Bad } {
+    p.depth += 1
+    if p.depth > MAX_DEPTH { fail bad_at(p.peek(), "This is nested too deeply.") }
+    let v = if marks(p.peek(), 45) {
+        let t = p.next()
+        let v = p.signed()?
+        let node = if p.g.known(v.node) is .Some(x) { p.g.number(-x) } else { p.g.unary(.Neg, v.node) }
+        p.matrix(t, node, v.shape, v.cols)?
+    } else {
+        p.power()?
+    }
+    p.depth -= 1
+    v
+}
+
+/// Powers bind tighter than a minus sign on their left, and group from the right.
+pub fn Parser.power(mut p: Parser) -> Val fails { Bad } {
+    let left = p.atom()?
+    if !marks(p.peek(), 94) { return left }
+    let t = p.next()
+    let right = p.signed()?
+    p.binary(t, .Pow, left, right)?
+}
+
+pub fn Parser.binary(mut p: Parser, t: Token, op: ppl.graph.Op, a: Val, b: Val) -> Val fails { Bad } {
+    let single = a.shape == ONE && a.cols == ONE
+    if !single && !(b.shape == ONE && b.cols == ONE) && (a.shape != b.shape || a.cols != b.cols) {
+        let hint = if a.cols != ONE || b.cols != ONE { " Matrices need the same size here, or use @ to multiply them." } else if (a.shape == ROWS && b.shape < PLAIN) || (b.shape == ROWS && a.shape < PLAIN) { " Index the group by its column, as in name[column]." } else { "" }
+        fail bad_at(t, "The left side is ${p.form(a)}, but the right side is ${p.form(b)}.$hint")
+    }
+    let node = p.g.binary(op, a.node, b.node)
+    let big = if single { b } else { a }
+    p.matrix(t, node, big.shape, big.cols)?
+}
+
+pub fn Parser.atom(mut p: Parser) -> Val fails { Bad } {
+    let t = p.next()
+    if t.kind == .Number {
+        let node = p.g.number(t.number)
+        return Val { node, shape: ONE }
+    }
+    if marks(t, 40) {
+        let v = p.sum()?
+        p.eat(41, "to close the bracket")?
+        return p.within(v)?
+    }
+    if marks(t, 91) { return p.within(p.literal(t)?)? }
+    if t.kind != .Name { fail bad_at(t, "Expected a number or a name here, but found ${p.text(t)}.") }
+    let name = p.text(t)
+    if marks(p.peek(), 40) { return p.within(p.function(t, name)?)? }
+    let .Some(i) = p.find(name) else {
+        if p.endless && name == "inf" { return Val { node: p.g.number(std.f64.INFINITY), shape: ONE } }
+        fail bad_at(t, "$name isn't defined yet. It should be a column in the data or a name from a line above.")
+    }
+    for x in p.stale {
+        if x == name { fail bad_at(t, "$name is drawn from what this do changes, so its own value would be different. Ask for what it is drawn around, such as its mean.") }
+    }
+    p.symbols[i].used = true
+    // Working a line out again for do reads nothing new.
+    if !p.left && (p.doing == .Nothing || p.doing == .Asked) { p.symbols[i].read = true }
+    let v = p.symbols[i].val
+    if p.from_source(i).is_some() {
+        p.lendable(t, i)?
+        if marks(p.peek(), 91) { fail bad_at(p.peek(), "$name has one value for each row of its source already, so it can't be indexed.") }
+        return v
+    }
+    if p.symbols[i].open {
+        let gaps = p.table.columns[i].gaps.clone()
+        if p.left { fail bad_at(t, "$name is blank in ${rows_of(gaps.len())}, so it has to be on the left by itself. For log($name) ~ normal(...), write $name ~ lognormal(...).") }
+        fail bad_at(t, "$name is blank in ${rows_of(gaps.len())}, first in data row ${gaps[0] + 1}. Give it a model on a line above, such as $name ~ normal(0, 1), or fill it in.")
+    }
+    if v.node == ppl.graph.NONE && !marks(p.peek(), 91) {
+        fail bad_at(t, "$name isn't all numbers (see data line ${p.table.columns[i].odd}). It can still group others, as in name[$name].")
+    }
+    p.chosen(t, name, v)?
+}
+
+/// What comes of an index after a name or a summary by group, or the value itself if there is none.
+priv fn Parser.chosen(mut p: Parser, t: Token, name: str, v: Val) -> Val fails { Bad } {
+    if !marks(p.peek(), 91) { return v }
+    let open = p.next()
+    if v.cols != ONE || v.shape >= PLAIN { return p.entries(open, name, v)? }
+    let c = p.next()
+    if c.kind == .Text { return p.picked(c, name, v)? }
+    if c.kind == .Number && v.shape >= GROUPS { fail bad_at(c, "To pick one ${p.over(v.shape)}, put it in quotes, as in $name[\"${p.text(c)}\"].") }
+    if p.find(p.text(c)) is .Some(j) {
+        if p.from_source(j) is .Some((k, _)) {
+            p.eat(93, "after the column name")?
+            let index = p.match_levels(c, j, v.shape, name)?
+            let node = p.g.lookup(v.node, move index)
+            return p.made(t, node, p.lent[k].shape)?
+        }
+    }
+    let by = p.group(c)?
+    p.eat(93, "after the column name")?
+    if v.shape != by {
+        fail bad_at(open, "$name is ${p.shape(v.shape)}, so it can't be indexed by ${p.text(c)}.")
+    }
+    if p.plate == by { return v }
+    let index = p.groups[by - GROUPS].index.clone()
+    let node = p.g.lookup(v.node, move index)
+    p.made(t, node, ROWS)?
+}
+
+/// The value of a single group, as in effect["North"].
+priv fn Parser.picked(mut p: Parser, c: Token, name: str, v: Val) -> Val fails { Bad } {
+    let level = p.src[c.at + 1..c.end - 1].trim().clone()
+    if v.shape < GROUPS || p.source_of(v.shape).len() > 0 { fail bad_at(c, "$name is ${p.shape(v.shape)}, so there is no \"$level\" to pick from it.") }
+    let levels = p.groups[v.shape - GROUPS].levels.clone()
+    for k in 0..levels.len() {
+        if levels[k].trim() != level { continue }
+        p.eat(93, "after the group's name")?
+        let node = p.g.lookup(v.node, [k])
+        return p.made(c, node, ONE)?
+    }
+    let near = nearest(level, levels)
+    let some: Vec<str> = []
+    for x in levels { if some.len() < 6 { some.push(x.clone()) } }
+    let hint = if near.len() > 0 { "Did you mean \"$near\"?" } else if some.len() == 1 { "There is only \"${some[0]}\"." } else { "Those are ${listed(some)}${if levels.len() > some.len() { " and more" } else { "" }}." }
+    fail bad_at(c, "No ${p.over(v.shape)} is called \"$level\". $hint")
+}
+
+/// An index straight after a bracket, list or function.
+pub fn Parser.within(mut p: Parser, v: Val) -> Val fails { Bad } {
+    if !marks(p.peek(), 91) || (v.cols == ONE && v.shape < PLAIN) { return v }
+    let open = p.next()
+    p.entries(open, "this", v)?
+}
+
+priv fn operation(name: str) -> Option<ppl.graph.Op> {
+    if name == "exp" { return .Some(.Exp) }
+    if name == "log" { return .Some(.Log) }
+    if name == "sqrt" { return .Some(.Sqrt) }
+    if name == "square" { return .Some(.Square) }
+    if name == "abs" { return .Some(.Abs) }
+    if name == "logistic" { return .Some(.Logistic) }
+    if name == "log1p" { return .Some(.Log1p) }
+    if name == "tanh" { return .Some(.Tanh) }
+    if name == "sin" { return .Some(.Sin) }
+    if name == "cos" { return .Some(.Cos) }
+    if name == "sum" { return .Some(.Sum) }
+    if name == "mean" { return .Some(.Mean) }
+    if name == "sd" { return .Some(.Sd) }
+    // The smallest is the largest the other way round. See `folded`.
+    if name == "max" || name == "min" { return .Some(.Max) }
+    if name == "lgamma" { return .Some(.Lgamma) }
+    .None
+}
+
+pub fn Parser.function(mut p: Parser, t: Token, name: str) -> Val fails { Bad } {
+    if algebra(name) { return p.worked(t, name)? }
+    if name == "in_state" { return p.in_state(t)? }
+    if name == "scan" { return p.scan(t)? }
+    if name == "ode" { return p.ode(t)? }
+    if name == "do" { return p.suppose(t)? }
+    if p.owned(name) is .Some(f) {
+        let _ = p.next()
+        let values = p.inputs()?
+        return p.apply(t, f, values)?
+    }
+    let _ = p.next()
+    let fold = name == "quantile" || (operation(name) is .Some(f) && op_folds(f))
+    // What a summary by group is taken of has a value for each row, even in a line that works group by group.
+    let plate = p.plate
+    if fold && p.listing() { p.plate = ONE }
+    let x = p.sum()?
+    p.plate = plate
+    if fold { return p.summary(t, name, x)? }
+    if name == "lag" { return p.earlier(t, x)? }
+    if name == "adstock" { return p.carried(t, x)? }
+    p.eat(41, "to close $name")?
+    if name == "cumsum" { return p.running(t, x)? }
+    if name == "standardize" {
+        if x.cols != ONE { fail bad_at(t, "standardize works on one column at a time.") }
+        let .Some((mean, sd)) = p.scaled(t, name, x)? else { fail bad_at(t, "standardize needs a scale.") }
+        let centered = p.g.binary(.Sub, x.node, mean)
+        let node = p.g.binary(.Div, centered, sd)
+        return p.made(t, node, x.shape)?
+    }
+    let .Some(op) = operation(name) else {
+        if grand(name) { fail bad_at(t, "$name needs several names on the left, as in ${example(name)}.") }
+        if ppl.dist.find(name) is .Some(_) || name == "categorical" || name == "mixture" || name == "hidden_markov" || name == "censored" || name == "truncated" || name == "ordered" || name == "ordered_logistic" { fail bad_at(t, "$name is a distribution, so it goes right after ~.") }
+        fail bad_at(t, "$name isn't a function I know. Try exp, log, sqrt, square, abs, logistic, log1p, tanh, sin, cos, sum, mean, sd, min, max, quantile, standardize, adstock, lag, cumsum, scan, ode, in_state, do or if, or write your own on a line above, as in $name(x) = x / (1 + x).")
+    }
+    let node = p.g.unary(op, x.node)
+    p.matrix(t, node, x.shape, x.cols)?
+}
+
+/// Whether the brackets that are open hold more than one thing.
+priv fn Parser.listing(p: Parser) -> bool {
+    let depth: u64 = 0
+    for k in p.i..p.tokens.len() {
+        let t = p.tokens[k]
+        if t.kind == .Line || t.kind == .End { return false }
+        if marks(t, 40) || marks(t, 91) { depth += 1 }
+        if marks(t, 41) || marks(t, 93) {
+            if depth == 0 { return false }
+            depth -= 1
+        }
+        if depth == 0 && marks(t, 44) { return true }
+    }
+    false
+}
+
+/// Most groups to summarise. Each is worked out by itself.
+const MAX_SUMMARIES: u64 = 1000
+
+/// A sum, mean, sd, min, max or quantile, of everything or of each group. `x` has been read.
+priv fn Parser.summary(mut p: Parser, t: Token, name: str, x: Val) -> Val fails { Bad } {
+    let share = ppl.graph.NONE
+    if name == "quantile" {
+        p.eat(44, "and a share, as in quantile(x, 0.9)")?
+        let at = p.peek()
+        let v = p.sum()?
+        let s = p.g.v[v.node][0]
+        if v.shape != ONE || v.cols != ONE || p.g.nodes[v.node].live || !(s >= 0.0 && s <= 1.0) { fail bad_at(at, "The share must be a plain number from 0 to 1, as in quantile(x, 0.9).") }
+        share = v.node
+    }
+    let c = p.peek()
+    let by = ONE
+    if marks(c, 44) {
+        let _ = p.next()
+        c = p.next()
+        let close = p.peek()
+        if c.kind != .Name || !marks(close, 41) {
+            let other = if name == "max" || name == "min" { " For the ${if name == "max" { "larger" } else { "smaller" }} of two values, write if(a ${if name == "max" { ">" } else { "<" }} b, a, b)." } else { "" }
+            fail bad_at(c, "After this comma goes the name of a column to group by, as in $name(x, ${if name == "quantile" { "0.9, " } else { "" }}store).$other")
+        }
+        by = p.group(c)?
+    }
+    p.eat(41, "to close $name")?
+    // Counted once for each summary, in the order they are read, so that do can go through them again.
+    let _ = p.scaled(t, name, x)?
+    if by == ONE {
+        let node = p.folded(name, x.node, share)
+        return p.made(t, node, ONE)?
+    }
+    if x.shape != ROWS || x.cols != ONE { fail bad_at(t, "To summarise by ${p.text(c)}, $name needs one value for each row, but this is ${p.form(x)}.") }
+    let many = p.size(by)
+    if many > MAX_SUMMARIES { fail bad_at(c, "${p.text(c)} has $many groups. $name can summarise up to $MAX_SUMMARIES.") }
+    let rows: Vec<Vec<u64>> = []
+    for _ in 0..many { rows.push([]) }
+    for i in 0..p.table.rows { rows[p.groups[by - GROUPS].index[i]].push(i) }
+    let parts: Vec<u64> = []
+    for k in 0..many {
+        if name == "sd" && rows[k].len() < 2 { fail bad_at(c, "\"${p.groups[by - GROUPS].levels[k]}\" has a single row, so it has no sd.") }
+        let own = p.g.lookup(x.node, rows[k].clone())
+        parts.push(p.folded(name, own, share))
+    }
+    let node = p.g.gather_of(.Stack, move parts)
+    let v = p.made(t, node, by)?
+    p.chosen(t, "this", v)?
+}
+
+priv fn Parser.folded(mut p: Parser, name: str, x: u64, share: u64) -> u64 {
+    if name == "quantile" { return p.g.binary(.Quantile, x, share) }
+    if name == "min" {
+        let turned = p.g.unary(.Neg, x)
+        let most = p.g.unary(.Max, turned)
+        return p.g.unary(.Neg, most)
+    }
+    let .Some(op) = operation(name) else { return x }
+    p.g.unary(op, x)
+}
+
+priv fn op_folds(op: ppl.graph.Op) -> bool { op == .Sum || op == .Mean || op == .Sd || op == .Max }

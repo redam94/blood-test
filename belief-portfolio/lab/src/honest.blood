@@ -1,0 +1,280 @@
+/// Tests of the model that a picture can fail: can you tell your data from the model's, and do its
+/// ranges hold as much as they claim?
+namespace lab.app
+
+const PANELS: u64 = 8
+const NONE: u64 = 0xffffffff
+
+/// Which panel of the line-up holds the data.
+pub fn App.hiding(a: App) -> u64 {
+    let r = ppl.nuts.Rng.new(a.made.seed * 1000 + a.round * 77 + a.fit_site + 5)
+    let _ = r.uniform()
+    (r.uniform() * PANELS.to_f64()).to_u64()
+}
+
+/// The data hidden among data sets simulated from the fit.
+pub fn App.lineup(a: App) -> str {
+    if !a.drawable(a.fit_site) || a.fits.len() == 0 { return "" }
+    let (start, width) = a.block(a.fit_site)
+    let site = a.sites[a.fit_site]
+    let sets = a.fits.len() / width
+    let binary = site.support == .Binary
+    let (column, x_name, _) = a.axis(a.fit_x)
+    let xs: Vec<f64> = []
+    let kept: Vec<u64> = []
+    let shown = site.shown()
+    for i in 0..shown.len() {
+        // A blank would give the game away.
+        if !std.f64.is_finite(site.values[shown[i]]) || !std.f64.is_finite(column[shown[i]]) { continue }
+        kept.push(i)
+        xs.push(column[shown[i]])
+    }
+    if kept.len() < 5 || sets < PANELS { return "" }
+    let hidden = a.hiding()
+    let all: Vec<f64> = []
+    let panels: Vec<Vec<f64>> = []
+    for p in 0..PANELS {
+        let own: Vec<f64> = []
+        let set = (p * sets / PANELS + a.round * 7) % sets
+        for i in kept { own.push(if p == hidden { site.values[shown[i]] } else { a.fits[set * width + start + i] }) }
+        panels.push(move own)
+    }
+    // Zeros and ones say little as dots, so their share along the axis is drawn instead.
+    let across: Vec<Vec<f64>> = []
+    for p in 0..PANELS {
+        if binary && kept.len() >= 18 {
+            let (sx, sy) = steps(xs, panels[p])
+            across.push(move sx)
+            panels[p] = move sy
+        } else { across.push(xs.clone()) }
+        for y in panels[p] { all.push(y) }
+    }
+    let (y0, y1) = ends(all)
+    let (x0, x1) = ends(xs)
+    let done = a.guess != NONE
+    let out = ""
+    for p in 0..PANELS {
+        let px: Vec<f64> = []
+        let py: Vec<f64> = []
+        for i in 0..panels[p].len() {
+            px.push(place(across[p][i], x0, x1))
+            py.push(place(panels[p][i], y0, y1))
+        }
+        let body = dots(px, py, if px.len() > 80 { "dot small" } else { "dot" })
+        if binary && kept.len() >= 18 { body.push(line(px, py, "trend")) }
+        let label = if done && p == hidden { "yours" } else if done && p == a.guess { "simulated" } else { "${p + 1}" }
+        let state = if done && p == hidden { "yours" } else if done && p == a.guess { "wrong" } else { "" }
+        out.push("<li><button type=\"button\" id=\"panel$p\" data-act=\"guess\" data-n=\"$p\" data-state=\"$state\" aria-label=\"Chart ${p + 1}${if done && p == hidden { ", your data" } else { "" }}\"${if done { " disabled" } else { "" }}><svg viewBox=\"0 0 600 300\" preserveAspectRatio=\"none\" aria-hidden=\"true\">$body</svg><span>$label</span></button></li>")
+    }
+    let told = if !done {
+        "One of these is your data. The rest were simulated from the fit. Choose the one that looks different."
+    } else if a.guess == hidden {
+        "You found it. Luck alone does that 1 time in $PANELS. What gave it away is what the model is missing."
+    } else {
+        "That one was simulated, so your data blends in. That is a good sign for the model."
+    }
+    let next = if done { " <button type=\"button\" id=\"again\" class=\"quiet\" data-act=\"round\">Another line-up</button>" } else { "" }
+    let y_told = if binary { "the share of ones in ${escape(site.name)}" } else { escape(site.name) }
+    "<section><h2>Can you spot your data?</h2><p class=\"picks\"><span id=\"told\" role=\"status\">$told</span>$next</p><ul class=\"lineup\">$out</ul><p class=\"note\">Each chart shows $y_told along ${escape(x_name)}, on the same scales.</p></section>"
+}
+
+/// The best rising steps through `ys`, in order.
+priv fn rising(ys: [f64]) -> Vec<f64> {
+    let level: Vec<f64> = []
+    let size: Vec<f64> = []
+    for y in ys {
+        level.push(y)
+        size.push(1.0)
+        while level.len() > 1 && level[level.len() - 2] >= level[level.len() - 1] {
+            let k = level.len()
+            let n = size[k - 2] + size[k - 1]
+            level[k - 2] = (level[k - 2] * size[k - 2] + level[k - 1] * size[k - 1]) / n
+            size[k - 2] = n
+            level.truncate(k - 1)
+            size.truncate(k - 1)
+        }
+    }
+    let out: Vec<f64> = []
+    for k in 0..level.len() {
+        for _ in 0..size[k].to_u64() { out.push(level[k]) }
+    }
+    out
+}
+
+/// A shaded band between two curves, from 0 to 1 across and up.
+priv fn ribbon(xs: [f64], low: [f64], high: [f64]) -> str {
+    let top = ""
+    let under = ""
+    for i in 0..xs.len() {
+        top.push("${if i == 0 { "M" } else { "L" }}${point(600.0 * xs[i], 300.0 - 300.0 * high[i])}")
+        let k = xs.len() - 1 - i
+        under.push("L${point(600.0 * xs[k], 300.0 - 300.0 * low[k])}")
+    }
+    "<path class=\"band\" d=\"$top${under}Z\"/>"
+}
+
+const REPEATS: u64 = 300
+/// Ones, and zeros, among the rows checked before their chances count as well known.
+const PLENTY: f64 = 30.0
+
+/// Whether the model's ranges hold as many rows as they should.
+pub fn App.honest(a: App) -> str {
+    if !a.drawable(a.fit_site) || a.fits.len() == 0 { return "" }
+    let (start, width) = a.block(a.fit_site)
+    let site = a.sites[a.fit_site]
+    let sets = a.fits.len() / width
+    let shown = site.shown()
+    let r = ppl.nuts.Rng.new(11)
+    let spots: Vec<(f64, u64)> = []
+    let ys: Vec<f64> = []
+    let rows: Vec<u64> = []
+    let half: f64 = 0.0
+    let most: f64 = 0.0
+    for i in 0..shown.len() {
+        let y = site.values[shown[i]]
+        if !std.f64.is_finite(y) { continue }
+        let under: f64 = 0.0
+        let level: f64 = 0.0
+        let ones: f64 = 0.0
+        for s in 0..sets {
+            let x = a.fits[s * width + start + i]
+            if x < y { under += 1.0 }
+            if x == y { level += 1.0 }
+            ones += x
+        }
+        // Ties are split at random, so that whole numbers are treated fairly.
+        let spot = if site.support == .Binary { ones / sets.to_f64() + 0.000001 * r.uniform() / sets.to_f64() } else { (under + r.uniform() * (level + 1.0)) / (sets + 1).to_f64() }
+        if spot >= 0.25 && spot <= 0.75 { half += 1.0 }
+        if spot >= 0.03 && spot <= 0.97 { most += 1.0 }
+        spots.push((spot, ys.len()))
+        ys.push(y)
+        rows.push(i)
+    }
+    let n = ys.len()
+    if n < 10 { return "" }
+    by_first(mut spots)
+    let nf = n.to_f64()
+    if site.support == .Binary {
+        let xs: Vec<f64> = []
+        let own: Vec<f64> = []
+        for s in spots {
+            xs.push(s.0)
+            own.push(ys[s.1])
+        }
+        let curve = rising(own)
+        let ones = mean_sd(ys).0 * nf
+        if std.f64.min(ones, nf - ones) < 4.5 {
+            return "<section class=\"honest\"><h2>Are its chances honest?</h2><p class=\"note\">Too rare to tell: ${whole(ones)} of the $n rows checked are ones, and at least 5 of each kind are needed.</p></section>"
+        }
+        let runs: Vec<Vec<f64>> = []
+        for _ in 0..n { runs.push([]) }
+        // Put simulated data sets through the same steps, each judged by the others. They carry the same
+        // rounding in the chances as the data does, which matters when ones are rare.
+        let total: Vec<f64> = []
+        for i in rows {
+            let sum: f64 = 0.0
+            for s in 0..sets { sum += a.fits[s * width + start + i] }
+            total.push(sum)
+        }
+        // With plenty of both kinds that rounding is harmless, and tossing a coin for each row notices more.
+        let plenty = std.f64.min(ones, nf - ones) >= PLENTY
+        let repeats = if plenty { REPEATS } else { std.num.min(sets, REPEATS) }
+        for k in 0..repeats {
+            if plenty {
+                let fake: Vec<f64> = []
+                for x in xs { fake.push(if r.uniform() < x { 1.0 } else { 0.0 }) }
+                let c = rising(fake)
+                for i in 0..n { runs[i].push(c[i]) }
+                continue
+            }
+            let s = k * sets / repeats
+            let order: Vec<(f64, u64)> = []
+            for i in 0..n { order.push((total[i] - a.fits[s * width + start + rows[i]] + 0.000001 * r.uniform(), i)) }
+            by_first(mut order)
+            let fake: Vec<f64> = []
+            for o in order { fake.push(a.fits[s * width + start + rows[o.1]]) }
+            let c = rising(fake)
+            for i in 0..n { runs[i].push(c[i]) }
+        }
+        let low: Vec<f64> = []
+        let high: Vec<f64> = []
+        let out: f64 = 0.0
+        // How much of each simulated line leaves the band, to learn how much luck allows.
+        let strays = Vec.filled<f64>(repeats, 0.0)
+        for i in 0..n {
+            let own = runs[i].clone()
+            std.slice.sort_f64(mut own)
+            low.push(ppl.diagnose.quantile(own, 0.03))
+            high.push(ppl.diagnose.quantile(own, 0.97))
+            if curve[i] < low[i] || curve[i] > high[i] { out += 1.0 / nf }
+            for k in 0..repeats {
+                if runs[i][k] < low[i] || runs[i][k] > high[i] { strays[k] += 1.0 / nf }
+            }
+        }
+        std.slice.sort_f64(mut strays)
+        let most_luck = ppl.diagnose.quantile(strays, 0.99)
+        let told = if out > most_luck { "The line is outside it for ${figure(100.0 * out)}% of rows, which is more than luck allows, so some of the model's chances may be off. With many groups and few rows in each, a good model can show this too." } else if out > 0.0 { "The line is outside it for ${figure(100.0 * out)}% of rows, which luck can do." } else { "The line stays in the band, as it would if the chances were right. A gentle misfit can still hide there." }
+        let chart = legible(framed("${ribbon(xs, low, high)}<path class=\"flat\" d=\"M0 300L600 0\"/>${line(xs, curve, "found")}", "chance the model gives", "happened", ("0", "1"), ("0", "1"), "How often ones happened against the chance the model gave"), [0.0, 1.0, 0.0, 1.0], [])
+        return "<section class=\"honest\"><h2>Are its chances honest?</h2>$chart<p class=\"note\">When the model says 70%, it should happen 70% of the time, which is the diagonal. At each point, the line would fall in the band 94% of the time if the model were right. $told The fit has already seen this data, so passing is weak evidence.</p></section>"
+    }
+    // The largest gap that luck allows anywhere along the curve, found by trying it.
+    let grid: u64 = 40
+    let gaps: Vec<f64> = []
+    let count = Vec.filled<f64>(grid, 0.0)
+    // When all the rows are one draw they rise and fall together, so luck does far more. The simulated
+    // data sets show how much.
+    let places: Vec<Vec<f64>> = []
+    if site.across {
+        for i in rows {
+            let own: Vec<f64> = []
+            for s in 0..sets { own.push(a.fits[s * width + start + i]) }
+            places.push(ranks(own))
+        }
+    }
+    let repeats = if site.across { sets } else { REPEATS }
+    for s in 0..repeats {
+        std.slice.fill(mut count, 0.0)
+        for i in 0..n {
+            let u = if site.across { (places[i][s] - 0.5) / sets.to_f64() } else { r.uniform() }
+            count[std.num.min((u * grid.to_f64()).to_u64(), grid - 1)] += 1.0
+        }
+        let sum: f64 = 0.0
+        let worst: f64 = 0.0
+        for g in 0..grid - 1 {
+            sum += count[g] / nf
+            let t = (g + 1).to_f64() / grid.to_f64()
+            worst = std.f64.max(worst, std.f64.abs(sum - t) / std.f64.sqrt(t * (1.0 - t) / nf))
+        }
+        gaps.push(worst)
+    }
+    std.slice.sort_f64(mut gaps)
+    let reach = ppl.diagnose.quantile(gaps, 0.94)
+    let xs: Vec<f64> = [0.0]
+    let low: Vec<f64> = [0.0]
+    let high: Vec<f64> = [0.0]
+    let gap: Vec<f64> = [0.0]
+    let tall = 0.05
+    let out = false
+    for g in 1..=grid {
+        let t = g.to_f64() / grid.to_f64()
+        let at: f64 = 0.0
+        for s in spots { if s.0 <= t { at += 1.0 / nf } }
+        let room = reach * std.f64.sqrt(t * (1.0 - t) / nf)
+        xs.push(t)
+        // No share of rows can miss by more than this.
+        low.push(-std.f64.min(room, t))
+        high.push(std.f64.min(room, 1.0 - t))
+        gap.push(if g == grid { 0.0 } else { at - t })
+        if g < grid && std.f64.abs(at - t) > room { out = true }
+        tall = std.f64.max(tall, 1.1 * std.f64.max(std.f64.max(std.f64.min(room, t), std.f64.min(room, 1.0 - t)), std.f64.abs(at - t)))
+    }
+    for i in 0..xs.len() {
+        low[i] = place(low[i], -tall, tall)
+        high[i] = place(high[i], -tall, tall)
+        gap[i] = place(gap[i], -tall, tall)
+    }
+    let told = if out { "The line leaves the band, so the ranges are off somewhere." } else { "The line stays in the band." }
+    if site.across { told.push(" These rows are one draw together, so luck moves them together and the band is wide.") }
+    let chart = legible(framed("${ribbon(xs, low, high)}<path class=\"flat\" d=\"M0 150H600\"/>${line(xs, gap, "found")}", "how far up the model's range", "rows off", ("lowest", "highest"), ("${figure(-100.0 * tall)}%", "${figure(100.0 * tall)}%"), "Share of rows below each point of the model's range, less what it should be"), [0.0, 100.0, -100.0 * tall, 100.0 * tall], [])
+    "<section class=\"honest\"><h2>Are its ranges honest?</h2><p>The middle 50% range holds <strong>${figure(100.0 * half / nf)}%</strong> of the rows, and the 94% range holds <strong>${figure(100.0 * most / nf)}%</strong>.</p>$chart<p class=\"note\">The line shows how many more or fewer rows than promised fall below each point of the range, so flat is best. The band is where the whole line would stay 94% of the time if the model were right. $told The fit has already seen this data, so passing is weak evidence.</p></section>"
+}

@@ -1,0 +1,103 @@
+namespace ppl
+
+const WEEKLY: str = "region,x,y\nN,1,2\nN,2,3\nN,3,5\nS,1,4\nS,2,6\nS,3,9\n"
+const LIFTS: str = "region,lift,err\nN,1.5,0.5\nS,2.5,0.4\nN,1.0,0.5\n"
+const BOTH: str = "b[region] ~ normal(0, 5)\ny ~ normal(b[region] * x, 1)\n"
+
+priv fn with_tests(csv: str) -> str { "$WEEKLY${enclose("tests", csv, "")}" }
+
+/// What is wrong with a model, or nothing.
+priv fn wrong_with(src: str, csv: str) -> str {
+    try {
+        let _ = compile(src, csv)?
+        ""
+    } catch { Bad { message, .. } => message.clone() }
+}
+
+test "a line can read another table at its own length" {
+    let m = compile("${BOTH}tests.lift ~ normal(b[tests.region], tests.err)", with_tests(LIFTS))?
+    let alone = compile(BOTH, WEEKLY)?
+    assert m.sites.len() == 2 && m.sites[1].name == "tests.lift" && m.sites[1].source == "tests" && m.sites[1].values.len() == 3
+    assert m.sites[0].source == ""
+    // What the tests add is the same as writing their three terms by hand, however the regions are ordered.
+    let added: Vec<f64> = []
+    for q in [[1.2f64, 0.7], [0.3, -0.4]] {
+        let grad: Vec<f64> = [0.0, 0.0]
+        added.push(m.graph.gradient(q, mut grad) - alone.graph.gradient(q, mut grad))
+        for (y, k, sd) in [(1.5f64, 0u64, 0.5f64), (2.5, 1, 0.4), (1.0, 0, 0.5)] {
+            let b = m.graph.v[m.nodes[0]][k]
+            added[added.len() - 1] += 0.5 * ((y - b) / sd) * ((y - b) / sd)
+        }
+    }
+    assert std.f64.abs(added[0] - added[1]) < 0.000000001
+    assert m.labels.len() == 2 && m.unused.len() == 0 && m.rows == 6
+    let last = m.pieces[m.pieces.len() - 1]
+    assert last.stand != .Parameter
+    for x in m.pieces { if x.name == "tests.lift" { assert x.stand == .Observed && x.plate == "tests row" && x.copies == 3 } }
+    assert m.notes[0] == "tests is read at its own length, 3 rows."
+}
+
+test "names from a source work in sums, functions, matrices and definitions" {
+    for src in [
+        "${BOTH}gain = b[tests.region] * 2\ntests.lift ~ normal(gain, tests.err)",
+        "${BOTH}log(tests.lift) ~ normal(b[tests.region] + mean(tests.err), 1)",
+        "B[region, 2] ~ normal(0, 1)\ny ~ normal(B[region, 1] + B[region, 2] * x, 1)\ntests.lift ~ normal(B[tests.region, 2], tests.err)",
+        "${BOTH}f(u, v) = u * v\ntests.lift ~ student_t(4, f(b[tests.region], 2), tests.err)",
+        "b[region] ~ normal(0, 5)\ntests.lift ~ normal(b[tests.region], tests.err)",
+    ] { assert wrong_with(src, with_tests(LIFTS)) == "" }
+}
+
+test "what a source can't do is said" {
+    for (src, csv, want) in [
+        ("${BOTH}test.lift ~ normal(0, 1)", with_tests(LIFTS), "There is no source called test."),
+        ("${BOTH}tests.lft ~ normal(0, 1)", with_tests(LIFTS), "tests has no column called lft. It has \"region\", \"lift\" and \"err\"."),
+        ("${BOTH}tests.lift ~ normal(x, 1)", with_tests(LIFTS), "so it can only use columns of that source"),
+        ("${BOTH}tests.lift ~ normal(b, 1)", with_tests(LIFTS), "as in name[tests.column]"),
+        ("${BOTH}tests.lift ~ normal(b[region], 1)", with_tests(LIFTS), "so it can only use columns of that source"),
+        ("${BOTH}tests.region ~ normal(0, 1)", with_tests(LIFTS), "isn't all numbers"),
+        ("${BOTH}tests.lift ~ normal(b[tests.region], 1)", with_tests("region,lift\nN,1\nW,2\n"), "tests.region says \"W\" in row 2, which isn't a region in the main table. Those are \"N\" and \"S\"."),
+        ("${BOTH}tests.lift ~ normal(b[tests.region], 1)", with_tests("region,lift\nN,1\nS,\n"), "tests.lift is blank in row 2 of that source."),
+        ("${BOTH}tests.lift ~ poisson(3)", with_tests(LIFTS), "in row 1 of tests"),
+        ("c[tests.region] ~ normal(0, 1)", with_tests(LIFTS), "the groups themselves come from the main table"),
+        ("${BOTH}z = adstock(tests.lift, 0.5)", with_tests(LIFTS), "one value for each row"),
+        ("${BOTH}z = cumsum(tests.lift[tests.region])", with_tests(LIFTS), "can't be indexed"),
+        ("${BOTH}[tests.lift, tests.err] ~ multi_normal([0, 0], [[1, 0], [0, 1]])", with_tests(LIFTS), "must be a column in the data"),
+        ("${BOTH}(tests.lift, tests.err) ~ multi_normal((0, 0), (1, 1), lkj(2))", with_tests(LIFTS), "can't share a line"),
+        ("${BOTH}tests.lift ~ normal(0, 1)", "$WEEKLY${enclose("tests", "", "Its step 2 can't run.")}", "tests can't be used yet. Its step 2 can't run."),
+    ] {
+        let said = wrong_with(src, csv)
+        if !std.text.contains(said, want) { let _ = dbg("$want <> $said") }
+        assert std.text.contains(said, want)
+        let r = review(src, csv)
+        assert r.flaws.len() == 1 && r.flaws[0].message.len() > 0
+    }
+    // The whole name is marked, dot and all.
+    let r = review("${BOTH}tests.lft ~ normal(0, 1)", with_tests(LIFTS))
+    assert r.flaws[0].line == 3 && r.flaws[0].col == 1 && r.flaws[0].end == 10
+    assert std.text.join(sources_of("a = b.c # d.e\nx = 1.5 * f.g + b.h + 2.e"), " ") == "b f"
+}
+
+@timeout(ms: 120000)
+test "no mix of sources and functions can trap the compiler" {
+    let r = ppl.nuts.Rng.new(41)
+    let atoms = ["tests.lift", "tests.err", "tests.region", "tests", "b", "b[tests.region]", "b[region]", "x", "region", "2", "V", "V[tests.lift]", "V[1]", "B[tests.region, 1]", "B[tests.region]", "B[region, 2]", "g", "tests.nope", "other.x"]
+    let shapes = ["A + C", "mean(A)", "sum(A * C)", "cumsum(A)", "standardize(A)", "adstock(A, 0.5)", "adstock(A, 0.5, C)", "lag(A, 0)", "lag(A, 0, C)", "[A, C]", "[A, C] @ V", "A @ C", "transpose(A)", "if(A < C, A, 1)", "do(x = 0, A)", "do(tests.lift = 0, A)", "scan(f, 0, A)", "ode(h, [1], A)", "softmax(A)", "diag(A)", "kernel(A, exp_quad(1, 1))", "f(A, C)", "exp(A)", "max(A)", "mean(A, C)", "sum(A, region)[region]", "sd(A, region)", "quantile(A, 0.5, region)[\"North\"]", "min(A, C)[C]", "b[\"North\"] - b['South']", "do(x = 0, mean(A, region)[\"North\"])", "mean(C, \"A"]
+    let lines = ["z = E", "z[region] = E", "tests.lift ~ normal(E, 1)", "tests.lift ~ normal(E, tests.err) noncentered", "y ~ normal(E, 1)", "z[tests.region] ~ normal(E, 1)", "tests.lift ~ mixture([0.5, 0.5], normal(E, 1), normal(0, 1))", "tests.lift ~ censored(normal(E, 1), 0, tests.err)", "tests.lift ~ multi_normal(E, kernel(tests.err, exp_quad(1, 1)))", "[tests.lift, tests.err] ~ multi_normal(E, [[1, 0], [0, 1]])", "z[region] ~ guided(normal(0, 1), tests.lift ~ normal(E, 1))", "z[region] ~ random_walk(E)", "z[region] ~ gp(exp_quad(1, E))", "tests.region ~ categorical(E)", "log(tests.lift) ~ normal(E, 1)", "log_density(E)", "tests.lift ~ poisson(E)", "(tests.lift, tests.err) ~ multi_normal((E, 0), (1, 1), lkj(2))", "E ~ normal(0, 1)"]
+    let head = "f(p, q) = p * q\nh(t, u) = [u[1]]\nb[region] ~ normal(0, 5)\nV[2] ~ normal(0, 1)\nB[region, 2] ~ normal(0, 1)\ng = b[region] * x\n"
+    let csv = with_tests(LIFTS)
+    let good: u64 = 0
+    for _ in 0..6000 {
+        let e = shapes[(r.uniform() * shapes.len().to_f64()).to_u64()].clone()
+        e = std.text.replace(e, "A", atoms[(r.uniform() * atoms.len().to_f64()).to_u64()])
+        e = std.text.replace(e, "C", atoms[(r.uniform() * atoms.len().to_f64()).to_u64()])
+        let l = std.text.replace(lines[(r.uniform() * lines.len().to_f64()).to_u64()], "E", e)
+        let src = "$head$l\ny ~ normal(g, 1)"
+        let made = try { Option.Some<Model>(compile(src, csv)?) } catch { Bad { .. } => Option.None<Model> }
+        if made is .Some(m) {
+            good += 1
+            // What compiles can also be sampled and simulated.
+            if good % 8 == 0 { let _ = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: good, warmup: 4, draws: 4 }) }
+        } else { let _ = review(src, csv) }
+    }
+    assert good > 200
+}

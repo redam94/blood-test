@@ -1,0 +1,65 @@
+/// The fit over the data: which way it is drawn, and whether a wrong model looks wrong.
+namespace lab.app
+
+const ONE_KIND: str = "middle ~ normal(20, 20)\nspread ~ half_normal(20)\nspend ~ normal(middle, spread)\n"
+const BY_ADS: str = "level ~ normal(0, 2)\neffect ~ normal(0, 1)\nbought ~ bernoulli_logit(level + effect * ads)\n"
+const NO_ADS: str = "level ~ normal(0, 2)\nbought ~ bernoulli_logit(level)\n"
+const AMISS: str = "More miss than luck allows"
+
+/// Fit an example's data with some model, and draw the fit along a column if one is named.
+priv fn drawn(name: str, model: str, along: str, view: u64) -> Option<Drawing> fails { ppl.Bad } {
+    for e in lab.examples.all() {
+        if e.name != name { continue }
+        let a = App.new()
+        let _ = fitted(mut a, if model.len() > 0 { model } else { e.model }, e.data)?
+        for i in 0..a.table.columns.len() { if a.table.columns[i].name == along { a.fit_x = i } }
+        return a.sketched(view)
+    }
+    .None
+}
+
+test "misses are put down to luck up to a point" {
+    assert luck(0) == 0 && luck(1) == 1
+    // Binomial, 6 in 100: the 99% points from a table.
+    assert luck(20) == 4 && luck(100) == 12 && luck(300) == 28
+}
+
+@timeout(ms: 120000)
+test "two kinds are counted together, and one kind in their place looks wrong" {
+    let Option.Some(good) = drawn("Two kinds", "", "", BEST)? else { assert false; return }
+    assert good.view == TOGETHER && !std.text.contains(good.told, AMISS)
+    assert std.text.contains(good.charts, "class=\"found\"") && !std.text.contains(good.charts, "class=\"seen")
+    let Option.Some(bad) = drawn("Two kinds", ONE_KIND, "", BEST)? else { assert false; return }
+    assert bad.view == TOGETHER && std.text.contains(bad.told, AMISS)
+}
+
+@timeout(ms: 120000)
+test "zeros and ones are put in groups, and a missing column shows" {
+    let Option.Some(good) = drawn("Mundlak machine", BY_ADS, "ads", BEST)? else { assert false; return }
+    assert good.view == ALONG && good.binary && !std.text.contains(good.told, AMISS)
+    let Option.Some(bad) = drawn("Mundlak machine", NO_ADS, "ads", BEST)? else { assert false; return }
+    assert std.text.contains(bad.told, AMISS) && std.text.contains(bad.charts, "seen odd wide")
+    // Against its own flat prediction there is nothing to see, and the page says where to look.
+    let Option.Some(blind) = drawn("Mundlak machine", NO_ADS, "", BEST)? else { assert false; return }
+    assert blind.view == FORESEEN && std.text.contains(blind.why, "about the same chance")
+}
+
+test "the way a fit is drawn can be chosen, and lasts" {
+    let a = App.new()
+    let rows = "x,y\n"
+    for i in 0..30u64 { rows.push("${i},${2 * i + i % 3}\n") }
+    let model = "b ~ normal(0, 5)\ns ~ half_normal(5)\ny ~ normal(b * x, s)"
+    let _ = fitted(mut a, model, rows)?
+    let first = a.fitted()
+    assert std.text.contains(first, "id=\"way1\" data-act=\"fit-view\" data-n=\"1\" aria-pressed=\"true\"")
+    assert std.text.contains(first, "How to read this")
+    a.act("fit-view", 2, "")
+    assert std.text.contains(a.fitted(), "data-n=\"2\" aria-pressed=\"true\"") && std.text.contains(shown(a, "html", "#fitted"), "data-n=\"2\" aria-pressed=\"true\"")
+    a.act("fit-view", 3, "")
+    assert std.text.contains(a.fitted(), "class=\"even\"")
+    // Another column asks for a chart along it, and a way that doesn't exist for the usual one.
+    a.act("fit-x", 0, "0")
+    assert a.fit_view == ALONG
+    a.act("fit-view", 77, "")
+    assert a.fitted() == first
+}

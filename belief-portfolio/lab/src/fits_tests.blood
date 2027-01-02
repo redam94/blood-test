@@ -1,0 +1,152 @@
+namespace lab.app
+
+/// Two fits of the same weeks: the first named and without the predictor, the second with it.
+priv fn two_fits() -> App fails { ppl.Bad } {
+    let a = App.new()
+    let csv = weekly(6, 0.0, 0.0)
+    let _ = planned(mut a, "${PLAIN_LINE}y ~ normal(a, s)", csv)?
+    let id = a.ledger[0].id
+    a.act("fit-name", id, "  No\tprice <b>  ")
+    a.plan.seed = 7
+    let _ = planned(mut a, "${PLAIN_LINE}y ~ normal(a + b * x, s)", csv)?
+    a
+}
+
+test "a fit with a name is kept, set against the page and called by it" {
+    let a = two_fits()?
+    assert a.ledger.len() == 2 && a.ledger[0].name == "No price <b>"
+    let list = shown(a, "html", "#fits")
+    assert std.text.find(list, "This fit")? < std.text.find(list, "No price &lt;b&gt;")? && !std.text.contains(list, "<b>\"")
+    let score = a.unseen()
+    assert std.text.contains(score, "No price &lt;b&gt;<details>") && std.text.contains(score, "The best one predicts clearly better")
+    assert std.text.contains(a.divergences(), ">No price &lt;b&gt;</th>")
+    a.act("fit-look", a.ledger[0].id, "")
+    let html = a.against_page()
+    assert std.text.contains(html, "Only then</span><code>y ~ normal(a, s)</code>") && std.text.contains(html, "Only now</span><code>y ~ normal(a + b * x, s)</code>")
+    assert !std.text.contains(html, "<code>a ~") && std.text.contains(html, "Seed 1, now 7") && std.text.contains(html, "<th scope=\"row\">s</th>") && !std.text.contains(html, "other data")
+    // It keeps up with what is typed, and says when the data are not the same.
+    let _ = a.edit("${PLAIN_LINE}y ~ normal(a, s)", weekly(7, 0.0, 0.0))
+    let later = shown(a, "html", "#set-against")
+    assert std.text.contains(later, "The model is the same.") && std.text.contains(later, "fitted to other data") && std.text.contains(later, "Fit the model on the page")
+    a.act("fit-look", a.ledger[0].id, "")
+    assert a.against_page() == ""
+}
+
+test "kept fits come back with the work as they were" {
+    let a = two_fits()?
+    a.act("fit-name", a.ledger[1].id, "With price")
+    let text = shown(a, "fits", "")
+    let csv = weekly(6, 0.0, 0.0)
+    let b = App.new()
+    let _ = b.bring("${PLAIN_LINE}y ~ normal(a + b * x, s)", csv)
+    b.act("fits", 0, text)
+    assert b.ledger.len() == 2
+    for i in 0..2u64 {
+        let (x, y) = (a.ledger[i].clone(), b.ledger[i].clone())
+        assert x.name == y.name && x.model == y.model && x.stamp == y.stamp && x.plan.words() == y.plan.words() && x.lost == y.lost && x.draws == y.draws && x.rhat == y.rhat && x.ess == y.ess && x.good == y.good && y.serial == 0
+        assert x.rated.len() == y.rated.len() && x.rated[0].mark == y.rated[0].mark && x.rated[0].total == y.rated[0].total && x.rated[0].each.len() == y.rated[0].each.len()
+        assert x.came.len() == y.came.len() && x.came[1].label == y.came[1].label && x.came[1].mean == y.came[1].mean
+        for j in 0..x.rated[0].each.len() { assert std.f64.abs(x.rated[0].each[j] - y.rated[0].each[j]) < 0.00051 }
+    }
+    // Written out again, it is the same text.
+    b.shelve()
+    assert shown(b, "fits", "") == text
+    // A new fit of the same data is compared with them.
+    let _ = planned(mut b, "${PLAIN_LINE}y ~ normal(a + b * x, s * 2)", csv)?
+    let score = b.unseen()
+    assert std.text.contains(score, "This fit<details>") && std.text.contains(score, "No price") && std.text.contains(score, "With price")
+    // Opening one brings back its settings and its model.
+    b.act("fit-open", b.ledger[0].id, "")
+    assert b.plan.seed == 1 && b.step == MODEL && shown(b, "whole", "") == a.ledger[0].model
+    b.act("fit-open", b.ledger[1].id, "")
+    assert b.plan.seed == 7
+    // Other work starts without them.
+    b.open(0)
+    assert b.ledger.len() == 0 && shown(b, "html", "#fits") == ""
+}
+
+test "a model with tabs and backslashes comes back whole" {
+    let a = App.new()
+    let odd = "# a\\n b \\\\ c\tend\nv ~ normal(0,\t1)\n\tw ~ normal(0, 1)"
+    let _ = a.edit(odd, "")
+    failing(mut a, [])
+    a.act("fit-name", a.ledger[0].id, "Odd")
+    let b = App.new()
+    let _ = b.bring(odd, "")
+    b.act("fits", 0, shown(a, "fits", ""))
+    assert b.ledger.len() == 1 && b.ledger[0].model == odd
+}
+
+test "names have a limit, and fits without one make way" {
+    let a = App.new()
+    let _ = a.edit("v ~ normal(0, 1)\nw ~ normal(0, 1)", "")
+    failing(mut a, [])
+    let first = a.ledger[0].id
+    a.act("fit-name", first, "First")
+    // An example becomes the visitor's own work, or there would be nothing to save it with.
+    assert a.mine && shown(a, "keep", "").len() > 0
+    for _ in 0..15 { failing(mut a, []) }
+    assert a.ledger.len() == 13 && a.ledger[0].id == first && a.fit_title(first) == "First"
+    for i in 1..12u64 { a.act("fit-name", a.ledger[i].id, "n$i") }
+    a.act("fit-name", a.ledger[12].id, "one too many")
+    assert a.ledger[12].name == "" && std.text.contains(shown(a, "text", "#kept${a.ledger[12].id}"), "remove one first")
+    // Renaming one that is kept already is no new one.
+    a.act("fit-name", first, "Renamed")
+    assert a.ledger[0].name == "Renamed"
+    a.act("fit-drop", first, "")
+    assert a.ledger.len() == 12 && !std.text.contains(shown(a, "fits", ""), "Renamed")
+    // Taking the name away stops keeping it.
+    a.act("fit-name", a.ledger[0].id, " ")
+    assert !std.text.contains(shown(a, "fits", ""), "fit\tn1\n")
+    // Nonsense from the page is ignored.
+    for act in ["fit-name", "fit-look", "fit-open", "fit-drop"] { a.act(act, 99999, "x") }
+}
+
+test "a saved text that has been damaged costs at most the fits in it" {
+    let a = two_fits()?
+    let text = shown(a, "fits", "")
+    let r = ppl.nuts.Rng.new(3)
+    let lines = std.text.split(text, "\n")
+    for turn in 0..200u64 {
+        let out: Vec<str> = []
+        for l in lines {
+            let x = r.uniform()
+            if x < 0.1 { continue }
+            out.push(if x < 0.2 { std.text.replace(l, "\t", " ") } else if x < 0.3 { std.text.replace(l, "1", "-") } else if x < 0.4 { l[0..l.len() / 2].clone() } else { l.clone() })
+        }
+        let b = App.new()
+        let _ = b.bring("${PLAIN_LINE}y ~ normal(a, s)", "x,y\n1,2\n2,3\n")
+        b.act("fits", 0, std.text.join(out, "\n"))
+        let ids: Vec<u64> = []
+        for e in b.ledger { ids.push(e.id) }
+        for id in ids { b.act("fit-look", id, "") }
+        b.shelve()
+        assert b.ledger.len() <= KEEPABLE
+    }
+}
+
+test "a long table keeps the total and not every row" {
+    let a = App.new()
+    let csv = "y\n"
+    for i in 0..2100u64 { csv.push("${(i % 7).to_f64() * 0.3}\n") }
+    let _ = planned(mut a, "m ~ normal(0, 1)\ny ~ normal(m, 1)", csv)?
+    a.act("fit-name", a.ledger[0].id, "Long")
+    let text = shown(a, "fits", "")
+    assert text.len() < 2000
+    let b = App.new()
+    let _ = b.bring("m ~ normal(0, 1)\ny ~ normal(m, 1)", csv)
+    b.act("fits", 0, text)
+    let _ = planned(mut b, "m ~ normal(0, 1)\ny ~ normal(m, 2)", csv)?
+    assert std.text.contains(b.unseen(), "Long was kept without its row scores, because there are more than 2000.")
+}
+
+test "the closer look says how two quantities differ" {
+    let a = two_fits()?
+    a.act("focus", 0, "")
+    a.act("against", 0, "1")
+    let html = a.gap()
+    let (x, y) = (a.briefs[a.focus].mean, a.briefs[a.against].mean)
+    assert std.text.contains(html, "is <strong>${figure(x - y)}</strong> on average") && std.text.contains(html, "chance that <code>${a.labels[a.focus]}</code> is the larger")
+    assert std.text.contains(shown(a, "html", "#detail"), "class=\"gap\"")
+    assert std.text.contains(a.against_page(), "") && share_above([1.0, 2.0, -1.0, 3.0], 0.0) == "75.0%"
+}

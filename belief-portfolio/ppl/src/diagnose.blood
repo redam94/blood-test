@@ -1,0 +1,156 @@
+/// Summaries and convergence checks (Vehtari, Gelman, Simpson, Carpenter and Buerkner 2021).
+namespace ppl.diagnose
+
+@derive(Copy)
+pub struct Summary {
+    pub mean: f64
+    pub sd: f64
+    /// Ends of the central 94% interval.
+    pub low: f64
+    pub high: f64
+    pub rhat: f64
+    pub bulk: f64
+    pub tail: f64
+    /// Every draw of every chain is the same, so there is nothing to check.
+    pub still: bool
+}
+
+/// Summarize one quantity. `xs` holds each chain's draws in turn.
+pub fn summarize(xs: [f64], chains: u64) -> Summary {
+    let n = xs.len()
+    let sorted = xs.to_vec()
+    std.slice.sort_f64(mut sorted)
+    let mean: f64 = 0.0
+    for x in xs { mean += x / n.to_f64() }
+    let ss: f64 = 0.0
+    for x in xs { ss += (x - mean) * (x - mean) }
+    let middle = quantile(sorted, 0.5)
+    let folded: Vec<f64> = []
+    for x in xs { folded.push(std.f64.abs(x - middle)) }
+    let still = sorted[0] == sorted[n - 1]
+    let (rhat, bulk) = measure(normal_scores(xs), chains)
+    let (spread, _) = measure(normal_scores(folded), chains)
+    let (_, low) = measure(below(xs, quantile(sorted, 0.05)), chains)
+    let (_, high) = measure(below(xs, quantile(sorted, 0.95)), chains)
+    // Whole numbers can have an end, or a spread, that is the same in every draw. The rest still counts.
+    if !still {
+        if std.f64.is_nan(spread) { spread = rhat }
+        if std.f64.is_nan(low) { low = bulk }
+        if std.f64.is_nan(high) { high = bulk }
+    }
+    Summary {
+        mean
+        sd: std.f64.sqrt(ss / (n.to_f64() - 1.0))
+        low: quantile(sorted, 0.03)
+        high: quantile(sorted, 0.97)
+        rhat: std.f64.max(rhat, spread)
+        bulk
+        tail: std.f64.min(low, high)
+        still
+    }
+}
+
+pub fn quantile(sorted: [f64], p: f64) -> f64 {
+    let at = p * (sorted.len() - 1).to_f64()
+    let i = at.to_u64()
+    if i + 1 >= sorted.len() { return sorted[sorted.len() - 1] }
+    sorted[i] + (at - i.to_f64()) * (sorted[i + 1] - sorted[i])
+}
+
+priv fn below(xs: [f64], cut: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for x in xs { out.push(if x <= cut { 1.0 } else { 0.0 }) }
+    out
+}
+
+/// Replace values by the normal quantiles of their ranks, sharing ranks between ties.
+priv fn normal_scores(xs: [f64]) -> Vec<f64> {
+    let n = xs.len()
+    let order: Vec<(f64, u64)> = []
+    for i in 0..n { order.push((xs[i], i)) }
+    std.slice.sort_unstable_by(mut order, { (a: (f64, u64), b: (f64, u64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    let out = Vec.filled<f64>(n, 0.0)
+    let i: u64 = 0
+    while i < n {
+        let j = i
+        while j + 1 < n && order[j + 1].0 == order[i].0 { j += 1 }
+        let rank = (i + j).to_f64() / 2.0 + 1.0
+        let score = ppl.special.probit((rank - 0.375) / (n.to_f64() + 0.25))
+        for k in i..j + 1 { out[order[k].1] = score }
+        i = j + 1
+    }
+    out
+}
+
+priv fn flat(xs: [f64]) -> bool {
+    for x in xs {
+        if x != xs[0] { return false }
+    }
+    true
+}
+
+/// Split R-hat and effective sample size.
+priv fn measure(xs: [f64], chains: u64) -> (f64, f64) {
+    // Rounding would otherwise make a constant look as if it moved.
+    if flat(xs) { return (std.f64.NAN, std.f64.NAN) }
+    let m = 2 * chains
+    let n = xs.len() / m
+    let nf = n.to_f64()
+    let mf = m.to_f64()
+    let total = nf * mf
+    let centered = Vec.with_capacity<f64>(n * m)
+    let means: Vec<f64> = []
+    let within: f64 = 0.0
+    for h in 0..m {
+        // An odd draw in the middle of a chain is left out.
+        let start = (h / 2) * (xs.len() / chains) + (if h % 2 == 1 { xs.len() / chains - n } else { 0 })
+        let mean: f64 = 0.0
+        for x in xs[start..start + n] { mean += x / nf }
+        if flat(xs[start..start + n]) { mean = xs[start] }
+        for x in xs[start..start + n] {
+            centered.push(x - mean)
+            within += (x - mean) * (x - mean) / (nf - 1.0) / mf
+        }
+        means.push(mean)
+    }
+    let grand: f64 = 0.0
+    for x in means { grand += x / mf }
+    let between: f64 = 0.0
+    for x in means { between += (x - grand) * (x - grand) / (mf - 1.0) }
+    // Chains that each sit still in a different place are as bad as it gets.
+    if !(within > 0.0) { return if between > 0.0 { (std.f64.INFINITY, mf) } else { (std.f64.NAN, std.f64.NAN) } }
+    let pooled = (nf - 1.0) / nf * within + between
+    let rhat = std.f64.sqrt(pooled / within)
+
+    // Geyer's initial monotone sequence over pairs of lags.
+    let tau: f64 = -1.0
+    let last = std.f64.INFINITY
+    let lag: u64 = 0
+    while lag + 1 < n {
+        let pair: f64 = 0.0
+        for l in lag..lag + 2 {
+            if l == 0 {
+                pair += 1.0
+                continue
+            }
+            let cov: f64 = 0.0
+            for h in 0..m { cov += dot(centered[h * n..(h + 1) * n - l], centered[h * n + l..(h + 1) * n]) }
+            pair += 1.0 - (within - cov / nf / mf) / pooled
+        }
+        if !(pair > 0.0) { break }
+        last = std.f64.min(last, pair)
+        tau += 2.0 * last
+        lag += 2
+    }
+    (rhat, std.f64.min(total / tau, total * std.f64.log10(total)))
+}
+
+priv fn dot(a: [f64], b: [f64]) -> f64 {
+    let sum = std.simd.f64x2.splat(0.0)
+    let i: u64 = 0
+    while i + 2 <= a.len() {
+        sum = sum + std.simd.f64x2.load_slice(a, i) * std.simd.f64x2.load_slice(b, i)
+        i += 2
+    }
+    std.simd.f64x2.reduce_add(sum) + (if i < a.len() { a[i] * b[i] } else { 0.0 })
+}

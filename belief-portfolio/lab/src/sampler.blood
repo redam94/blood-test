@@ -1,0 +1,182 @@
+/// Whether the chains can be believed, and where they failed.
+namespace lab.app
+
+const RANK_BINS: u64 = 20
+const LINES: u64 = 12
+
+/// The key to the chains' colours.
+pub fn App.key(a: App) -> str {
+    let out = ""
+    for c in 0..a.made.chains { out.push("<span class=\"c$c\"><i></i>chain ${c + 1}</span>") }
+    "<p class=\"key\">$out</p>"
+}
+
+/// How far down from the top of a chart 100 units tall.
+priv fn rise(x: f64, top: f64) -> str { std.text.fmt_f64_fixed(100.0 - 100.0 * std.f64.clamp(x / top, 0.0, 1.0), 1) }
+
+/// Places in order from 1, with ties split at random. Whole numbers tie often, and sharing one place
+/// would pile them into a few bars.
+priv fn split_ranks(xs: [f64]) -> Vec<f64> {
+    let order: Vec<(f64, u64)> = []
+    for i in 0..xs.len() { order.push((xs[i], i)) }
+    by_first(mut order)
+    let r = ppl.nuts.Rng.new(29)
+    let out = Vec.filled<f64>(xs.len(), 0.0)
+    let i: u64 = 0
+    while i < order.len() {
+        let j = i + 1
+        while j < order.len() && order[j].0 == order[i].0 { j += 1 }
+        for k in i..j {
+            let other = std.num.min(k + (r.uniform() * (j - k).to_f64()).to_u64(), j - 1)
+            let own = order[other].1
+            order[other] = (order[k].0, order[k].1)
+            out[own] = (k + 1).to_f64()
+        }
+        i = j
+    }
+    out
+}
+
+/// Where each chain's draws rank among all of them. Chains that agree give flat rows of bars.
+pub fn App.rank_plots(a: App, j: u64) -> str {
+    let xs = a.quantity(j)
+    let chains = a.made.chains
+    let n = xs.len() / chains
+    let r = split_ranks(xs)
+    let count = Vec.filled<f64>(chains * RANK_BINS, 0.0)
+    for i in 0..n * chains {
+        let bin = std.num.min(((r[i] - 0.5) / xs.len().to_f64() * RANK_BINS.to_f64()).to_u64(), RANK_BINS - 1)
+        count[i / n * RANK_BINS + bin] += 1.0
+    }
+    // Draws that follow each other closely count for less, and leave the bars bumpier.
+    let worth = std.f64.clamp(a.briefs[j].ess / chains.to_f64(), 10.0, n.to_f64())
+    let share = 1.0 / RANK_BINS.to_f64()
+    let mean = n.to_f64() * share
+    let slack = 2.6 * n.to_f64() * std.f64.sqrt(share * (1.0 - share) / worth)
+    let top = mean + 1.6 * slack
+    for x in count { top = std.f64.max(top, x) }
+    let out = ""
+    let odd: u64 = 0
+    for c in 0..chains {
+        let fine = ""
+        let bad = ""
+        for b in 0..RANK_BINS {
+            let v = count[c * RANK_BINS + b]
+            let d = "M${b * 10 + 1} 100V${rise(v, top)}h8V100Z"
+            if std.f64.abs(v - mean) > slack {
+                bad.push(d)
+                odd += 1
+            } else { fine.push(d) }
+        }
+        out.push("<li><svg viewBox=\"0 0 200 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><path class=\"band\" d=\"M0 ${rise(mean + slack, top)}H200V${rise(mean - slack, top)}H0Z\"/><path class=\"bars\" d=\"$fine\"/><path class=\"bars out\" d=\"$bad\"/><path class=\"flat\" d=\"M0 ${rise(mean, top)}H200\"/></svg><span>chain ${c + 1}</span></li>")
+    }
+    let total = chains * RANK_BINS
+    let apart = !(a.briefs[j].rhat < 1.01)
+    let told = if apart {
+        "They don't: R-hat is ${std.text.fmt_f64_fixed(a.briefs[j].rhat, 3)}, and it should be below 1.01. A chain whose bars pile up in one place was looking somewhere else."
+    } else if odd * 25 > total { "$odd of $total bars fall outside, which is more than luck. A chain whose bars pile up at one end was looking somewhere else." } else { "$odd of $total bars fall outside, about what luck allows. The chains agree." }
+    "<section><h3>Did the chains agree?</h3><ul class=\"ranks\">$out</ul><p class=\"note\">Every draw is ranked, lowest on the left. If the chains agree, nearly every bar ends in the shaded band. $told</p></section>"
+}
+
+pub fn App.traces(a: App, j: u64) -> str {
+    let xs = a.quantity(j)
+    let n = xs.len() / a.made.chains
+    let (low, high) = ends(xs)
+    let body = ""
+    let points = std.num.min(n, 300)
+    for c in 0..a.made.chains {
+        let across: Vec<f64> = []
+        let up: Vec<f64> = []
+        for i in 0..points {
+            across.push(i.to_f64() / points.to_f64())
+            up.push(place(xs[c * n + i * n / points], low, high))
+        }
+        body.push(line(across, up, "c$c"))
+    }
+    body.push(rug(a.when(NONE)))
+    let foot = if a.lost.len() > 0 { "<p class=\"note\">Amber marks along the foot are draws that diverged, in any chain.</p>" } else { "" }
+    let chart = legible(framed(body, "draw", a.labels[j], ("1", "$n"), (figure(low), figure(high)), "${a.labels[j]} along each chain"), [1.0, n.to_f64(), low, high], [])
+    "<section class=\"short\"><h3>Each chain's path</h3>${a.key()}$chart$foot</section>"
+}
+
+/// Draws of one quantity against another, with the ones that diverged on top.
+pub fn App.pairs(a: App, j: u64, k: u64) -> str {
+    let xs = a.quantity(j)
+    let ys = a.quantity(k)
+    let (x0, x1) = ends(xs)
+    let (y0, y1) = ends(ys)
+    let px: Vec<f64> = []
+    let py: Vec<f64> = []
+    let step = xs.len() / 1200 + 1
+    let i: u64 = 0
+    while i < xs.len() {
+        px.push(place(xs[i], x0, x1))
+        py.push(place(ys[i], y0, y1))
+        i += step
+    }
+    let bx: Vec<f64> = []
+    let by: Vec<f64> = []
+    for t in a.lost {
+        if t >= xs.len() { continue }
+        bx.push(place(xs[t], x0, x1))
+        by.push(place(ys[t], y0, y1))
+    }
+    let (name, other) = (a.labels[j].clone(), a.labels[k].clone())
+    let bad = if bx.len() > 0 { dots(bx, by, "dot lost") } else { "" }
+    legible(framed("${dots(px, py, "dot small")}$bad", name, other, (figure(x0), figure(x1)), (figure(y0), figure(y1)), "Draws of $other against $name${if bx.len() > 0 { ", with diverging draws marked" } else { "" }}"), [x0, x1, y0, y1], [])
+}
+
+/// Where the diverging draws gather: every quantity side by side, one line for each draw.
+pub fn App.failures(a: App) -> str {
+    if a.lost.len() == 0 { return "" }
+    let shown: Vec<u64> = []
+    let far: f64 = 0.0
+    let told = ""
+    let body = ""
+    let names = ""
+    let order: Vec<(f64, u64)> = []
+    for j in 0..std.num.min(a.labels.len(), SHOWN) {
+        let b = a.briefs[j]
+        if !(b.sd > 0.0) { continue }
+        let xs = a.quantity(j)
+        let mean: f64 = 0.0
+        for t in a.lost { if t < xs.len() { mean += xs[t] / a.lost.len().to_f64() } }
+        let gap = (mean - b.mean) / b.sd
+        order.push((-std.f64.abs(gap), j))
+        if std.f64.abs(gap) > far {
+            far = std.f64.abs(gap)
+            told = "They gather where ${escape(a.labels[j])} is ${if gap > 0.0 { "high" } else { "low" }}: ${figure(mean)} on average, against ${figure(b.mean)} over all draws."
+        }
+    }
+    by_first(mut order)
+    for k in 0..std.num.min(order.len(), LINES) { shown.push(order[k].1) }
+    if shown.len() < 3 { return "<p class=\"note\">$told</p>" }
+    let columns: Vec<Vec<f64>> = []
+    for j in shown { columns.push(ranks(a.quantity(j))) }
+    let total = columns[0].len()
+    let across: Vec<f64> = []
+    for k in 0..shown.len() { across.push((k.to_f64() + 0.5) / shown.len().to_f64()) }
+    let picks: Vec<(u64, str)> = []
+    for k in 0..80u64 { picks.push((k * total / 80, "thread")) }
+    for k in 0..std.num.min(a.lost.len(), 80) { picks.push((a.lost[k * a.lost.len() / std.num.min(a.lost.len(), 80)], "thread lost")) }
+    for p in picks {
+        if p.0 >= total { continue }
+        let up: Vec<f64> = []
+        for c in columns { up.push(c[p.0] / (total + 1).to_f64()) }
+        body.push(line(across, up, p.1))
+    }
+    for j in shown { names.push("<span>${escape(a.labels[j])}</span>") }
+    if far < 0.3 { told = "They are spread about, without gathering anywhere. That often means steps slightly too long, so try a higher target acceptance." }
+    "<section class=\"threads\"><h3>Where the diverging draws are</h3><p class=\"key\"><span><i class=\"any\"></i>ordinary draws</span><span><i class=\"lost\"></i>diverged</span></p>${framed(body, "", "rank", ("", ""), ("lowest", "highest"), "Diverging draws against others, across ${shown.len()} quantities")}<p class=\"names\">$names</p><p class=\"note\">Each line is one draw. $told</p></section>"
+}
+
+pub fn App.sampler(a: App) -> str {
+    let j = a.focus
+    let picks = ""
+    for i in 0..std.num.min(a.labels.len(), 500) { picks.push(option(i, a.labels[i], i == j)) }
+    let head = "<p class=\"picks\"><label>Quantity <select id=\"inspect\" data-act=\"inspect\">$picks</select></label></p>"
+    let fails = "${a.divergences()}${a.failures()}"
+    if !(a.briefs[j].sd > 0.0) { return "$fails$head<p class=\"note\">This quantity never moves, or is undefined in places, so there is nothing to compare.</p>" }
+    let beside = if a.lost.len() > 0 && a.labels.len() > 1 { "<section><h3>Against ${escape(a.labels[a.against])}</h3>${a.pairs(j, a.against)}<p class=\"note\">Amber dots diverged. A cluster in a narrow corner is a funnel the steps can't get into.</p></section>" } else { "" }
+    "$fails$head${a.rank_plots(j)}${a.traces(j)}$beside"
+}

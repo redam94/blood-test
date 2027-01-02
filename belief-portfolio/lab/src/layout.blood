@@ -1,0 +1,384 @@
+/// Lays out a model as a graph: what depends on what from top to bottom, with a box around whatever
+/// there is one of for each row or group.
+///
+/// A box owns every layer it spans, so nothing that doesn't belong to it can end up inside. Links that
+/// skip layers get a bend in each one, so that they go around what is in the way.
+namespace lab.layout
+
+const NONE: u64 = 0xffffffff
+/// Things with no parents that play the same part are folded into one past this many.
+const ALIKE: u64 = 5
+const ACROSS: f64 = 22.0
+const DOWN: f64 = 58.0
+const PAD: f64 = 16.0
+
+pub struct Spot {
+    /// The first piece here, or `NONE` for a bend in a link, and any others folded in with it.
+    pub piece: u64
+    pub others: Vec<u64> = []
+    pub layer: u64 = 0
+    pub w: f64
+    pub h: f64
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    /// The box around it, if any.
+    pub frame: u64 = NONE
+}
+
+/// The spots a link goes through, from what is used to what uses it.
+pub struct Link { pub path: Vec<u64> }
+
+pub struct Frame {
+    pub name: str
+    pub copies: u64
+    pub first: u64
+    pub last: u64
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+}
+
+pub struct Drawing {
+    pub spots: Vec<Spot> = []
+    pub links: Vec<Link> = []
+    pub frames: Vec<Frame> = []
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+}
+
+/// Something that moves sideways as one: a box with its rows of spots, or a spot on its own.
+priv struct Block {
+    frame: u64
+    first: u64
+    last: u64
+    /// The spots in each layer, from left to right.
+    rows: Vec<Vec<u64>>
+    w: f64 = 0.0
+}
+
+priv struct Plan {
+    blocks: Vec<Block>
+    /// Blocks from left to right.
+    order: Vec<u64>
+    home: Vec<u64>
+    /// How far each spot is from the middle of its block.
+    off: Vec<f64>
+    /// The middle of each block.
+    at: Vec<f64>
+    /// Every spot's neighbours in the layers above and below.
+    near: Vec<Vec<u64>>
+    /// Links between neighbouring layers.
+    steps: Vec<(u64, u64)>
+}
+
+/// Pieces that would be drawn alike: the same kind of thing, used by the same things, using nothing.
+priv fn folds(pieces: [ppl.Piece]) -> Vec<Vec<u64>> {
+    let keys: Vec<str> = []
+    for p in pieces {
+        let key = ""
+        if p.from.len() == 0 {
+            for q in 0..pieces.len() {
+                if pieces[q].from.contains(p.name) { key.push(" $q") }
+            }
+            if key.len() > 0 { key = "${p.dist}|${p.stand == .Data}|${p.stand == .Observed}|${p.plate}|${p.size}|$key" }
+        }
+        keys.push(move key)
+    }
+    let out: Vec<Vec<u64>> = []
+    let gone = Vec.filled<bool>(pieces.len(), false)
+    for i in 0..pieces.len() {
+        if gone[i] { continue }
+        let same: Vec<u64> = [i]
+        if keys[i].len() > 0 {
+            for j in i + 1..pieces.len() { if keys[j] == keys[i] { same.push(j) } }
+        }
+        if same.len() <= ALIKE { same = [i] }
+        for j in same { gone[j] = true }
+        out.push(move same)
+    }
+    out
+}
+
+/// Lay out these pieces. `sizes` holds the width and height each one needs.
+pub fn arrange(pieces: [ppl.Piece], sizes: [(f64, f64)]) -> Drawing {
+    let d = Drawing {}
+    let n: u64 = 0
+    let where_is = Vec.filled<u64>(pieces.len(), NONE)
+    for same in folds(pieces) {
+        let first = same[0]
+        let spot = Spot { piece: first, w: sizes[first].0, h: sizes[first].1 }
+        for i in same {
+            where_is[i] = n
+            spot.w = std.f64.max(spot.w, sizes[i].0)
+            if i != first { spot.others.push(i) }
+        }
+        if pieces[first].plate.len() > 0 {
+            let f: u64 = 0
+            while f < d.frames.len() && d.frames[f].name != pieces[first].plate { f += 1 }
+            if f == d.frames.len() { d.frames.push(Frame { name: pieces[first].plate.clone(), copies: pieces[first].copies, first: NONE, last: 0 }) }
+            spot.frame = f
+        }
+        d.spots.push(move spot)
+        n += 1
+    }
+    if n == 0 { return d }
+    let pairs: Vec<(u64, u64)> = []
+    for i in 0..pieces.len() {
+        for x in pieces[i].from {
+            for j in 0..pieces.len() {
+                if pieces[j].name != x || where_is[j] == where_is[i] { continue }
+                let pair = (where_is[j], where_is[i])
+                let known = false
+                for p in pairs { known = known || (p.0 == pair.0 && p.1 == pair.1) }
+                if !known { pairs.push(pair) }
+            }
+        }
+    }
+    // As low as whatever comes before allows, then down to just above whatever comes after.
+    for round in 0..n {
+        let moved = false
+        for (a, b) in pairs {
+            if d.spots[b].layer < d.spots[a].layer + 1 && round + 1 < n {
+                d.spots[b].layer = d.spots[a].layer + 1
+                moved = true
+            }
+        }
+        if !moved { break }
+    }
+    for round in 0..n {
+        let moved = false
+        for i in 0..n {
+            let lowest = NONE
+            for (a, b) in pairs { if a == i { lowest = std.num.min(lowest, d.spots[b].layer) } }
+            if lowest != NONE && lowest > d.spots[i].layer + 1 {
+                d.spots[i].layer = lowest - 1
+                moved = true
+            }
+        }
+        if !moved { break }
+    }
+    // Things that nothing is linked to would make one endless row.
+    let alone: u64 = 0
+    for i in 0..n {
+        let linked = false
+        for (a, b) in pairs { linked = linked || a == i || b == i }
+        if linked { continue }
+        d.spots[i].layer = alone / ALIKE
+        alone += 1
+    }
+    for s in d.spots {
+        if s.frame == NONE { continue }
+        d.frames[s.frame].first = std.num.min(d.frames[s.frame].first, s.layer)
+        d.frames[s.frame].last = std.num.max(d.frames[s.frame].last, s.layer)
+    }
+    for (a, b) in pairs {
+        let path: Vec<u64> = [a]
+        for layer in d.spots[a].layer + 1..std.num.max(d.spots[b].layer, d.spots[a].layer + 1) {
+            let frame = NONE
+            for f in [d.spots[b].frame, d.spots[a].frame] {
+                if frame == NONE && f != NONE && d.frames[f].first <= layer && layer <= d.frames[f].last { frame = f }
+            }
+            path.push(d.spots.len())
+            d.spots.push(Spot { piece: NONE, layer, w: 10.0, h: 0.0, frame })
+        }
+        path.push(b)
+        d.links.push(Link { path })
+    }
+    let plan = gather(d)
+    improve(mut plan, d)
+    settle(mut d, plan)
+    d
+}
+
+priv fn gather(d: Drawing) -> Plan {
+    let p = Plan { blocks: [], order: [], home: Vec.filled<u64>(d.spots.len(), 0), off: Vec.filled<f64>(d.spots.len(), 0.0), at: [], near: [], steps: [] }
+    for f in 0..d.frames.len() {
+        let rows: Vec<Vec<u64>> = []
+        for layer in d.frames[f].first..d.frames[f].last + 1 {
+            let row: Vec<u64> = []
+            for i in 0..d.spots.len() { if d.spots[i].frame == f && d.spots[i].layer == layer { row.push(i) } }
+            rows.push(move row)
+        }
+        p.blocks.push(Block { frame: f, first: d.frames[f].first, last: d.frames[f].last, rows })
+    }
+    for i in 0..d.spots.len() {
+        p.near.push([])
+        if d.spots[i].frame != NONE {
+            p.home[i] = d.spots[i].frame
+            continue
+        }
+        p.home[i] = p.blocks.len()
+        p.blocks.push(Block { frame: NONE, first: d.spots[i].layer, last: d.spots[i].layer, rows: [[i]] })
+    }
+    for l in d.links {
+        for k in 1..l.path.len() {
+            let (a, b) = (l.path[k - 1], l.path[k])
+            p.steps.push((a, b))
+            p.near[a].push(b)
+            p.near[b].push(a)
+        }
+    }
+    for b in 0..p.blocks.len() {
+        p.order.push(b)
+        p.at.push(0.0)
+    }
+    p
+}
+
+/// Give every spot its place within its block, and every block its width.
+priv fn Plan.measure(mut p: Plan, d: Drawing) {
+    for b in 0..p.blocks.len() {
+        let widest: f64 = 0.0
+        for r in 0..p.blocks[b].rows.len() {
+            let sum: f64 = 0.0
+            for i in p.blocks[b].rows[r] { sum += d.spots[i].w + ACROSS }
+            sum -= ACROSS
+            widest = std.f64.max(widest, sum)
+            let x = -0.5 * sum
+            for i in p.blocks[b].rows[r] {
+                p.off[i] = x + 0.5 * d.spots[i].w
+                x += d.spots[i].w + ACROSS
+            }
+        }
+        // Room for the label, which is wider than a single narrow column can be.
+        if p.blocks[b].frame != NONE { widest = std.f64.max(widest + 2.0 * PAD, 20.0 + 7.0 * (d.frames[p.blocks[b].frame].name.len() + 8).to_f64()) }
+        p.blocks[b].w = widest
+    }
+}
+
+/// How far apart the middles of two blocks have to be, or -1 if they share no layer.
+priv fn Plan.gap(p: Plan, i: u64, j: u64) -> f64 {
+    let (a, b) = (p.order[i], p.order[j])
+    if p.blocks[a].first > p.blocks[b].last || p.blocks[b].first > p.blocks[a].last { -1.0 } else { 0.5 * (p.blocks[a].w + p.blocks[b].w) + ACROSS }
+}
+
+/// Put the blocks as near to what they are linked to as their order allows, and say how good that is.
+priv fn Plan.solve(mut p: Plan, d: Drawing) -> f64 {
+    p.measure(d)
+    let n = p.order.len()
+    for i in 0..n {
+        let x: f64 = 0.0
+        for j in 0..i {
+            let g = p.gap(j, i)
+            if g >= 0.0 { x = std.f64.max(x, p.at[p.order[j]] + g) }
+        }
+        p.at[p.order[i]] = x
+    }
+    for sweep in 0..10 {
+        for k in 0..n {
+            let i = if sweep % 2 == 0 { n - 1 - k } else { k }
+            let b = p.order[i]
+            let (sum, count): (f64, f64) = (0.0, 0.0)
+            for row in p.blocks[b].rows {
+                for s in row {
+                    for t in p.near[s] {
+                        if p.home[t] == b { continue }
+                        sum += p.at[p.home[t]] + p.off[t] - p.off[s]
+                        count += 1.0
+                    }
+                }
+            }
+            if count == 0.0 { continue }
+            let (low, high) = (-std.f64.INFINITY, std.f64.INFINITY)
+            for j in 0..n {
+                if j == i { continue }
+                let g = p.gap(j, i)
+                if g < 0.0 { continue }
+                if j < i { low = std.f64.max(low, p.at[p.order[j]] + g) } else { high = std.f64.min(high, p.at[p.order[j]] - g) }
+            }
+            let want = sum / count
+            p.at[b] = std.f64.max(low, std.f64.min(high, want))
+        }
+    }
+    let cost: f64 = 0.0
+    let ends: Vec<(u64, f64, f64)> = []
+    for (a, b) in p.steps {
+        let (x, y) = (p.at[p.home[a]] + p.off[a], p.at[p.home[b]] + p.off[b])
+        cost += std.f64.abs(x - y)
+        for (layer, u, v) in ends {
+            if layer == d.spots[a].layer && (x - u) * (y - v) < 0.0 { cost += 90.0 }
+        }
+        ends.push((d.spots[a].layer, x, y))
+    }
+    cost
+}
+
+/// Swap neighbours for as long as that shortens the links or uncrosses them.
+priv fn improve(mut p: Plan, d: Drawing) {
+    let best = p.solve(d)
+    let size = p.steps.len() * p.steps.len() + 12 * p.order.len() * p.order.len() + 1
+    let tries = std.num.clamp(3000000 / size, 12, 500)
+    let better = true
+    while better && tries > 0 {
+        better = false
+        for i in 1..p.order.len() {
+            if tries == 0 { break }
+            tries -= 1
+            let (a, b) = (p.order[i - 1], p.order[i])
+            p.order[i - 1] = b
+            p.order[i] = a
+            let now = p.solve(d)
+            if now < best - 0.5 {
+                best = now
+                better = true
+            } else {
+                p.order[i - 1] = a
+                p.order[i] = b
+            }
+        }
+        for b in 0..p.blocks.len() {
+            for r in 0..p.blocks[b].rows.len() {
+                for i in 1..p.blocks[b].rows[r].len() {
+                    if tries == 0 { break }
+                    tries -= 1
+                    let (s, t) = (p.blocks[b].rows[r][i - 1], p.blocks[b].rows[r][i])
+                    p.blocks[b].rows[r][i - 1] = t
+                    p.blocks[b].rows[r][i] = s
+                    let now = p.solve(d)
+                    if now < best - 0.5 {
+                        best = now
+                        better = true
+                    } else {
+                        p.blocks[b].rows[r][i - 1] = s
+                        p.blocks[b].rows[r][i] = t
+                    }
+                }
+            }
+        }
+    }
+    let _ = p.solve(d)
+}
+
+/// Turn the plan into places on the page.
+priv fn settle(mut d: Drawing, p: Plan) {
+    let layers: u64 = 0
+    for s in d.spots { layers = std.num.max(layers, s.layer + 1) }
+    let tall = Vec.filled<f64>(layers, 0.0)
+    for s in d.spots { tall[s.layer] = std.f64.max(tall[s.layer], s.h) }
+    let tops: Vec<f64> = []
+    let y = PAD + 2.0
+    for t in tall {
+        tops.push(y)
+        y += t + DOWN
+    }
+    let (left, right) = (std.f64.INFINITY, -std.f64.INFINITY)
+    for b in 0..p.blocks.len() {
+        left = std.f64.min(left, p.at[b] - 0.5 * p.blocks[b].w)
+        right = std.f64.max(right, p.at[b] + 0.5 * p.blocks[b].w)
+    }
+    for i in 0..d.spots.len() {
+        let layer = d.spots[i].layer
+        d.spots[i].x = p.at[p.home[i]] + p.off[i] - left + 3.0
+        d.spots[i].y = tops[layer] + 0.5 * tall[layer]
+    }
+    for b in 0..d.frames.len() {
+        let (first, last) = (d.frames[b].first, d.frames[b].last)
+        d.frames[b].w = p.blocks[b].w
+        d.frames[b].x = p.at[b] - 0.5 * p.blocks[b].w - left + 3.0
+        d.frames[b].y = tops[first] - PAD
+        d.frames[b].h = tops[last] + tall[last] + 28.0 - d.frames[b].y
+    }
+    d.w = right - left + 6.0
+    d.h = y - DOWN + (if d.frames.len() > 0 { 31.0 } else { 6.0 })
+}

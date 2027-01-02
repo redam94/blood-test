@@ -1,0 +1,92 @@
+namespace ppl
+
+/// Two places, one of them with a space, and one that is a number.
+const PLACES: str = "y,x,place,year\n1,2,North,2001\n3,5,South,2001\n2,1,North,2002\n7,4,The West,2002\n4,8,South,2001\n5,3,North,2002\n9,6,The West,2002\n"
+
+/// What a definition named `out` comes to at q = 0.4 and r = -0.7, or the message.
+priv fn come_to(src: str) -> str {
+    try {
+        let m = compile("q ~ normal(0, 1)\nr ~ normal(0, 1)\n$src\nanswer = out + 0 * q\ny ~ normal(q + r, 1)", PLACES)?
+        let all: Vec<f64> = []
+        m.report([0.4, -0.7, 0.1, 0.2, 0.3], mut all)
+        for j in 0..all.len() { if m.labels[j] == "answer" { return std.text.replace(std.text.fmt_f64_fixed(all[j], 6), "-0.000000", "0.000000") } }
+        "no out"
+    } catch { Bad { message, .. } => message }
+}
+
+priv fn sums_to(src: str, want: str) -> bool {
+    let got = come_to(src)
+    let same = if want.len() > 0 && (is_digit(want.byte(0)) || want.starts_with("-")) { got == want } else { std.text.contains(got, want) }
+    if !same { let _ = dbg("$src: $got") }
+    same
+}
+
+test "summaries by group give a value for each group" {
+    let m = compile("q ~ normal(0, 1)\ntotal[place] = sum(q * x, place)\ny ~ normal(q, 1)", PLACES)?
+    assert m.labels.contains("total[North]") && m.labels.contains("total[The West]")
+    for t in [
+        ("s = sum(x, place)\nout = s[\"North\"]", "6.000000"), ("out = sum(x, place)[\"South\"]", "13.000000"), ("out = mean(x, place)['The West']", "5.000000"),
+        ("out = sd(x, place)[\"South\"]", "2.121320"), ("out = min(x, place)[\"North\"]", "1.000000"), ("out = max(x, place)[\"North\"]", "3.000000"),
+        ("out = quantile(x, 0.25, place)[\"North\"]", "1.500000"), ("out = min(x)", "1.000000"), ("out = quantile(x, 0.5)", "4.000000"), ("out = quantile(x, 0)", "1.000000"), ("out = quantile(x, 1)", "8.000000"),
+        // A group named by a number.
+        ("out = sum(x, year)[\"2001\"]", "15.000000"),
+        // Back to a value for each row, and on from there.
+        ("out = sum((x - mean(x, place)[place])^2)", "8.500000"), ("m = mean(x, place)\nout = sum(x - m[place])", "0.000000"), ("m = mean(x, place)\nout = mean(m)", "4.500000"),
+        // Inside a line that already works group by group.
+        ("b[place] ~ normal(0, 1)\ng[place] = mean(x, place) * 2\nout = g[\"South\"]", "13.000000"), ("e[place] = mean(x, place)\nh[place] = mean(e[place] * x, place)\nout = h[\"North\"]", "4.000000"),
+        // A contrast.
+        ("m = mean(q * x, place)\nout = m[\"South\"] - m[\"North\"]", "1.800000"),
+    ] { assert sums_to(t.0, t.1) }
+}
+
+test "summaries by group follow do" {
+    for t in [
+        ("mu = q * x + r\nout = mean(mu - do(x = 0, mu), place)[\"South\"] - q * 6.5", "0.000000"),
+        ("mu = q * x + r\nm = mean(mu, place)\nout = do(x = 0, m[\"North\"]) - r", "0.000000"),
+        // A line with no brackets on its left that ends with a value for each group.
+        ("b = mean(q * x, place)\nm = mean(b[place] * x + r, place)\nout = do(x = 2, m[\"North\"]) - (4 * q + r)", "0.000000"),
+        ("b[place] = mean(q * x, place)\nm = mean(b[place] * x, place)\nout = do(q = r, m[\"South\"]) - 42.25 * r", "0.000000"),
+        // Two summaries on one line stay in step, whichever is by group.
+        ("mu = q * x\nm = mean(mu, place)[place] + mean(x) * sum(mu)\nout = do(q = r, mean(m)) - (r * mean(mean(x, place)[place]) + mean(x) * r * sum(x))", "0.000000"),
+        ("mu = q * x\nm = quantile(mu, 0.5, place)\nout = do(q = r, m[\"North\"]) - 2 * r", "0.000000"),
+        // What it is taken of is ambiguous, as it is without groups.
+        ("s = mean(x, place)\nmu = q * (x - s[place])\nout = do(x = x + 1, mean(mu))", "use standardize"),
+    ] { assert sums_to(t.0, t.1) }
+}
+
+test "mistakes with groups say what to write" {
+    for t in [
+        ("m = mean(x, place)\nout = m[\"Nort\"]", "No place is called \"Nort\". Did you mean \"North\"?"), ("m = mean(x, place)\nout = m[\"Paris\"]", "Those are \"North\", \"South\" and \"The West\"."),
+        ("m = mean(x, year)\nout = m[2001]", "put it in quotes, as in m[\"2001\"]"), ("out = x[\"North\"]", "one value for each row"), ("out = q[\"North\"]", "a single number"),
+        ("m = mean(x, place)\nout = m[\"North]", "never closed"), ("m = mean(x, place)\nout = m[\"\"]", "nothing between these quotes"), ("out = max(x, 0)", "write if(a > b, a, b)"), ("out = min(x, q + 1)", "write if(a < b, a, b)"),
+        ("out = mean(q, place)", "needs one value for each row"), ("out = quantile(x, 2)", "from 0 to 1"), ("out = quantile(x, q)", "from 0 to 1"), ("out = quantile(x)", "and a share"), ("out = mean(x, plce)[\"North\"]", "isn't a column"),
+        ("out = \"North\"", "Expected a number or a name"), ("out = mean(x, place, 2)", "name of a column to group by"),
+    ] { assert sums_to(t.0, t.1) }
+    // The misspelled name can be put right with a click.
+    let r = review("q ~ normal(0, 1)\nm = mean(q * x, place)\nd = m[\"Nort\"]", PLACES)
+    assert r.flaws.len() > 0 && r.flaws[0].line == 3 && r.flaws[0].fix == "\"North\"" && r.flaws[0].end - r.flaws[0].col == 6
+    // A single row has no spread.
+    let one = review("q ~ normal(0, 1)\nm = sd(q * x, g)", "x,g\n1,a\n2,a\n3,b\n")
+    assert std.text.contains(one.flaws[0].message, "\"b\" has a single row")
+}
+
+test "names in quotes stay out of everything else" {
+    // Neither a source, nor a place to look for a word, nor a comment.
+    assert sources_of("out = m[\"a.b\"] + tests.lift").len() == 1
+    let (_, col, _) = find_word("out = m[\"x\"] + x", 1, "x")
+    assert col == 16
+    assert compile("q ~ normal(0, 1)\nm = mean(q * x, g)\nd = m[\"a # 1\"]", "x,g\n1,a # 1\n2,a # 1\n3,b\n")?.labels.contains("d")
+    // Someone who already has a function called min keeps it.
+    assert sums_to("min(a, b) = if(a < b, a, b)\nout = sum(min(x, 3))", "18.000000")
+}
+
+test "summaries by group feed a likelihood" {
+    let m = compile("q ~ normal(0, 1)\nb = mean(q * x, place)\ny ~ normal(b[place], 1)", PLACES)?
+    let by_hand = compile("q ~ normal(0, 1)\ny ~ normal(q * mid, 1)", "y,mid\n1,2\n3,6.5\n2,2\n7,5\n4,6.5\n5,2\n9,5\n")?
+    for q in [0.3f64, -1.1, 2.0] {
+        let g: Vec<f64> = [0.0]
+        let h: Vec<f64> = [0.0]
+        assert std.f64.abs(m.graph.gradient([q], mut g) - by_hand.graph.gradient([q], mut h)) < 0.000000001
+        assert std.f64.abs(g[0] - h[0]) < 0.000000001
+    }
+}

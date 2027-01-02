@@ -1,0 +1,567 @@
+/// What a model says, statement by statement: for drawing it, and for finding everything wrong with it.
+namespace ppl
+
+@derive(Copy, Eq)
+pub enum Stand {
+    Data,
+    Parameter,
+    /// A parameter that is a whole number.
+    Whole,
+    Observed,
+    Derived,
+    /// A likelihood of the model's own.
+    Term,
+}
+
+/// One quantity in a model, and what it hangs on.
+pub struct Piece {
+    pub name: str
+    pub stand: Stand
+    /// The name of its distribution, for something drawn at random.
+    pub dist: str = ""
+    /// What the model says on its right side.
+    pub rule: str = ""
+    /// What there is one of it for: a grouping column, or "row". Empty for something there is one of.
+    pub plate: str = ""
+    pub copies: u64 = 1
+    /// The size of each one, if it is a vector or a matrix.
+    pub size: str = ""
+    pub line: u64 = 0
+    pub from: Vec<str> = []
+}
+
+/// Something wrong at one place, counting lines, columns and bytes from 1. `fix` replaces what is there.
+pub struct Flaw {
+    /// Whether it is in the data and not in the model.
+    pub data: bool = false
+    pub line: u64
+    pub col: u64
+    pub end: u64
+    pub message: str
+    pub fix: str = ""
+}
+
+pub struct Review {
+    pub pieces: Vec<Piece> = []
+    pub flaws: Vec<Flaw> = []
+    /// The model's own functions, with their inputs.
+    pub functions: Vec<str> = []
+}
+
+/// Mistakes listed at once.
+const MOST: u64 = 12
+
+/// The language's own words: how to write each one, what it is for, and whether it is a distribution.
+pub fn words() -> Vec<(str, str, bool)> {
+    [
+        ("normal(mean, sd)", "a bell curve", true),
+        ("half_normal(sd)", "zero or more, for spreads", true),
+        ("student_t(df, center, scale)", "a bell curve that allows outliers", true),
+        ("lognormal(log_mean, log_sd)", "above zero, with a long tail", true),
+        ("exponential(rate)", "above zero, most often small", true),
+        ("gamma(shape, rate)", "above zero", true),
+        ("beta(a, b)", "a share between 0 and 1", true),
+        ("uniform(low, high)", "anywhere between two numbers", true),
+        ("bernoulli(chance)", "yes or no, from a chance", true),
+        ("bernoulli_logit(log_odds)", "yes or no, from log odds", true),
+        ("poisson(rate)", "a count", true),
+        ("poisson_log(log_rate)", "a count, from a log rate", true),
+        ("neg_binomial(mean, shape)", "a count with extra spread", true),
+        ("binomial(trials, chance)", "successes out of a number of tries", true),
+        ("binomial_logit(trials, log_odds)", "successes, from log odds", true),
+        ("categorical(weights)", "one of several choices", true),
+        ("ordered_logistic(center, cuts)", "a rating from 1 up", true),
+        ("uniform_int(low, high)", "any whole number between two", true),
+        ("cauchy(center, scale)", "a bell curve with very long tails", true),
+        ("half_cauchy(scale)", "zero or more, with a long tail", true),
+        ("laplace(center, scale)", "a sharp peak at the centre", true),
+        ("logistic(center, scale)", "a bell curve with longer tails", true),
+        ("inv_gamma(shape, scale)", "above zero, for variances", true),
+        ("weibull(shape, scale)", "a time until something happens", true),
+        ("mixture(weights, dist(...), dist(...))", "rows from several distributions", true),
+        ("hidden_markov(start, move, dist(...), dist(...))", "rows from a state that comes and goes", true),
+        ("censored(dist(...), low, high)", "readings that stop at a limit", true),
+        ("truncated(dist(...), low, high)", "nothing outside the limits", true),
+        ("ordered(dist(...))", "a vector that only goes up", true),
+        ("point(value)", "exactly one value, in a mixture", true),
+        ("multi_normal(means, covariance)", "several that vary together", true),
+        ("multi_student_t(df, means, covariance)", "several together, with outliers", true),
+        ("dirichlet(weights)", "shares that add up to 1", true),
+        ("multinomial(shares)", "counts over several choices", true),
+        ("lkj(shape)", "a correlation matrix", true),
+        ("wishart(df, scale)", "an inverse covariance", true),
+        ("inv_wishart(df, scale)", "a covariance", true),
+        ("fast_gp(sd, length)", "a smooth curve, quickly", true),
+        ("gp(kernel)", "a smooth curve, exactly", true),
+        ("random_walk(sd)", "a level that drifts", true),
+        ("ar(rho, sd)", "a level that is pulled back", true),
+        ("horseshoe(scale, slab)", "many effects, most of them near zero", true),
+        ("r2d2(share, certainty, sd)", "many effects that share what is explained", true),
+        ("guided(dist(...), outcome ~ dist(...))", "group effects from their peak", true),
+        ("integrated(normal(...), outcome ~ normal(...))", "group effects worked out, not sampled", true),
+        ("standardize(x)", "centred, in units of its sd", false),
+        ("exp(x)", "", false),
+        ("log(x)", "", false),
+        ("sqrt(x)", "", false),
+        ("square(x)", "", false),
+        ("abs(x)", "", false),
+        ("logistic(x)", "log odds to a chance", false),
+        ("log1p(x)", "log(1 + x)", false),
+        ("tanh(x)", "", false),
+        ("sin(x)", "", false),
+        ("cos(x)", "", false),
+        ("lgamma(x)", "", false),
+        ("sum(x, group)", "one total, or one for each group", false),
+        ("mean(x, group)", "one average, or one for each group", false),
+        ("sd(x, group)", "how spread out, overall or in each group", false),
+        ("min(x, group)", "the smallest, overall or in each group", false),
+        ("max(x, group)", "the largest, overall or in each group", false),
+        ("quantile(x, share, group)", "the value that this share lies below", false),
+        ("adstock(x, rate, group)", "effects that carry over from row to row, within each group if one is named", false),
+        ("lag(x, first)", "the row before", false),
+        ("cumsum(x)", "a running total", false),
+        ("in_state(y, number)", "how likely each row was in that hidden state", false),
+        ("if(test, yes, no)", "one value or the other", false),
+        ("do(name = value, expression)", "what would follow from setting it", false),
+        ("scan(step, start, x)", "go from row to row", false),
+        ("ode(slope, start, time)", "a differential equation", false),
+        ("log_density(x)", "a likelihood of your own", false),
+        ("softmax(x)", "a vector to shares", false),
+        ("transpose(A)", "", false),
+        ("inverse(A)", "", false),
+        ("solve(A, b)", "", false),
+        ("cholesky(A)", "", false),
+        ("logdet(A)", "", false),
+        ("diag(x)", "a vector to a diagonal matrix", false),
+        ("diagonal(A)", "", false),
+        ("identity(n)", "", false),
+        ("kernel(x, exp_quad(sd, length))", "a covariance along a column", false),
+        ("exp_quad(sd, length)", "a kernel for smooth curves", false),
+        ("matern32(sd, length)", "a kernel for rough curves", false),
+        ("matern52(sd, length)", "a kernel in between", false),
+        ("periodic(sd, length, period)", "a kernel that repeats", false),
+        ("linear(sd)", "a kernel for straight lines", false),
+        ("white(sd)", "a kernel for noise", false),
+    ]
+}
+
+/// A word before its bracket.
+pub fn head(usage: str) -> str { std.text.split(usage, "(")[0].clone() }
+
+/// What there is one of a value for, how many, and the size of each.
+pub fn Parser.extent(p: Parser, v: Val) -> (str, u64, str) {
+    let (plate, copies): (str, u64) = if v.shape == ROWS { ("row", p.table.rows) } else if v.shape >= GROUPS && v.shape < PLAIN { (p.over(v.shape), p.size(v.shape)) } else { ("", 1) }
+    let wide = if v.cols == ONE { "" } else { "${p.size(v.cols)}" }
+    let size = if v.shape < PLAIN { wide } else if v.cols == ONE { "${p.size(v.shape)}" } else { "${p.size(v.shape)} by $wide" }
+    (plate, copies, size)
+}
+
+/// The name of the distribution that starts at a token, with whatever it is wrapped in.
+pub fn Parser.drawn(p: Parser, k: u64) -> str {
+    let name = p.text(p.tokens[k])
+    if (name == "censored" || name == "truncated" || name == "ordered") && k + 2 < p.tokens.len() && p.tokens[k + 2].kind == .Name { return "$name ${p.text(p.tokens[k + 2])}" }
+    name
+}
+
+/// Where a statement stops.
+pub fn Parser.stop(p: Parser, start: u64) -> u64 {
+    let k = start
+    while p.tokens[k].kind != .Line && p.tokens[k].kind != .End { k += 1 }
+    k
+}
+
+/// The names on the left of a statement, and where its ~ or = is.
+pub fn Parser.lefts(p: Parser, start: u64) -> (Vec<str>, u64) {
+    // The names after a function's own are its inputs, whatever else they are called elsewhere.
+    if p.tokens[start].kind == .Name && marks(p.tokens[start + 1], 40) {
+        let k = start + 1
+        let stop = p.stop(start)
+        while k < stop && !marks(p.tokens[k], 41) { k += 1 }
+        if k + 1 < stop && marks(p.tokens[k + 1], 61) { return ([], stop) }
+    }
+    let names: Vec<str> = []
+    let stop = p.stop(start)
+    let depth: u64 = 0
+    for k in start..stop {
+        let t = p.tokens[k]
+        if marks(t, 126) || marks(t, 61) { return (names, k) }
+        if marks(t, 91) && k > start && p.tokens[k - 1].kind == .Name { depth += 1 }
+        if marks(t, 93) && depth > 0 { depth -= 1 }
+        if t.kind == .Name && depth == 0 && !marks(p.tokens[k + 1], 40) { names.push(p.text(t)) }
+    }
+    (names, stop)
+}
+
+/// Note what the statement that starts at token `start` made. `whole` is how many discrete values there were before it.
+pub fn Parser.sketch(mut p: Parser, start: u64, whole: u64) {
+    let from: Vec<str> = []
+    let columns = p.table.columns.len()
+    for i in 0..p.symbols.len() {
+        if !p.symbols[i].read { continue }
+        p.symbols[i].read = false
+        if i < columns || p.from_source(i).is_some() { p.symbols[i].drawn = true }
+        from.push(p.symbols[i].name.clone())
+    }
+    let first = p.tokens[start]
+    let stop = p.stop(start)
+    if stop <= start { return }
+    if first.kind == .Name && p.text(first) == "log_density" && marks(p.tokens[start + 1], 40) {
+        let before: u64 = 0
+        for x in p.pieces { if x.stand == .Term { before += 1 } }
+        let rule = p.src[first.at..p.tokens[stop - 1].end].clone()
+        p.pieces.push(Piece { name: if before == 0 { "log_density" } else { "log_density ${before + 1}" }, stand: .Term, rule, line: first.line, from })
+        return
+    }
+    let (names, mark) = p.lefts(start)
+    if mark + 1 >= stop { return }
+    let rule = p.src[p.tokens[mark + 1].at..p.tokens[stop - 1].end].clone()
+    let defines = marks(p.tokens[mark], 61)
+    let dist = if defines { "" } else { p.drawn(mark + 1) }
+    let guided = dist == "guided" || dist == "integrated"
+    let inner = mark + 1
+    if guided {
+        while inner < stop && !marks(p.tokens[inner], 126) { inner += 1 }
+        dist.push(" ${p.drawn(mark + 3)}")
+    }
+    for name in names {
+        let .Some(i) = p.find(name) else { continue }
+        let v = p.symbols[i].val
+        let lent = p.from_source(i).is_some()
+        let (plate, copies, size) = if i < columns { ("row", p.table.rows, "") } else { p.extent(v) }
+        let stand: Stand = if i < columns || lent { .Observed } else if defines { .Derived } else if p.discrete > whole { .Whole } else { .Parameter }
+        let own: Vec<str> = []
+        for x in from {
+            if names.contains(x) { continue }
+            // The outcome's line sits inside a guided effect, and only the prior before it is the effect's.
+            if guided {
+                let early = false
+                for k in mark + 1..inner { early = early || (p.tokens[k].kind == .Name && p.text(p.tokens[k]) == x) }
+                if !early { continue }
+            }
+            own.push(x.clone())
+        }
+        p.pieces.push(Piece { name: name.clone(), stand, dist: dist.clone(), rule: rule.clone(), plate, copies, size, line: first.line, from: own })
+    }
+    if guided && inner < stop {
+        let outcome = p.text(p.tokens[inner - 1])
+        let later: Vec<str> = names.clone()
+        for x in from {
+            let used = false
+            for k in inner..stop { used = used || (p.tokens[k].kind == .Name && p.text(p.tokens[k]) == x) }
+            if used && x != outcome && !later.contains(x) { later.push(x.clone()) }
+        }
+        let told = p.src[p.tokens[inner + 1].at..p.tokens[stop - 1].end].clone()
+        p.pieces.push(Piece { name: outcome, stand: .Observed, dist: p.drawn(inner + 1), rule: told, plate: "row", copies: p.table.rows, line: first.line, from: later })
+    }
+}
+
+/// Add the columns that the model reads without explaining them.
+pub fn Parser.supplies(mut p: Parser) {
+    for i in 0..p.table.columns.len() {
+        if !p.symbols[i].drawn { continue }
+        let explained = false
+        for x in p.pieces { explained = explained || (x.stand == .Observed && x.name == p.symbols[i].name) }
+        if !explained { p.pieces.push(Piece { name: p.symbols[i].name.clone(), stand: .Data, plate: "row", copies: p.table.rows }) }
+    }
+    for i in p.table.columns.len()..p.table.columns.len() + p.borrowed.len() {
+        if !p.symbols[i].drawn { continue }
+        let explained = false
+        for x in p.pieces { explained = explained || (x.stand == .Observed && x.name == p.symbols[i].name) }
+        if explained { continue }
+        let (plate, copies, _) = p.extent(p.symbols[i].val)
+        p.pieces.push(Piece { name: p.symbols[i].name.clone(), stand: .Data, plate, copies })
+    }
+}
+
+pub fn Parser.signatures(p: Parser) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in p.owns { out.push("${f.name}(${std.text.join(f.inputs, ", ")})") }
+    out
+}
+
+/// How many letters have to change to turn one word into another. Two that swap places count once.
+pub fn distance(a: str, b: str) -> u64 {
+    let (one, two) = (std.bytes.of_str(a), std.bytes.of_str(b))
+    let (x, y) = (one.view_of(), two.view_of())
+    let wide = y.len() + 1
+    let d = Vec.filled<u64>((x.len() + 1) * wide, 0)
+    for i in 0..x.len() + 1 { d[i * wide] = i }
+    for j in 0..wide { d[j] = j }
+    for i in 1..x.len() + 1 {
+        for j in 1..wide {
+            let same = x[i - 1] == y[j - 1]
+            let best = std.num.min(std.num.min(d[(i - 1) * wide + j], d[i * wide + j - 1]) + 1, d[(i - 1) * wide + j - 1] + (if same { 0 } else { 1 }))
+            if i > 1 && j > 1 && x[i - 1] == y[j - 2] && x[i - 2] == y[j - 1] { best = std.num.min(best, d[(i - 2) * wide + j - 2] + 1) }
+            d[i * wide + j] = best
+        }
+    }
+    d[x.len() * wide + y.len()]
+}
+
+/// The word most like this one, if any is close enough to be what was meant.
+pub fn nearest(word: str, among: [str]) -> str {
+    let best: str = ""
+    let least: u64 = if word.len() < 3 { 0 } else if word.len() < 6 { 1 } else { 2 }
+    if word.len() > 40 { return best }
+    for x in among {
+        if x == word || x.len() > 40 { continue }
+        if x.lower() == word.lower() { return x.clone() }
+        if x.len() < 2 { continue }
+        let far = distance(word, x)
+        if far <= least && (best.len() == 0 || far < least) {
+            best = x.clone()
+            least = far
+        }
+    }
+    best
+}
+
+/// Where the line with this number starts and ends, in bytes.
+priv fn line_ends(s: [u8], line: u64) -> (u64, u64) {
+    let at: u64 = 0
+    let n: u64 = 1
+    while n < line && at < s.len() {
+        if s[at] == 10 { n += 1 }
+        at += 1
+    }
+    let end = at
+    while end < s.len() && s[end] != 10 { end += 1 }
+    (at, end)
+}
+
+/// Turn a mistake into a flaw that covers the whole word it is about.
+priv fn flaw(src: str, data: bool, line: u64, col: u64, move message: str) -> Flaw {
+    if data { return Flaw { data, line, col, end: col + 1, message } }
+    let owned = std.bytes.of_str(src)
+    let s = owned.view_of()
+    let (start, stop) = line_ends(s, line)
+    let from = std.num.min(start + col - 1, stop)
+    let at = std.num.min(stop, if from < stop && is_quote(s[from]) { quote_end(s, from) } else { word_end(s, from) })
+    Flaw { data, line, col: from - start + 1, end: std.num.max(at, from + 1) - start + 1, message }
+}
+
+/// The word a flaw covers.
+priv fn covered(src: str, f: Flaw) -> str {
+    let owned = std.bytes.of_str(src)
+    let s = owned.view_of()
+    let (start, stop) = line_ends(s, f.line)
+    let (a, b) = (std.num.min(start + f.col - 1, stop), std.num.min(start + f.end - 1, stop))
+    std.text.from_utf8_lossy(s[a..std.num.max(a, b)])
+}
+
+/// Where a word is: its line, and where it starts and ends there. A statement can go over several lines, so
+/// if the word isn't on the line it is said to be on, this looks at the ones below and then above, nearest first.
+/// The end is 0 if it is nowhere.
+pub fn find_word(src: str, line: u64, word: str) -> (u64, u64, u64) {
+    let owned = std.bytes.of_str(src)
+    let s = owned.view_of()
+    let last: u64 = 1
+    for c in s { if c == 10 { last += 1 } }
+    for at in line..last + 1 {
+        let (col, end) = word_on(s, at, word)
+        if end > 0 { return (at, col, end) }
+    }
+    for back in 1..std.num.max(line, 1) {
+        let (col, end) = word_on(s, line - back, word)
+        if end > 0 { return (line - back, col, end) }
+    }
+    (line, 1, 0)
+}
+
+priv fn word_on(s: [u8], line: u64, word: str) -> (u64, u64) {
+    let (start, stop) = line_ends(s, line)
+    let at = start
+    while at < stop && s[at] != 35 {
+        if is_quote(s[at]) {
+            at = std.num.max(quote_end(s, at), at + 1)
+            continue
+        }
+        if !is_letter(s[at]) {
+            at += 1
+            continue
+        }
+        let from = at
+        at = std.num.min(stop, word_end(s, at))
+        if std.text.from_utf8_lossy(s[from..at]) == word { return (from - start + 1, at - start + 1) }
+    }
+    (1, 0)
+}
+
+/// The same text with one line made of spaces, so that every other line keeps its place.
+priv fn without(src: str, line: u64) -> str {
+    let owned = std.bytes.of_str(src)
+    let s = owned.view_of()
+    let (start, stop) = line_ends(s, line)
+    let out: Vec<u8> = []
+    for i in 0..s.len() { out.push(if i >= start && i < stop { 32 } else { s[i] }) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The first word on a line.
+priv fn opening(src: str, line: u64) -> str {
+    let owned = std.bytes.of_str(src)
+    let s = owned.view_of()
+    let (start, stop) = line_ends(s, line)
+    let a = start
+    while a < stop && !is_letter(s[a]) { a += 1 }
+    let b = std.num.min(stop, std.num.max(a, word_end(s, a)))
+    std.text.from_utf8_lossy(s[a..b])
+}
+
+/// A bracket that nothing closes, if there is one. Everything after it would be read as one statement.
+priv fn gaping(tokens: [Token]) -> Option<Token> {
+    let open: Vec<Token> = []
+    for t in tokens {
+        if marks(t, 40) || marks(t, 91) { open.push(t) }
+        if marks(t, 41) || marks(t, 93) { open.truncate(std.num.max(open.len(), 1) - 1) }
+    }
+    if open.len() == 0 { return .None }
+    .Some(open[open.len() - 1])
+}
+
+/// Read a model that doesn't compile, and list what is wrong with it. A line that builds on a broken one
+/// is passed over, so that each mistake is told once.
+pub fn review(src: str, csv: str) -> Review {
+    let out = Review {}
+    let text = src.clone()
+    let (table, lent) = try { unpack(csv)? } catch { Bad { data, line, col, message } => {
+        out.flaws.push(flaw(src, data, line, col, message))
+        return out
+    } }
+    if src.len() > MAX_SOURCE {
+        out.flaws.push(flaw(src, false, 1, 1, "The model is too long. The limit is $MAX_SOURCE characters."))
+        return out
+    }
+    let lost: Vec<str> = []
+    let tokens: Vec<Token> = []
+    loop {
+        let bad = try {
+            tokens = lex(text)?
+            Option.None<Flaw>
+        } catch { Bad { line, col, message, .. } => Option.Some<Flaw>(flaw(text, false, line, col, message)) }
+        if bad.is_none() {
+            if gaping(tokens) is .Some(t) { bad = .Some(flaw(text, false, t.line, t.col, "This bracket is never closed.")) }
+        }
+        let .Some(f) = bad else { break }
+        let line = f.line
+        lost.push(opening(text, line))
+        text = without(text, line)
+        out.flaws.push(f)
+        if out.flaws.len() >= MOST { return out }
+    }
+    let p = seed(src, move tokens, move table, false)
+    p.borrow(move lent)
+    let columns = p.table.columns.len() + p.borrowed.len()
+    while p.peek().kind != .End && out.flaws.len() < MOST {
+        let start = p.i
+        let (symbols, whole) = (p.symbols.len(), p.discrete)
+        let stop = p.stop(start)
+        let (names, _) = p.lefts(start)
+        if marks(p.tokens[start + 1], 40) { names.push(p.text(p.tokens[start])) }
+        let spoiled = false
+        for k in start..stop { spoiled = spoiled || (p.tokens[k].kind == .Name && lost.contains(p.text(p.tokens[k]))) }
+        let bad = if spoiled { Option.None<Flaw> } else {
+            try {
+                p.statement()?
+                Option.None<Flaw>
+            } catch { Bad { data, line, col, message } => Option.Some<Flaw>(flaw(src, data, line, col, message)) }
+        }
+        if !spoiled && bad.is_none() {
+            p.passed(start)
+            p.sketch(start, whole)
+            continue
+        }
+        if bad is .Some(f) {
+            let told = p.advise(src, move f, start)
+            out.flaws.push(told)
+        }
+        for x in names {
+            let known = false
+            for i in 0..columns { known = known || p.symbols[i].name == x }
+            if !known { lost.push(x.clone()) }
+        }
+        p.recover(stop, symbols)
+    }
+    p.supplies()
+    out.flaws.sort_unstable_by({ a, b => (a.line * 100000 + a.col).cmp(b.line * 100000 + b.col) })
+    out.functions = p.signatures()
+    out.pieces = std.mem.take(mut p.pieces)
+    out
+}
+
+/// Pick up again after a statement that failed.
+pub fn Parser.recover(mut p: Parser, stop: u64, symbols: u64) {
+    p.symbols.truncate(symbols)
+    for i in 0..p.symbols.len() { p.symbols[i].read = false }
+    p.i = if p.tokens[stop].kind == .Line { stop + 1 } else { stop }
+    p.depth = 0
+    p.plate = ONE
+    p.wide = ONE
+    p.left = false
+    p.endless = false
+    p.ceiling = 0xffffffff
+    p.frame = 0xffffffff
+    p.stale.clear()
+    p.scales.clear()
+    p.doing = .Nothing
+    p.g.mute = false
+}
+
+/// Say what was probably meant.
+pub fn Parser.advise(p: Parser, src: str, move f: Flaw, start: u64) -> Flaw {
+    let out = f
+    let name = p.text(p.tokens[start])
+    if out.message.starts_with("$name is a single number, but") {
+        // Often a column whose name was mistyped, and so read as something new.
+        let columns: Vec<str> = []
+        for c in p.table.columns { columns.push(c.name.clone()) }
+        let meant = nearest(name, columns)
+        if meant.len() > 0 {
+            let (line, col, end) = find_word(src, out.line, name)
+            out.message = "$name isn't a column. Did you mean $meant?"
+            if end > 0 {
+                out.fix = meant
+                out.line = line
+                out.col = col
+                out.end = end
+            }
+        }
+        return out
+    }
+    let word = covered(src, out)
+    if word.len() == 0 { return out }
+    let among: Vec<str> = []
+    if word.starts_with("\"") || word.starts_with("'") {
+        // A group that was misspelled. The name that was meant is in the message.
+        let parts = std.text.split(out.message, "Did you mean \"")
+        if parts.len() > 1 { out.fix = "\"${std.text.split(parts[1], "\"?")[0]}\"" }
+        return out
+    }
+    if out.message.starts_with("$word isn't defined yet") {
+        // It may only be in the wrong order.
+        let k = p.stop(start)
+        while k + 1 < p.tokens.len() {
+            let fresh = p.tokens[k].kind == .Line
+            k += 1
+            if fresh && p.tokens[k].kind == .Name && p.text(p.tokens[k]) == word && !marks(p.tokens[std.num.min(k + 1, p.tokens.len() - 1)], 40) {
+                out.message = "$word is defined on line ${p.tokens[k].line}, below this one. Move that line up."
+                return out
+            }
+        }
+        for s in p.symbols { among.push(s.name.clone()) }
+        // A name whose own line is broken still says what was meant.
+        for i in 0..p.tokens.len() {
+            if p.tokens[i].kind != .Name || (i > 0 && p.tokens[i - 1].kind != .Line) { continue }
+            let name = p.text(p.tokens[i])
+            if name != word && !among.contains(name) { among.push(name) }
+        }
+    } else if out.message.starts_with("$word isn't a distribution") || out.message.starts_with("$word isn't a function") {
+        let dist = out.message.starts_with("$word isn't a distribution")
+        for (usage, _, own) in words() { if own == dist { among.push(head(usage)) } }
+        if !dist { for o in p.owns { among.push(o.name.clone()) } }
+    } else if out.message.starts_with("$word isn't a column") {
+        for c in p.table.columns { among.push(c.name.clone()) }
+    }
+    out.fix = nearest(word, among)
+    out
+}

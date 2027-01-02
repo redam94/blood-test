@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>The lab | Blood Lab</title>
+    <meta name="description" content="Build a Bayesian model step by step, see it as a graph, fit it in your browser and find out whether to trust the answer." />
+    <meta name="theme-color" content="#0a0a0a" />
+    <link rel="icon" href="../favicon.png" sizes="48x48">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml" sizes="any">
+    <link rel="apple-touch-icon" href="../apple-touch-icon.png">
+    <link rel="canonical" href="https://redam94.github.io/blood-lab/lab/">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Blood Lab">
+    <meta property="og:title" content="The lab: build a Bayesian model and fit it in your browser">
+    <meta property="og:description" content="Build a Bayesian model step by step, see it as a graph, fit it in your browser and find out whether to trust the answer.">
+    <meta property="og:url" content="https://redam94.github.io/blood-lab/lab/">
+    <meta property="og:image" content="https://redam94.github.io/blood-lab/social.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Blood Lab. Bayesian models in your browser. Beside the words, a hill of dots made by a fitted model.">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="stylesheet" href="../theme.css" />
+    <link rel="stylesheet" href="./lab.css" />
+  </head>
+  <body data-at="home" data-step="1">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="rough" color-interpolation-filters="sRGB" x="-5%" y="-20%" width="110%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.09 0.2" numOctaves="2" seed="7"/><feDisplacementMap in="SourceGraphic" scale="3.5" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+    <header class="top">
+      <a class="brand" href="../"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M22 3H42Q44 3 44 5V7.5Q44 9.5 42 9.5H22Q20 9.5 20 7.5V5Q20 3 22 3Z"/><path fill-rule="evenodd" d="M24.5 9L23.8 22L22.7 25L21.5 28L20.5 31L19.4 34L18.2 37L17.1 40L15.8 43L14.5 46L12.9 49L11.1 52L8.8 55Q6.8 61 12.8 61H51.2Q57.2 61 55.2 55L55.2 55L52.9 52L51.1 49L49.5 46L48.2 43L46.9 40L45.8 37L44.6 34L43.5 31L42.5 28L41.3 25L40.2 22L39.5 9ZM29 10L29 21L28 24L26.9 27L25.8 30L24.7 33L23.6 36L22.5 39L21.3 42L19.9 45L18.5 48L17.1 50.5L18.6 49.4L20.1 48.2L21.6 46.7L23.1 44.9L24.6 42.9L26.1 40.8L27.6 38.9L29.1 37.3L30.6 36.3L32.1 36L33.6 36.4L35.1 37.5L36.6 39.1L38.1 41L39.6 43.1L41.1 45.1L42.6 46.9L44.1 48.4L45.6 49.6L46.9 50.5L45.5 48L44.1 45L42.7 42L41.5 39L40.4 36L39.3 33L38.2 30L37.1 27L36 24L35 21L35 10Z"/></svg>Blood Lab</a>
+      <nav class="pages" aria-label="Pages">
+        <a href="../">Tutorial</a>
+        <a href="../examples/">Examples</a>
+        <a href="../inside/">Engine</a>
+        <a href="./" aria-current="page" data-act="home">Lab</a>
+      </nav>
+      <span id="title" class="working"></span>
+      <button type="button" class="plain-link working" data-act="home">New or open</button>
+      <button id="fit" type="submit" form="editor" class="working">Fit the model</button>
+      <button id="stop" type="button" hidden>Stop</button>
+    </header>
+    <main>
+      <div id="home">
+        <h1>Build a model. Fit it here.</h1>
+        <p class="lede">Bring your own data or start from an example. The lab takes you from the data to an answer you can stand behind, one step at a time. It runs on a small probabilistic programming language written in Blood, in your browser, and your data never leaves it.</p>
+        <section class="own" aria-labelledby="own">
+          <h2 id="own">Your own data</h2>
+          <div class="ways">
+            <label class="file"><input id="file" type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain" /><span>Open a file</span></label>
+            <button type="button" id="mine" class="quiet" data-act="mine">Paste rows</button>
+            <p class="note">Or drop a CSV anywhere on the page.</p>
+          </div>
+          <div id="saved" hidden>
+            <h3>Pick up where you left off</h3>
+            <ul id="reopen"></ul>
+            <p class="note">Your last six pieces of work are saved in this browser.</p>
+          </div>
+        </section>
+        <section class="shelf" aria-labelledby="shelf">
+          <h2 id="shelf">Examples</h2>
+          <p class="note">Each drawing is the model itself: outlined for what is unknown, red for what is explained, grey for what is given.</p>
+          <div id="examples"></div>
+        </section>
+      </div>
+      <div id="work">
+        <nav aria-label="Steps"><ol id="rail"></ol></nav>
+        <div class="stage">
+          <div id="guide"></div>
+          <p id="status" aria-live="polite"></p>
+          <div class="bench">
+            <form id="editor" data-tab="0">
+              <p id="about"></p>
+              <div id="story"></div>
+              <p id="unkept" class="note" role="status" hidden>These changes don't fit in this browser's storage, so they will be gone when you leave. Download the model to keep it, or delete saved work to make room.</p>
+              <div id="side-tabs" class="tabs" role="group" aria-label="Parts of this step"></div>
+              <div class="pane" data-pane="0">
+                <label for="model" class="sr">Model</label>
+                <div class="code">
+                  <div id="gutter" aria-hidden="true"></div>
+                  <div class="ink" aria-hidden="true"><pre id="ink"></pre></div>
+                  <textarea id="model" rows="16" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-describedby="hint problems" aria-autocomplete="list" aria-controls="words"></textarea>
+                </div>
+                <p id="hint" class="note"></p>
+                <ul id="problems"></ul>
+                <ul id="words" role="listbox" aria-label="Words that fit here"></ul>
+              </div>
+              <div id="build" class="pane" data-pane="4"></div>
+              <div id="data-box" class="pane" data-pane="1" data-view="pictures">
+                <div class="split">
+                  <div id="views" class="views" role="group" aria-label="How to show the data"></div>
+                  <span id="size" class="note"></span>
+                </div>
+                <div id="data-view"></div>
+                <div id="clean">
+                  <section id="sources" aria-label="Sources">
+                    <div id="sources-list"></div>
+                    <p class="picks">
+                      <label class="file"><input id="other" type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain" /><span>Add a source</span></label>
+                      <label class="file"><input id="swap" type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain" /><span id="swap-name">Replace this file</span></label>
+                    </p>
+                  </section>
+                  <section id="recipe" aria-label="Steps"></section>
+                  <section id="worth" aria-label="Worth a look"></section>
+                  <section id="tool" aria-label="Add a step"></section>
+                </div>
+                <div id="data-text">
+                  <label for="data">Comma or tab separated, names in the first row</label>
+                  <textarea id="data" rows="14" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+                </div>
+              </div>
+              <div id="settings" class="pane" data-pane="2"></div>
+              <div class="pane guide" data-pane="3">
+                <h3>Basics</h3>
+                <dl>
+                  <dt><code>slope ~ normal(0, 1)</code></dt><dd>A new name on the left is a parameter with a prior.</dd>
+                  <dt><code>y ~ normal(slope * x, noise)</code></dt><dd>A column on the left is observed data, one row at a time.</dd>
+                  <dt><code>odds_ratio = exp(slope)</code></dt><dd>Anything worked out from the rest. Single numbers and group values are reported too.</dd>
+                  <dt>Blank cells</dt><dd>Leave a cell empty or write <code>NA</code>. A blank outcome is predicted, except where several columns share a line or a <code>kernel</code> does. A blank predictor needs a model of its own above the line that uses it, such as <code>x ~ normal(0, 1)</code>, and is then estimated. Both assume the cell isn't blank because of the value it would have held.</dd>
+                </dl>
+                <h3>Groups</h3>
+                <dl>
+                  <dt><code>effect[school] ~ normal(mu, tau)</code></dt><dd>One parameter for each value in the school column. Add <code>noncentered</code> at the end if chains diverge.</dd>
+                  <dt><code>(a[g], b[g]) ~ multi_normal((0, 0), (s, t), lkj(2))</code></dt><dd>Effects that vary together. The brackets hold the means and the sds, and <code>lkj</code> is the prior for the correlations, which are reported too. Columns from the data can go on the left instead.</dd>
+                  <dt><code>gain = mean(sales_from_tv, region)</code></dt><dd>A summary for each group. <code>sum</code>, <code>sd</code>, <code>min</code> and <code>max</code> work the same way, and <code>quantile(x, 0.9, region)</code> gives the value that 90% lie below. Leave out the group to summarise every row.</dd>
+                  <dt><code>gap = gain["North"] - gain["South"]</code></dt><dd>Picks single groups by name, in quotes. To compare two quantities without a new line, use Closer look in the results.</dd>
+                  <dt><code>tests.lift ~ normal(effect[tests.region], tests.error)</code></dt><dd>Reads a second table at its own length. <code>tests</code> is a source you added under Clean, and it isn't joined. <code>effect[tests.region]</code> picks the effect each test is about. Join a table when every main row needs something from it. Read it like this when its rows are measurements of their own, so that each one counts once.</dd>
+                </dl>
+                <h3>Whole numbers and mixtures</h3>
+                <dl>
+                  <dt><code>count ~ poisson(4)</code></dt><dd>A discrete distribution makes a whole-number parameter. Chains can be slow to change its mind, so when you can, sum it out with <code>mixture</code>.</dd>
+                  <dt><code>early = if(year &lt; change, a, b)</code></dt><dd>Comparisons give 1 or 0, and <code>if</code> picks between two values, row by row.</dd>
+                  <dt><code>y ~ mixture([p, 1 - p], normal(a, s), normal(b, s))</code></dt><dd>Each row comes from one of several distributions, with these chances. <code>mixture([p, 1 - p], point(0), poisson(r))</code> allows for extra zeros. Keep the parts in order, as in <code>b = a + gap</code>, so that chains agree on which is which.</dd>
+                </dl>
+                <h3>Limits and ratings</h3>
+                <dl>
+                  <dt><code>y ~ censored(normal(m, s), 0, 100)</code></dt><dd>For readings that stop at a limit. A value at the limit means that far or further. Write <code>inf</code> or <code>-inf</code> where there is no limit. A limit can be a column too, as in <code>months ~ censored(weibull(2, scale), -inf, if(ended == 1, inf, months))</code> for people still being followed.</dd>
+                  <dt><code>y ~ truncated(normal(m, s), 0, inf)</code></dt><dd>For values that could never have been seen outside the limits. This works for priors too.</dd>
+                  <dt><code>rating ~ ordered_logistic(b * x, cuts)</code></dt><dd>For ratings from 1 up, with <code>cuts[4] ~ ordered(normal(0, 2))</code> above it for five steps. Leave the intercept out, since the cuts do its job.</dd>
+                </dl>
+                <h3>Time</h3>
+                <dl>
+                  <dt><code>level[week] ~ random_walk(sd)</code></dt><dd>Starts at 0 and takes a normal step each time. <code>level[week] ~ ar(rho, sd)</code> is pulled back towards 0 when <code>rho</code> is between -1 and 1. Weeks go in number order. Add <code>noncentered</code> at the end when the data say little about each week.</dd>
+                  <dt><code>y ~ normal(a + rho * lag(y, 0), s)</code></dt><dd>Each row leans on the row before it, so put the rows in time order. The second value stands in for the row before the first. <code>lag(y, 0, store)</code> looks back within each store. Blank rows at the end are forecast.</dd>
+                  <dt><code>stock = adstock(ads, rate, store)</code></dt><dd>What this week's advertising leaves behind for the weeks after it. Each row is <code>ads</code> plus <code>rate</code> times the row before, so <code>rate ~ beta(2, 2)</code> is the share that carries over. Name the column that says which series a row belongs to, and each one starts afresh. Leave it out when there is only one. Put the rows in time order.</dd>
+                  <dt><code>level = cumsum(trend)</code></dt><dd>A running total, for a trend that itself wanders.</dd>
+                </dl>
+                <h3>Your own parts</h3>
+                <dl>
+                  <dt><code>curve(x, half) = x / (x + half)</code></dt><dd>A function, for use on the lines below it.</dd>
+                  <dt><code>level = scan(step, 0, spend, rate)</code></dt><dd>Goes from row to row, with <code>step(before, x, rate) = rate * before + x</code> above it. Start with a list, such as <code>[1, 0]</code>, to carry several numbers along. Best kept to a few hundred rows.</dd>
+                  <dt><code>S = ode(slope, [0.99, 0.01], day, rate)</code></dt><dd>A differential equation. <code>slope(t, s, rate)</code> gives how fast each part of <code>s</code> changes. The list is the state at time 0. It takes 40 fixed steps or more, which suits smooth curves and not sudden ones.</dd>
+                  <dt><code>log_density(-abs(y - m) / s - log(s))</code></dt><dd>Adds a likelihood of your own, one value for each row. The lab can't simulate from it, so that part of the model check is missing.</dd>
+                  <dt><code>lift = mean(mu - do(ads = 0, mu))</code></dt><dd>What would follow if you set something by hand. <code>do</code> works out again every definition that leans on it. Set several at once with <code>do(ads = 0, price = 2, mu)</code>. <code>standardize</code> keeps the scale of the data. Outcomes stay as observed, so with <code>lag</code> you get the effect in the same row and not what it would lead to later. The answer is causal only if the model is.</dd>
+                </dl>
+                <h3>Easier sampling</h3>
+                <dl>
+                  <dt><code>change ~ uniform_int(1, 100) summed</code></dt><dd>Goes through every value of a single whole number instead of jumping between them. Try it when chains get stuck. Each step costs more.</dd>
+                  <dt><code>u[store] ~ guided(normal(0, s), sales ~ poisson_log(a + b * x))</code></dt><dd>Group effects measured from their most likely values (a Laplace approximation, corrected, so the posterior is exact). It writes the outcome's line too: the log rate is <code>a + b * x + u[store]</code>. It helps most with counts and many rows in each group. Yes or no outcomes work too, but are often faster without it.</dd>
+                  <dt><code>u[store] ~ integrated(normal(0, s), sales ~ normal(a + b * x, e))</code></dt><dd>Group effects worked out with algebra instead of sampled, for normal outcomes. The sampler never moves them, so a thousand groups cost no more steps than ten. They are drawn afterwards, and mean what they always do. Nothing else may depend on them except quantities you compute with <code>=</code>.</dd>
+                </dl>
+                <h3>Hidden states and many effects</h3>
+                <dl>
+                  <dt><code>y ~ hidden_markov([1, 1], move, normal(a, s), normal(b, s))</code></dt><dd>Each row comes from a state that tends to last. The list says how likely each state is at the start, and <code>move[2, 2] ~ dirichlet(2)</code> above it holds the chances of going from one to another, a row for each state you leave. Add a column at the end to start afresh in each group. Keep the levels in order, as in <code>m[2] ~ ordered(normal(0, 5))</code>, so that chains agree on which state is which.</dd>
+                  <dt><code>share = mean(in_state(y, 2))</code></dt><dd>How likely each row was to be in that state, given every row. It is worked out after each draw, so only quantities you compute with <code>=</code> can use it.</dd>
+                  <dt><code>b[12] ~ horseshoe(0.5, 2)</code></dt><dd>For many effects of which few matter. Most are pulled close to zero and the rest are left alone. The first number is how close to zero most of them sit, and the second how large the real ones can be. Put the columns on one scale, and set the target acceptance to 0.99.</dd>
+                  <dt><code>b[12] ~ r2d2(0.5, 4, noise)</code></dt><dd>Starts from how much of the outcome the columns explain together: here about half, held as firmly as 4 earlier observations would. The effects then share that out.</dd>
+                </dl>
+                <h3>Matrices</h3>
+                <dl>
+                  <dt><code>b[3] ~ normal(0, 1)</code></dt><dd>A vector of 3. <code>B[school, 2]</code> and <code>B[3, 2]</code> are matrices. <code>b[2]</code>, <code>B[school, 1]</code> and <code>B[1]</code> pick entries and rows, counting from 1.</dd>
+                  <dt><code>X = [1, price, ads]</code></dt><dd>Columns side by side make a matrix, and <code>X @ b</code> multiplies. <code>[1, 2]</code> is a vector and <code>[[1, 2], [3, 4]]</code> a matrix, row by row. Also <code>transpose inverse solve cholesky logdet diag diagonal identity softmax</code>.</dd>
+                  <dt><code>[y1, y2] ~ multi_normal(X @ B, S)</code></dt><dd>Several columns, each row one draw. Also <code>multi_student_t(df, mean, S)</code>, <code>multinomial(p)</code> and <code>dirichlet(a)</code>. A covariance can be written out, or built as <code>diag(s) @ C @ diag(s)</code> with <code>C[2, 2] ~ lkj(2)</code>. <code>wishart</code> and <code>inv_wishart</code> work as priors too.</dd>
+                </dl>
+                <h3>Smooth curves</h3>
+                <dl>
+                  <dt><code>f[week] ~ fast_gp(sd, length)</code></dt><dd>A smooth curve along a numeric column, centred on zero. This is an approximation that suits lengths between a tenth and two thirds of half the column's range.</dd>
+                  <dt><code>f[week] ~ gp(exp_quad(sd, length))</code></dt><dd>The full Gaussian process, for up to 100 different values. Kernels add and multiply: <code>exp_quad matern32 matern52 periodic linear white</code>. With normal noise, <code>y ~ multi_normal(m, kernel(week, exp_quad(sd, length) + white(noise)))</code> is much faster.</dd>
+                </dl>
+                <h3>Every name</h3>
+                <dl>
+                  <dt>Distributions</dt><dd><code>normal half_normal student_t cauchy half_cauchy laplace lognormal exponential gamma inv_gamma weibull logistic beta uniform</code>, and for whole numbers and yes or no data <code>bernoulli bernoulli_logit binomial binomial_logit poisson poisson_log neg_binomial uniform_int categorical ordered_logistic</code>. The ends of <code>uniform</code> and <code>uniform_int</code> are numbers or data, not parameters</dd>
+                  <dt>Functions</dt><dd><code>exp log sqrt square abs logistic log1p tanh sin cos sum mean sd max lgamma min quantile standardize adstock lag cumsum scan ode do if</code></dd>
+                </dl>
+                <p class="note">Each parameter must be defined above the line that uses it. After a fit, data simulated from the model is compared with yours. The same model, data and settings give the same numbers. Change the seed under Settings to draw others.</p>
+              </div>
+            </form>
+            <section id="map" aria-label="The model as a graph"></section>
+            <section id="sheet" aria-label="The cleaned table"></section>
+            <section id="result" aria-label="Result"></section>
+          </div>
+          <section id="fits" aria-label="Your fits"></section>
+          <p id="fits-full" class="note" role="status" hidden>This browser has no room for that fit, so its name lasts only until you leave. Remove a kept fit, or delete saved work, and name it again.</p>
+        </div>
+      </div>
+      <p id="broken" hidden>Something broke, and that's on me. <a href="">Reload the page</a> to start again.</p>
+      <p id="live" class="sr" aria-live="polite"></p>
+      <noscript>The lab needs JavaScript to start its WebAssembly.</noscript>
+    </main>
+    <section id="solid" hidden>
+      <h3>Both as a hill</h3>
+      <div class="scene"><canvas id="hill" tabindex="0" role="img" aria-label="A hill made by the draws of the two quantities above, high where they are thick, with the chains hopping over it. Arrow keys turn it."></canvas><span id="hill-x" class="axis" aria-hidden="true"></span><span id="hill-y" class="axis" aria-hidden="true"></span><p class="flat">This picture needs WebGL, which this browser has turned off. The numbers beside it still work.</p></div>
+      <p class="picks"><button type="button" class="quiet" data-of="hill" data-turn="0">Hop again</button> <button type="button" class="quiet" id="hill-tilt" data-of="hill" data-turn="1">See it from above</button> <span id="hill-kept" class="note"></span></p>
+      <p class="note">Each dot is a draw, and the hill is high where they are thick. A long ridge means that the two trade off. Two hills mean that the chains found two answers. Drag to turn it.</p>
+    </section>
+    <script type="module" src="./lab.js"></script>
+  </body>
+</html>

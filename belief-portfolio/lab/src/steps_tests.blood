@@ -1,0 +1,166 @@
+namespace lab.app
+
+const PLOTS: str = "plot,day,rain,feed,yield,sick,score,grew\na,1,2.5,0,3.1,0,1,1\na,2,1.5,2,2.7,2,2,0\na,3,0.5,4,4.4,1,3,1\nb,4,3.5,1,5.2,0,4,1\nb,5,2.0,3,3.9,4,5,0\nb,6,1.0,5,6.1,1,2,1\nc,7,4.0,2,2.2,3,3,0\nc,8,3.0,1,7.3,0,1,1\n"
+
+/// The text of some markup.
+priv fn bare(html: str) -> str {
+    let out = ""
+    for part in std.text.split(html, "<") {
+        let ends = std.text.split(part, ">")
+        if ends.len() > 1 { for k in 1..ends.len() { out.push(ends[k]) } }
+    }
+    out
+}
+
+test "the coloured copy says exactly what was typed" (seed: u64, mut tape: std.Tape) {
+    let words = ["a", "mu ~ normal(0, 1)\n", "y", "(", ")", "[plot]", "~", "=", " ", "\n", "# note", "1.5e3", "<b>&\"", "\u{e9}\u{1f600}", ",", "norm", "f(x) = x\n", "\t", "mixture(", "rain", "y ~ nromal(mu, 1)\n", "yield ~ normal(mu, 1)\n"]
+    let src = ""
+    for i in tape.bytes(24) { src.push(words[i.to_u64() % words.len()]) }
+    src.push(tape.utf8(12))
+    let a = App.new()
+    a.patches.clear()
+    a.paint_code(src)
+    assert bare("<>${shown(a, "html", "#ink")}") == escape(std.text.replace(src, "\n", ""))
+    // None of the rest may fall over either, wherever the caret is.
+    let _ = a.edit(src, if seed % 2 == 0 { PLOTS } else { "" })
+    a.complete(src, true)
+    a.act("piece", seed % 5, "")
+    a.act("fix", seed % 3, "")
+    a.act("go", seed % 6, "")
+    a.act("save", 3, "")
+    a.act("save", 4, "")
+    assert a.purpose().0.len() > 0
+}
+
+test "whatever the form is asked for compiles" {
+    let roles: Vec<u64> = [0, 1, 2, 3, 4, 5, 6]
+    for outcome in 3..8 {
+        for kind in 0..6 {
+            for role in roles {
+                let a = App.new()
+                let _ = a.bring("", PLOTS)
+                a.act("outcome", 0, "$outcome")
+                a.act("likely", 0, "$kind")
+                a.act("role", 0, "2")
+                for i in 1..4 { if i != outcome { a.act("role", i, "$role") } }
+                a.act("sure", 0, "${role % 3}")
+                if a.flaws.len() > 0 { let _ = dbg("${a.model}\n${a.flaws[0].message}") }
+                assert a.ready && a.flaws.len() == 0 && a.observed == 1
+                assert a.model == a.written
+            }
+        }
+    }
+}
+
+test "a curve asks for smaller steps, and settings chosen by hand stay" {
+    let a = App.new()
+    let _ = a.bring("", PLOTS)
+    a.act("role", 1, "3")
+    assert a.plan.target == 0.98 && a.plan.draws == 2000 && a.plan.warmup == 1000
+    a.act("role", 1, "0")
+    assert a.plan.target == 0.9 && a.plan.draws == 1000
+    a.plan.set(3, 0.95)
+    a.act("role", 1, "4")
+    assert a.plan.target == 0.95 && a.plan.draws == 1000
+}
+
+test "the form leaves code that was changed by hand alone" {
+    let a = App.new()
+    let _ = a.bring("", PLOTS)
+    let mine = "${a.model}extra ~ normal(0, 1)\n"
+    assert a.edit(mine, PLOTS)
+    a.act("role", 1, "0")
+    assert a.model == mine
+    a.act("write", 0, "")
+    assert a.written != mine && shown(a, "value", "#model") == a.written
+}
+
+test "the steps say how things stand and lead on" {
+    let a = App.new()
+    let _ = a.bring("", "")
+    assert a.step == DATA && a.standing(DATA).0 == "todo" && a.standing(FIT).0 == "todo"
+    let _ = a.bring("m ~ normal(0, 1)\ny ~ normal(m, 1)", "y\n1\n2\n3\n")
+    assert a.step == MODEL && a.standing(MODEL).0 == "done" && a.standing(PRIORS).0 == "todo"
+    assert std.text.contains(a.purpose().2, "try the priors")
+    let _ = fitted(mut a, "m ~ normal(0, 1)\ny ~ normal(m, 1)", "y\n1\n2\n3\n")?
+    // A sound fit opens the check, wherever it was started from, and the results come after.
+    assert a.step == CHECK && a.tab == 2 && a.standing(FIT).0 == "done" && a.standing(CHECK).0 == "done"
+    assert a.standing(RESULTS).1 == "Ready to read" && std.text.contains(a.purpose().2, "Next: the results")
+    a.go(RESULTS)
+    let _ = fitted(mut a, "m ~ normal(0, 1)\ny ~ normal(m, 1)", "y\n1\n2\n3\n")?
+    assert a.step == CHECK
+    a.go(FIT)
+    assert a.tab == 5 && a.side == 2
+    // A mistake shows on the rail, and what was fitted is out of date.
+    assert !a.edit("m ~ normal(0, 1\ny ~ normal(m, 1)", "y\n1\n2\n3\n")
+    assert a.standing(MODEL).0 == "bad" && a.standing(FIT).0 == "warn" && a.standing(RESULTS).0 == "todo"
+    assert std.text.contains(shown(a, "html", "#problems"), "Line 1")
+    assert a.pieces.len() == 2 && std.text.contains(shown(a, "html", "#map"), "before the mistake")
+}
+
+test "looking at the priors and at a fit is remembered until the model changes" {
+    let a = App.new()
+    let (model, data) = ("b ~ normal(0, 3)\ny ~ normal(b * x, 2)", "x,y\n1,2\n2,3\n3,7\n4,7\n")
+    assert a.bring(model, data)
+    let _ = tried(mut a, model, data, true)?
+    assert a.step == PRIORS && a.standing(PRIORS).0 == "done"
+    let _ = fitted(mut a, model, data)?
+    assert a.standing(PRIORS).0 == "done" && a.standing(FIT).0 == "done" && a.asked
+    a.go(CHECK)
+    // The same text says nothing new.
+    assert a.edit(model, data)
+    assert a.standing(FIT).0 == "done" && a.standing(CHECK).0 == "done" && a.whole()
+    // Fitting again makes new results to look at.
+    let _ = fitted(mut a, model, data)?
+    assert a.edit("b ~ normal(0, 2)\ny ~ normal(b * x, 2)", data)
+    assert a.standing(PRIORS).0 == "todo" && a.standing(FIT).0 == "warn"
+}
+
+test "a parameter that looks like a column is questioned" {
+    let a = App.new()
+    let (model, data) = ("m ~ normal(0, 1)\nz ~ normal(m, 1)\nYy ~ normal(m, 1)", "z,yy\n1,2\n2,3\n")
+    assert a.edit(model, data)
+    assert a.standing(MODEL).0 == "warn" && a.hints.len() == 1 && a.hints[0].fix == "yy"
+    assert std.text.contains(shown(a, "html", "#problems"), "Did you mean the column yy?")
+    a.act("fix", 0, "")
+    assert shown(a, "swap", "3 1 3") == "yy"
+    // Typing on makes the place out of date until the text is read again.
+    a.patches.clear()
+    a.act("ink", 0, "\n$model")
+    a.act("fix", 0, "")
+    for p in a.patches { assert p.op != "swap" }
+    assert a.edit("m ~ normal(0, 1)\nz ~ normal(m, 1)", data) && a.hints.len() == 0
+}
+
+test "a fix goes where the mistake is" {
+    let a = App.new()
+    assert !a.edit("m ~ nromal(0, 1)\ny ~ normal(m, 1)", "y\n1\n2\n3\n")
+    a.act("fix", 0, "")
+    assert shown(a, "swap", "1 5 11") == "normal"
+}
+
+test "words are offered for the place they would go" {
+    let a = App.new()
+    let _ = a.bring("mu ~ normal(0, 1)\nyield ~ normal(mu, 1)", PLOTS)
+    a.complete("mu ~ nor", false)
+    assert std.text.contains(shown(a, "html", "#words"), "data-word=\"normal(\"")
+    a.complete("mu ~ normal(ra", false)
+    let list = shown(a, "html", "#words")
+    assert std.text.contains(list, "data-word=\"rain\"") && !std.text.contains(list, "a bell curve")
+    assert std.text.contains(shown(a, "html", "#hint"), "normal(<b>mean</b>")
+    a.complete("mu ~ normal(0, ", false)
+    assert std.text.contains(shown(a, "html", "#hint"), "<b> sd</b>") && shown(a, "html", "#words") == ""
+    a.complete("# mu ~ nor", false)
+    assert shown(a, "html", "#words") == ""
+}
+
+test "the graph can be taken away as a picture and as Graphviz" {
+    let a = App.new()
+    let _ = a.bring("mu ~ normal(0, 1)\nt[plot] ~ normal(mu, 1)\nyield ~ normal(t[plot], 1)", PLOTS)
+    a.act("save", 3, "")
+    let svg = shown(a, "file", "model.svg")
+    assert svg.starts_with("<svg xmlns=") && std.text.contains(svg, "each plot (3)") && !std.text.contains(svg, "data-act")
+    a.act("save", 4, "")
+    let dot = shown(a, "file", "model.dot")
+    assert dot.starts_with("digraph") && std.text.contains(dot, "subgraph") && std.text.contains(dot, "->")
+}

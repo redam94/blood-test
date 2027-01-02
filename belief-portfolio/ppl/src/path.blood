@@ -1,0 +1,254 @@
+/// Pathfinder (Zhang, Carpenter, Gelman and Vehtari 2022): climb towards the peak, fit a normal at every
+/// step from what the climb has shown of the curvature, and keep the normal closest to the posterior.
+///
+/// Fast and approximate. The draws are weighted towards the posterior by Pareto smoothed importance
+/// sampling, whose tail shape says how far off the normal was.
+namespace ppl.path
+
+const STEPS: u64 = 300
+/// Climbs remembered for the curvature.
+const MEMORY: u64 = 8
+/// Draws that score each normal.
+const TRIES: u64 = 8
+
+pub struct Quick {
+    /// Positions, one after another.
+    pub draws: Vec<f64>
+    /// The Pareto tail shape. Above 0.7 the normal was too far off to correct.
+    pub reach: f64
+    pub gradients: u64
+}
+
+/// One stop on the climb, and the normal it suggests.
+pub struct Stop {
+    pub at: Vec<f64>
+    pub middle: Vec<f64>
+    pub shape: ppl.shape.Shape
+    /// How close that normal is to the posterior, up to a constant. Higher is closer.
+    pub score: f64
+}
+
+priv struct Climb {
+    n: u64
+    /// Moves and changes in slope, in a ring once full.
+    oldest: u64 = 0
+    s: Vec<Vec<f64>> = []
+    y: Vec<Vec<f64>> = []
+    /// Diagonal of the first guess at the variance.
+    base: Vec<f64>
+}
+
+priv fn dot(a: [f64], b: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..a.len() { sum += a[i] * b[i] }
+    sum
+}
+
+/// The variance so far, times `v`. The two-loop recursion of L-BFGS.
+priv fn Climb.apply(c: Climb, mut v: Vec<f64>) {
+    let m = c.s.len()
+    let a = Vec.filled<f64>(m, 0.0)
+    for back in 0..m {
+        let k = (c.oldest + m - 1 - back) % m
+        a[k] = dot(c.s[k], v) / dot(c.s[k], c.y[k])
+        for i in 0..c.n { v[i] -= a[k] * c.y[k][i] }
+    }
+    for i in 0..c.n { v[i] *= c.base[i] }
+    for turn in 0..m {
+        let k = (c.oldest + turn) % m
+        let b = dot(c.y[k], v) / dot(c.s[k], c.y[k])
+        for i in 0..c.n { v[i] += (a[k] - b) * c.s[k][i] }
+    }
+}
+
+/// Take in one move. False if it curved the wrong way and was left out.
+priv fn Climb.add(mut c: Climb, move s: Vec<f64>, move y: Vec<f64>) -> bool {
+    let b = dot(s, y)
+    if !(b > 0.000000000001 * dot(y, y)) { return false }
+    let a: f64 = 0.0
+    let d: f64 = 0.0
+    for i in 0..c.n {
+        a += y[i] * y[i] * c.base[i]
+        d += s[i] * s[i] / c.base[i]
+    }
+    for i in 0..c.n {
+        let x = 1.0 / (a / (b * c.base[i]) + y[i] * y[i] / b - a * s[i] * s[i] / (b * d * c.base[i] * c.base[i]))
+        if std.f64.is_finite(x) && x > 0.0 { c.base[i] = x }
+    }
+    if c.s.len() == MEMORY {
+        std.mem.swap(mut c.s[c.oldest], mut s)
+        std.mem.swap(mut c.y[c.oldest], mut y)
+        c.oldest = (c.oldest + 1) % MEMORY
+        return true
+    }
+    c.s.push(move s)
+    c.y.push(move y)
+    true
+}
+
+/// The variance so far as a shape that can be drawn from.
+priv fn Climb.shape(c: Climb) -> ppl.shape.Shape {
+    let rows: Vec<f64> = []
+    for k in 0..c.s.len() {
+        for i in 0..c.n { rows.push(c.s[k][i] / std.f64.sqrt(c.base[i])) }
+        for i in 0..c.n { rows.push(c.y[k][i] * std.f64.sqrt(c.base[i])) }
+    }
+    let basis: Vec<f64> = []
+    ppl.shape.widen(mut basis, rows, c.n)
+    let r = basis.len() / c.n
+    let small = Vec.filled<f64>(r * r, 0.0)
+    for k in 0..r {
+        let v: Vec<f64> = []
+        for i in 0..c.n { v.push(basis[k * c.n + i] / std.f64.sqrt(c.base[i])) }
+        c.apply(mut v)
+        for j in 0..r {
+            for i in 0..c.n { small[j * r + k] += basis[j * c.n + i] * v[i] / std.f64.sqrt(c.base[i]) }
+        }
+    }
+    let (values, ways) = ppl.shape.eigen(move small, r)
+    let out = ppl.shape.Shape { scale: c.base.clone() }
+    for k in 0..r {
+        out.stretch.push(std.f64.max(values[k], 0.0000000001))
+        for i in 0..c.n {
+            let sum: f64 = 0.0
+            for j in 0..r { sum += ways[k * r + j] * basis[j * c.n + i] }
+            out.ways.push(sum)
+        }
+    }
+    out
+}
+
+/// One draw from the normal with this middle and shape. Returns its log density.
+priv fn throw(middle: [f64], s: ppl.shape.Shape, mut r: ppl.nuts.Rng, mut out: Vec<f64>) -> f64 {
+    let lq: f64 = 0.0
+    for i in 0..middle.len() {
+        out[i] = r.normal()
+        lq -= 0.5 * out[i] * out[i] + ppl.special.LN_SQRT_2PI + 0.5 * std.f64.ln(s.scale[i])
+    }
+    for l in s.stretch { lq -= 0.5 * std.f64.ln(l) }
+    s.bend(mut out, true, false)
+    for i in 0..middle.len() { out[i] = middle[i] + std.f64.sqrt(s.scale[i]) * out[i] }
+    lq
+}
+
+/// Climb from `start` and return `count` draws. Nothing if no normal could be scored.
+pub fn find(mut g: ppl.graph.Graph, start: [f64], count: u64, mut r: ppl.nuts.Rng) -> Option<Quick> {
+    let stops: Vec<Stop> = []
+    watched(mut g, start, count, mut r, false, mut stops)
+}
+
+/// The same, keeping every stop if asked.
+pub fn watched(mut g: ppl.graph.Graph, start: [f64], count: u64, mut r: ppl.nuts.Rng, keep: bool, mut stops: Vec<Stop>) -> Option<Quick> {
+    let n = start.len()
+    let q = std.slice.to_vec(start)
+    let grad = Vec.filled<f64>(n, 0.0)
+    let lp = g.gradient(q, mut grad)
+    let gradients: u64 = 1
+    let c = Climb { n, base: Vec.filled<f64>(n, 1.0) }
+    for i in 0..n { c.base[i] = std.f64.clamp(1.0 / std.f64.abs(grad[i]), 0.00001, 1.0) }
+    let best = -std.f64.INFINITY
+    let middle: Vec<f64> = []
+    let form: Option<ppl.shape.Shape> = .None
+    let at = Vec.filled<f64>(n, 0.0)
+    let slope = Vec.filled<f64>(n, 0.0)
+    for _ in 0..STEPS {
+        let way = grad.clone()
+        c.apply(mut way)
+        let gain = dot(way, grad)
+        if !(gain > 0.0) {
+            c.s.clear()
+            c.y.clear()
+            c.oldest = 0
+            way = grad.clone()
+            for i in 0..n { way[i] *= c.base[i] }
+            gain = dot(way, grad)
+        }
+        if !(gain > 0.0000000001) { break }
+        let step: f64 = 1.0
+        let found = false
+        let next = lp
+        for _ in 0..40 {
+            for i in 0..n { at[i] = q[i] + step * way[i] }
+            next = g.gradient(at, mut slope)
+            gradients += 1
+            if next >= lp + 0.0001 * step * gain && std.f64.is_finite(next) && std.f64.is_finite(dot(slope, slope)) {
+                found = true
+                break
+            }
+            step *= 0.5
+        }
+        if !found { break }
+        let s: Vec<f64> = []
+        let y: Vec<f64> = []
+        for i in 0..n {
+            s.push(at[i] - q[i])
+            y.push(grad[i] - slope[i])
+        }
+        let still = next - lp < 0.00000001 * std.f64.abs(lp)
+        let _ = std.slice.copy_from(mut q, at)
+        let _ = std.slice.copy_from(mut grad, slope)
+        lp = next
+        if !c.add(move s, move y) {
+            if still { break }
+            continue
+        }
+        // Score the normal this point suggests.
+        let shape = c.shape()
+        let to = grad.clone()
+        c.apply(mut to)
+        for i in 0..n { to[i] += q[i] }
+        let score: f64 = 0.0
+        for _ in 0..TRIES {
+            let lq = throw(to, shape, mut r, mut at)
+            let there = g.gradient(at, mut slope)
+            gradients += 1
+            let gain = if std.f64.is_nan(there) { -std.f64.INFINITY } else { there - lq }
+            score += gain / TRIES.to_f64()
+        }
+        if keep { stops.push(Stop { at: q.clone(), middle: to.clone(), shape: shape.clone(), score }) }
+        if score > best {
+            best = score
+            middle = move to
+            form = .Some(move shape)
+        }
+        if still { break }
+    }
+    if form is .Some(shape) {
+        let many = std.num.max(count, 400)
+        let all: Vec<f64> = []
+        let ratio: Vec<f64> = []
+        for _ in 0..many {
+            let lq = throw(middle, shape, mut r, mut at)
+            let there = g.gradient(at, mut slope)
+            gradients += 1
+            for x in at { all.push(x) }
+            ratio.push(if std.f64.is_nan(there) { -std.f64.INFINITY } else { there - lq })
+        }
+        let reach = ppl.loo.smooth(mut ratio)
+        // Evenly spaced picks through the running total, then shuffled so neighbours are not copies.
+        let picks: Vec<u64> = []
+        let sum: f64 = 0.0
+        let k: u64 = 0
+        let u = r.uniform()
+        for i in 0..many {
+            sum += std.f64.exp(ratio[i]) * count.to_f64()
+            while k < count && k.to_f64() + u < sum {
+                picks.push(i)
+                k += 1
+            }
+        }
+        while picks.len() < count { picks.push(many - 1) }
+        for i in 0..count {
+            let j = i + (r.uniform() * (count - i).to_f64()).to_u64()
+            let held = picks[i]
+            picks[i] = picks[j]
+            picks[j] = held
+        }
+        let draws: Vec<f64> = []
+        for p in picks {
+            for i in 0..n { draws.push(all[p * n + i]) }
+        }
+        return .Some(Quick { draws: move draws, reach, gradients })
+    }
+    .None
+}

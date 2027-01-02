@@ -1,0 +1,901 @@
+/// The lab's state and every word it puts on the page.
+namespace lab.app
+
+/// Rows of the result table to draw. Checks always cover every quantity.
+const SHOWN: u64 = 60
+
+pub struct Patch {
+    pub op: str
+    pub target: str
+    pub value: str
+}
+
+pub struct App {
+    pub examples: Vec<lab.examples.Example>
+    pub patches: Vec<Patch> = []
+    labels: Vec<str> = []
+    observed: u64 = 0
+    ready: bool = false
+    /// Each finished chain's draws, one row per draw.
+    chains: Vec<Vec<f64>> = []
+    /// Which draws diverged, counting through the chains in turn.
+    lost: Vec<u64> = []
+    /// How earlier fits of this data went.
+    tried: Vec<Tried> = []
+    capped: u64 = 0
+    gradients: u64 = 0
+    /// What was changed to make the model easier to sample, for the next result to say.
+    easier: str = ""
+    /// How far the worst quick look was from the posterior.
+    reach: f64 = 0.0
+    /// Chains that went over to scaling parameters together by themselves.
+    turned: u64 = 0
+    sites: Vec<ppl.Site> = []
+    /// Every chain's simulated data sets, reduced, and predictions, one after another.
+    checks: Vec<f64> = []
+    predictions: Vec<f64> = []
+    fits: Vec<f64> = []
+    /// What each chain noted beside its draws, what that covers, and the score it comes to.
+    records: Vec<f64> = []
+    record: ppl.Record = ppl.Record {}
+    score: ppl.loo.Score = ppl.loo.Score {}
+    /// The outcome the reader wants the model judged by, if they chose one, and what checking each one found.
+    mainly: str = ""
+    findings: Vec<Finding> = []
+    /// Scores of earlier fits of this work, whatever has been done to the data since.
+    ledger: Vec<Entry> = []
+    /// Fits so far, numbers given out to them, and the one being set against the page.
+    serial: u64 = 0
+    issued: u64 = 0
+    looking: u64 = NONE
+    /// The text last read, and the data in it.
+    model: str = ""
+    data: str = ""
+    /// The data as they came, and the steps that make `data` from them. `trouble` says why a step can't run.
+    raw: str = ""
+    recipe: Vec<Stage> = []
+    restep: bool = false
+    /// The sources beside the main table as their steps leave them, what the workspace keeps for each, which one is
+    /// open (0 is the main table), whether its steps have changed, and why the last file wasn't taken.
+    others: Vec<ppl.Other> = []
+    sides: Vec<Side> = []
+    source: u64 = 0
+    touched: bool = false
+    told: str = ""
+    trouble: str = ""
+    /// The table after the steps, and before the last of them.
+    clean: ppl.Cleaned = ppl.Cleaned { sheet: ppl.Sheet { names: [], cells: [], from: [] }, done: [], trouble: "" }
+    last: ppl.Cleaned = ppl.Cleaned { sheet: ppl.Sheet { names: [], cells: [], from: [] }, done: [], trouble: "" }
+    /// What is worth cleaning, once looked for, and what the visitor has said to leave.
+    concerns: Vec<ppl.Concern> = []
+    swept: bool = false
+    spared: Vec<str> = []
+    /// The step being written, the one being changed, and the steps as they were before each change.
+    draft: Draft = Draft {}
+    editing: u64 = NONE
+    past: Vec<str> = []
+    peek: u64 = 0
+    table: ppl.Table = ppl.Table { columns: [], rows: 0 }
+    example: u64 = 0
+    /// Whether this is the visitor's own work, and the last model written for them.
+    mine: bool = false
+    /// Whether that work began as an example.
+    changed: bool = false
+    /// Which side of the editor and which part of the result are showing.
+    side: u64 = 0
+    tab: u64 = 0
+    predicted: bool = false
+    written: str = ""
+    /// The model piece by piece, what is wrong with it, and its own functions. `partial` if the pieces are
+    /// only those that could be read.
+    pieces: Vec<ppl.Piece> = []
+    flaws: Vec<ppl.Flaw> = []
+    functions: Vec<str> = []
+    partial: bool = false
+    drawing: lab.layout.Drawing = lab.layout.Drawing {}
+    strips: Vec<str> = []
+    chosen: u64 = NONE
+    /// Suggestions for a model that compiles, and how many unknowns it has.
+    hints: Vec<ppl.Flaw> = []
+    unknowns: u64 = 0
+    /// Whether the text has changed since the fit that is showing.
+    stale: bool = true
+    /// The step that is open, and the ones that have been looked at.
+    step: u64 = 0
+    visited: Vec<bool> = [false, false, false, false, false, false]
+    /// Which way of writing the model was last used: 0 as code, 4 with the form.
+    maker: u64 = 0
+    running: bool = false
+    /// Whether the text has moved on since it was last checked, so that old marks no longer fit it.
+    typed: bool = false
+    /// Whether the graph has the full width to itself.
+    wide: bool = false
+    /// Whether the last fit can be trusted, and how it went in a few words.
+    good: bool = false
+    took: str = ""
+    /// The outcome's kind and the size of effects, as chosen in the form.
+    likely: u64 = 0
+    sure: u64 = 1
+    /// The examples as small graphs, once drawn.
+    thumbs: Vec<str> = []
+    /// What the model does with each column: 0 nothing, 1 uses it, 2 explains it.
+    uses: Vec<u64> = []
+    view: u64 = 0
+    plot_x: u64 = 0
+    plot_y: u64 = 0
+    outcome: u64 = 0
+    roles: Vec<Role> = []
+    /// Mean and 94% interval of every quantity.
+    briefs: Vec<Brief> = []
+    focus: u64 = 0
+    against: u64 = 0
+    above: f64 = 0.0
+    fit_site: u64 = 0
+    fit_x: u64 = ROW_ORDER
+    /// The column whose groups each get a chart of their own, or `ROW_ORDER` for one chart.
+    fit_by: u64 = ROW_ORDER
+    /// How the fit is drawn. `BEST` lets the fit itself decide.
+    fit_view: u64 = BEST
+    strands: Vec<Strand> = []
+    watch_x: u64 = 0
+    watch_y: u64 = 1
+    frame: [f64; 4] = [0.0, 1.0, 0.0, 1.0]
+    framed: bool = false
+    /// When the live view was last painted, in milliseconds since the fit began.
+    painted: f64 = 0.0
+    /// The settings on the page, and the ones behind the result.
+    plan: Plan = Plan {}
+    made: Plan = Plan {}
+    /// The draws asked for when that fit began.
+    wanted: u64 = 0
+    /// What the result area holds: 0 nothing yet, 1 a look before the fit, 2 a fit.
+    stage: u64 = 0
+    /// Whether the live view has taken the place of what was there.
+    wiped: bool = false
+    /// Draws from the priors alone, with the data sets they simulate, and whether they have come.
+    prior_draws: Vec<f64> = []
+    prior_fits: Vec<f64> = []
+    prior_lost: u64 = 0
+    asked: bool = false
+    flip: u64 = 0
+    money: Money = Money {}
+    /// Ranks of the truth in each round of the recovery test, rounds that came to nothing, and rounds that had trouble.
+    trials: Vec<Vec<f64>> = []
+    trial_lost: u64 = 0
+    trial_bad: u64 = 0
+    testing: bool = false
+    /// Why the model can't be tested that way, if it can't.
+    alone: str = ""
+    /// The line-up: which one is being played, and the panel chosen.
+    round: u64 = 0
+    guess: u64 = 0xffffffff
+}
+
+@derive(Copy)
+priv struct Brief {
+    mean: f64
+    sd: f64
+    low: f64
+    high: f64
+    rhat: f64
+    ess: f64
+}
+
+pub fn App.new() -> App {
+    let a = App { examples: lab.examples.all() }
+    a.open(0)
+    a
+}
+
+pub fn App.send(mut a: App, op: str, target: str, move value: str) {
+    a.patches.push(Patch { op: op.clone(), target: target.clone(), value })
+}
+
+/// Put an example in the editor.
+pub fn App.open(mut a: App, i: u64) {
+    if i >= a.examples.len() { return }
+    a.example = i
+    a.mine = false
+    a.no_fits()
+    a.mainly = ""
+    let model = a.examples[i].model.clone()
+    let data = a.examples[i].data.clone()
+    let about = a.examples[i].about.clone()
+    let tables = a.examples[i].tables.clone()
+    a.tabs()
+    a.fresh_steps()
+    if tables.len() > 0 { a.take_tables(tables) }
+    a.maker = 0
+    a.stage = 0
+    a.wiped = true
+    a.chosen = NONE
+    a.step = MODEL
+    a.turn(0)
+    a.tab = 0
+    a.plan = Plan { target: a.examples[i].target }
+    a.settle()
+    a.send("text", "#about", move about)
+    let story = lab.showcase.story(i, a.examples[i].name)
+    a.send("html", "#story", move story)
+    a.send("value", "#model", model.clone())
+    a.send("value", "#data", data.clone())
+    let _ = a.edit(model, data)
+}
+
+/// The examples by what they are about, and what each one shows.
+pub fn shelves() -> Vec<(str, Vec<(u64, str)>)> {
+    let lines: Vec<(u64, str)> = [(1, "a first fit"), (6, "missing values"), (15, "patients still being followed"), (9, "errors that move together"), (19, "many causes, few that matter")]
+    let causes: Vec<(u64, str)> = [(20, "groups that differ to begin with"), (21, "averages that are estimated too"), (22, "a law, and whom it left out")]
+    let sciences: Vec<(u64, str)> = [(23, "noise that changes on the way"), (24, "a drug going in and out"), (25, "physics as the line"), (26, "quiet years and restless ones")]
+    let groups: Vec<(u64, str)> = [(0, "small studies share strength"), (2, "a baseline each"), (5, "effects that vary together"), (10, "groups nobody labelled"), (14, "skill and difficulty at once")]
+    let time: Vec<(u64, str)> = [(3, "carryover"), (4, "more spread than chance"), (7, "a change point"), (8, "a smooth curve"), (16, "a moving target, biased views"), (18, "a state nobody recorded")]
+    let whole: Vec<(u64, str)> = [(11, "an equation for an outbreak"), (13, "two equations that feed each other"), (12, "a budget, with experiments"), (17, "strength, whoever they played")]
+    [("Regression", move lines), ("Groups", move groups), ("Cause and effect", move causes), ("Over time", move time), ("Whole systems", move whole), ("From the sciences", move sciences)]
+}
+
+/// Show one side of the editor: 0 the code, 1 the data, 2 the settings, 3 the language, 4 the form.
+pub fn App.turn(mut a: App, side: u64) {
+    a.side = std.num.min(side, 4)
+    if a.side == 0 && a.step == MODEL || a.side == 4 { a.maker = a.side }
+    let tabs = ""
+    if a.side != 1 && a.side != 2 {
+        for (i, name) in [(4u64, "Build"), (0u64, "Code"), (3u64, "Language")] { tabs.push("<button type=\"button\" id=\"side$i\" data-act=\"side\" data-n=\"$i\" aria-pressed=\"${a.side == i}\">$name</button>") }
+    }
+    if a.side == 1 { a.data_tabs() } else { a.send("html", "#side-tabs", move tabs) }
+    a.send("@data-tab", "#editor", "${a.side}")
+}
+
+/// The names of the result's parts that have anything in them.
+priv fn App.parts(a: App) -> str {
+    let names = ["Estimates", "Closer look", "Model check", "Predictions", "Priors", "Sampler", "Explore", "Spending plan"]
+    let out = ""
+    // In the order the work goes, whatever their numbers.
+    for i in [6u64, 4, 0, 1, 5, 2, 3, 7] {
+        // Each step shows its own parts, and only the results have more than one.
+        if !a.has(i) || step_of(i) != a.step || a.step != RESULTS { continue }
+        out.push("<button type=\"button\" id=\"tab$i\" data-act=\"tab\" data-n=\"$i\" aria-pressed=\"${a.tab == i}\">${names[i]}</button>")
+    }
+    out
+}
+
+/// Whether a part of the result has anything in it.
+pub fn App.has(a: App, part: u64) -> bool {
+    match part {
+        6 => a.table.columns.len() > 0,
+        4 => a.observed > 0 && (a.ready || a.stage == 2),
+        3 => a.stage == 2 && a.predicted,
+        2 => a.stage == 2 && a.sites.len() > 0,
+        7 => a.stage == 2 && a.spends(),
+        _ => a.stage == 2,
+    }
+}
+
+/// Whether there is a finished fit to look into.
+pub fn App.whole(a: App) -> bool { a.chains.len() == a.made.chains && a.briefs.len() == a.labels.len() && a.labels.len() > 0 }
+
+/// Draw a part that is only worth drawing once somebody looks.
+pub fn App.fill(mut a: App, part: u64) {
+    // A fit that is under way has taken the draws these are made of.
+    if !a.has(part) || ((part == 5 || part == 2) && !a.whole()) { return }
+    if part == 6 {
+        let html = a.explore()
+        a.send("html", "#explore", move html)
+    } else if part == 4 {
+        let html = a.prior_pane()
+        a.send("html", "#priors", move html)
+    } else if part == 5 {
+        let html = a.sampler()
+        a.send("html", "#sampler", move html)
+    } else if part == 7 {
+        a.show_money()
+    } else if part == 2 {
+        let html = a.lineup()
+        a.send("html", "#lineup", move html)
+        let own = a.honest()
+        a.send("html", "#honest", move own)
+        let rest = a.unseen()
+        a.send("html", "#unseen", move rest)
+        a.show_recovery()
+    }
+}
+
+priv fn empty(part: u64, title: str, words: str) -> str { "<div class=\"empty\" data-pane=\"$part\"><h2>$title</h2><p class=\"note\">$words</p></div>" }
+
+/// What can be seen before a fit: the data, and what the priors expect.
+pub fn App.before(mut a: App) {
+    a.stage = 1
+    a.wiped = false
+    a.tab = match a.step { PRIORS => 4, FIT => 5, CHECK => 2, RESULTS => 0, _ => 6 }
+    let explore = if a.has(6) { "<div id=\"explore\" data-pane=\"6\"></div>" } else { empty(6, "No data yet", "Once there is some, every column is drawn here, with what goes with the outcome.") }
+    let priors = if a.has(4) { "<div id=\"priors\" data-pane=\"4\"></div>" } else { empty(4, "Nothing to draw yet", "This needs a model without mistakes that explains a column.") }
+    a.send("html", "#result", "<div id=\"result-tabs\" class=\"tabs\" role=\"group\" aria-label=\"Parts of the result\"></div><div id=\"panes\" data-tab=\"${a.tab}\">$explore$priors${empty(5, "The chains will show here", "You can watch them explore, then see whether they agree.")}${empty(2, "Nothing to check yet", "After a fit, data made by the model is set against yours here.")}${empty(0, "No estimates yet", "After a fit, every quantity is listed here with its range.")}</div>")
+    a.fill(a.tab)
+    a.send("@data-stale", "#result", "false")
+}
+
+/// Show one part of the result.
+pub fn App.show(mut a: App, tab: u64) {
+    a.tab = tab
+    let tabs = a.parts()
+    a.send("html", "#result-tabs", move tabs)
+    a.send("@data-tab", "#panes", "$tab")
+    a.fill(tab)
+}
+
+pub fn App.tabs(mut a: App) {
+    let tabs = ""
+    for shelf in shelves() {
+        tabs.push("<section><h3>${shelf.0}</h3><ul>")
+        for item in shelf.1 {
+            let k = item.0
+            let on = !a.mine && k == a.example
+            tabs.push("<li><button type=\"button\" id=\"example${k}\" data-act=\"example\" data-n=\"$k\" aria-pressed=\"$on\"><i>${if k < a.thumbs.len() { a.thumbs[k].clone() } else { "" }}</i><b>${a.examples[k].name}</b> <span>${item.1}</span></button></li>")
+        }
+        tabs.push("</ul></section>")
+    }
+    a.send("@data-mine", "#start", "${a.mine}")
+    a.send("html", "#examples", move tabs)
+}
+
+/// Another piece of work, so none of these fits belong to it.
+priv fn App.no_fits(mut a: App) {
+    a.ledger = []
+    a.looking = NONE
+    a.serial = 0
+    a.send("html", "#fits", "")
+}
+
+/// The editor now holds the visitor's own work.
+pub fn App.own(mut a: App) {
+    a.mine = true
+    a.tabs()
+    a.send("html", "#story", "")
+    a.send("html", "#about", "Your work, kept only in this browser. <button type=\"button\" class=\"text\" data-act=\"forget\">Delete it</button>")
+}
+
+/// Put the visitor's own work in the editor. With data and no model, write one to start from.
+pub fn App.bring(mut a: App, model: str, data: str) -> bool {
+    a.own()
+    if model.len() + data.len() == 0 { a.send("text", "#about", "What you add is kept only in this browser.") }
+    a.changed = false
+    // Only a model written here may be written over later.
+    a.written = ""
+    a.data = ""
+    a.raw = ""
+    a.past = []
+    a.spared = []
+    a.draft = Draft {}
+    a.editing = NONE
+    a.peek = 0
+    a.tried = []
+    a.no_fits()
+    a.mainly = ""
+    a.table = ppl.Table { columns: [], rows: 0 }
+    a.tab = 0
+    a.chosen = NONE
+    a.pieces = []
+    a.partial = false
+    // A model that was saved opens where it is written, and new data where it can be seen.
+    a.maker = if model.trim().len() == 0 { 4 } else { 0 }
+    a.step = if model.trim().len() == 0 { DATA } else { MODEL }
+    a.turn(if a.step == DATA { 1 } else { 0 })
+    a.stage = 0
+    a.wiped = true
+    a.send("value", "#model", model.clone())
+    a.send("value", "#data", data.clone())
+    a.view = if data.trim().len() == 0 { 2 } else { 0 }
+    let ready = a.edit(model, data)
+    // A table that can't be read as it is opens where that can be put right.
+    if a.table.columns.len() == 0 && data.trim().len() > 0 {
+        a.sweep()
+        if a.concerns.len() > 0 && a.concerns[0].cures.len() > 0 {
+            a.view = CLEAN
+            if a.step != DATA { a.go(DATA) }
+            a.show_data()
+        }
+    }
+    ready
+}
+
+/// Forget the steps, for data that has nothing to do with them.
+priv fn App.fresh_steps(mut a: App) {
+    a.recipe = []
+    a.past = []
+    a.spared = []
+    a.draft = Draft {}
+    a.editing = NONE
+    a.peek = 0
+    a.raw = ""
+    if a.view == CLEAN { a.view = 0 }
+    a.send("recipe", "", "")
+    a.take_tables("")
+}
+
+/// Read the editor's text. Returns whether it can be fitted.
+pub fn App.edit(mut a: App, typed: str, raw: str) -> bool {
+    let model = typed.clone()
+    if !a.mine && (model != a.examples[a.example].model || raw != a.examples[a.example].data || a.recipe.len() > 0 || (a.others.len() > 0) != (a.examples[a.example].tables.len() > 0)) {
+        a.changed = true
+        a.own()
+    }
+    let fresh_data = raw != a.raw || a.restep || a.table.columns.len() == 0
+    if fresh_data {
+        let same = raw == a.raw
+        let was = std.mem.take(mut a.data)
+        let old = std.mem.replace(mut a.table, ppl.Table { columns: [], rows: 0 })
+        a.derive(raw)
+        if a.data != was { a.tried = [] }
+        a.look(old, same)
+        // New columns under a model nobody has touched: write another.
+        if a.mine && a.table.rows > 0 && (model.trim().len() == 0 || model == a.written) {
+            a.written = a.compose()
+            model = a.written.clone()
+            a.send("value", "#model", model.clone())
+        }
+    }
+    let again = !fresh_data && model == a.model
+    // The same text again, under a fit that is finished: everything on the page still holds.
+    if again && a.settled() && a.whole() {
+        a.typed = false
+        a.paint_code(model)
+        return a.ready
+    }
+    if !again {
+        a.asked = false
+        a.prior_draws = []
+        a.prior_fits = []
+        a.visited[PRIORS] = false
+    }
+    a.model = model.clone()
+    if a.mine && model.len() + raw.len() > 0 { a.send("keep", "", if a.changed { "${a.examples[a.example].name}, changed" } else { "Pasted rows" }) }
+    let lent = a.lent(model)
+    let whole = "${a.data}$lent"
+    let ready = a.compile(model, whole)
+    a.send("beside", "", move lent)
+    if a.trouble.len() > 0 {
+        a.ready = false
+        ready = false
+        a.send("text", "#status", "Cleaning, step ${a.stopped()}: ${a.trouble}")
+        a.send("@data-state", "#status", "bad")
+    }
+    // A model that already explains a column settles which one to look at first.
+    if fresh_data {
+        // The guess made from the names stands if the model explains it too.
+        let order: Vec<u64> = [a.outcome]
+        for i in 0..a.uses.len() { order.push(i) }
+        for i in order {
+            if i >= a.uses.len() || a.uses[i] != 2 || a.table.columns[i].numbers.len() == 0 { continue }
+            // A line that only fills in blanks is not what the data are about.
+            let filler = false
+            for s in a.sites { filler = filler || (s.helper && s.name == a.table.columns[i].name) }
+            if filler { continue }
+            a.outcome = i
+            a.roles[i] = .Leave
+            a.plot_y = i
+            a.plot_x = a.first_predictor()
+            break
+        }
+    }
+    a.aim()
+    if fresh_data { a.strongest() }
+    a.show_data()
+    if fresh_data { a.visited = [false, false, false, false, false, false] }
+    a.paint_code(model)
+    a.list_problems()
+    a.redraw()
+    a.chart()
+    if a.wiped || (a.stage == 1 && (fresh_data || !a.has(a.tab))) {
+        a.before()
+    } else if a.stage == 1 {
+        let tabs = a.parts()
+        a.send("html", "#result-tabs", move tabs)
+        if a.tab == 4 { a.fill(4) }
+        a.send("@data-stale", "#result", "false")
+    } else if a.stage == 2 && (a.tab == 6 || a.tab == 4) {
+        a.fill(a.tab)
+    }
+    a.note_visit()
+    a.steer()
+    if a.looking != NONE {
+        let html = a.against_page()
+        a.send("html", "#set-against", move html)
+    }
+    ready
+}
+
+/// Point the charts of simulated data at the outcome, along its first predictor.
+priv fn App.aim(mut a: App) {
+    a.fit_site = 0
+    a.lay_out()
+    let main = a.main()
+    for k in 0..std.num.min(a.sites.len(), ppl.FITTED) { if a.sites[a.fit_site].source.len() > 0 { a.fit_site = k } }
+    if main < std.num.min(a.sites.len(), ppl.FITTED) && a.sites[main].source.len() == 0 { a.fit_site = main }
+}
+
+pub fn App.compile(mut a: App, model: str, data: str) -> bool {
+    a.ready = false
+    a.running = false
+    a.stale = true
+    a.flaws = []
+    a.hints = []
+    a.typed = false
+    a.visited[CHECK] = false
+    a.visited[RESULTS] = false
+    // The old draws no longer belong to the names about to be read.
+    a.briefs.clear()
+    a.observed = 0
+    a.uses = Vec.filled<u64>(a.table.columns.len(), 0)
+    if model.trim().len() == 0 && data.trim().len() == 0 {
+        a.send("text", "#status", "Open a file, drop one here, or paste rows. The first row names the columns.")
+        a.send("@data-state", "#status", "warn")
+        a.pieces = []
+        return false
+    }
+    a.labels = []
+    a.send("@data-stale", "#result", "true")
+    try {
+        let m = ppl.compile(model, data)?
+        a.labels = m.labels.clone()
+        a.observed = m.observed
+        a.ready = true
+        a.record = m.outline()
+        a.alone = ppl.recover.why(m).unwrap_or("")
+        a.sites = std.mem.take(mut m.sites)
+        for i in 0..a.table.columns.len() {
+            let name = a.table.columns[i].name.clone()
+            a.uses[i] = if m.unused.contains(name) { 0 } else { 1 }
+            for s in a.sites {
+                if s.name == name { a.uses[i] = 2 }
+            }
+        }
+        let n = m.graph.size + m.discrete
+        a.unknowns = n
+        let same = a.pieces.len() == m.pieces.len()
+        a.pieces = std.mem.take(mut m.pieces)
+        a.functions = std.mem.take(mut m.functions)
+        a.partial = false
+        if !same || a.chosen >= a.pieces.len() { a.chosen = NONE }
+        a.hints = a.advice(m.unused)
+        for f in m.leaks { a.hints.push(f.clone()) }
+        for f in a.repeats() { a.hints.push(f.clone()) }
+        let plural = if n == 1 { "" } else { "s" }
+        let used = if m.observed == 0 { " Nothing here is observed, so this will sample the prior." } else { " Ready to fit." }
+        let spare = if m.unused.len() == 0 { "" } else { " Not used: ${std.text.join(m.unused, ", ")}." }
+        let blanks = if m.notes.len() == 0 { "" } else { " ${std.text.join(m.notes, " ")}" }
+        a.send("text", "#status", "$n parameter$plural, ${m.rows} rows.$used$spare$blanks")
+        a.send("@data-state", "#status", if m.observed == 0 || m.unused.len() > 0 { "warn" } else { "ok" })
+    } catch {
+        ppl.Bad { data: in_data, line, col, message } => {
+            let where = if in_data { "Data, line $line" } else { "Model, line $line, column $col" }
+            a.send("text", "#status", "$where: $message")
+            a.send("@data-state", "#status", "bad")
+            let r = ppl.review(model, data)
+            a.flaws = std.mem.take(mut r.flaws)
+            if a.flaws.len() == 0 && model.trim().len() > 0 { a.flaws.push(ppl.Flaw { data: in_data, line, col, end: col + 1, message }) }
+            if r.functions.len() > 0 { a.functions = std.mem.take(mut r.functions) }
+            // The last good picture stays up, unless there never was one.
+            if a.pieces.len() == 0 || a.partial {
+                a.pieces = std.mem.take(mut r.pieces)
+                a.partial = a.pieces.len() > 0
+                a.chosen = NONE
+            }
+        }
+    }
+    a.ready
+}
+
+/// A chain could not run.
+pub fn App.failed(mut a: App, crashed: bool) {
+    // A search for an easier form can fail beside a fit that still holds.
+    if !a.settled() {
+        a.begin()
+        a.send("@data-stale", "#result", "true")
+    }
+    a.running = false
+    a.steer()
+    let why = if a.made.quick && !crashed { "A quick look found nothing to stand on. It needs a posterior it can climb, so it can't handle discrete parameters. Set Method to Full fit under Settings." } else if crashed { "The fit stopped unexpectedly. Try again. If it keeps happening, the model may need more memory than the browser allows." } else { "No starting point worked: the density was zero or undefined everywhere the sampler looked. Check for a log or square root of something negative, or a scale that can fall below zero." }
+    a.send("text", "#status", why)
+    a.send("@data-state", "#status", "bad")
+}
+
+/// A search for an easier form has ended. Each line of `changes` is one that helped.
+pub fn App.eased(mut a: App, changes: str) {
+    a.easier = std.text.replace(changes.trim(), "\n", ", ")
+    if a.easier.len() > 0 { return }
+    a.send("text", "#status", "No easier form was found. The usual cures are tighter priors, more data, or a simpler model.")
+    a.send("@data-state", "#status", "ok")
+}
+
+pub fn App.sampling(mut a: App) {
+    a.begin()
+    a.running = true
+    // The draws of the last fit are gone, whatever becomes of this one.
+    a.stale = true
+    a.visited[CHECK] = false
+    a.visited[RESULTS] = false
+    a.go(FIT)
+    a.made = a.fitting()
+    a.wanted = a.plan.draws
+    let words = a.made.words()
+    a.send("plan", "", move words)
+    a.send("text", "#status", "Sampling.")
+    a.send("@data-state", "#status", "ok")
+}
+
+pub fn App.begin(mut a: App) {
+    // The limits stay as they were set, but another fit needs another plan.
+    a.money = Money { purse: a.money.purse, reach: a.money.reach }
+    a.trials = []
+    a.trial_lost = 0
+    a.trial_bad = 0
+    a.testing = false
+    a.records = []
+    a.strands = []
+    a.framed = false
+    a.painted = 0.0
+    a.fits = []
+    a.chains = []
+    a.lost = []
+    a.capped = 0
+    a.gradients = 0
+    a.reach = -std.f64.INFINITY
+    a.turned = 0
+    a.checks = []
+    a.predictions = []
+}
+
+pub fn App.chain(mut a: App, draws: [f64], checks: [f64], predictions: [f64], fits: [f64], lost: [f64], capped: u64, gradients: u64, records: [f64], reach: f64) {
+    for x in records { a.records.push(x) }
+    let start: u64 = 0
+    for c in a.chains { start += c.len() / std.num.max(a.labels.len(), 1) }
+    for t in lost { a.lost.push(start + t.to_u64()) }
+    a.chains.push(draws.to_vec())
+    for x in checks { a.checks.push(x) }
+    for x in predictions { a.predictions.push(x) }
+    for x in fits { a.fits.push(x) }
+    a.capped += capped
+    a.gradients += gradients
+    a.reach = std.f64.max(a.reach, reach)
+    if reach == 1.0 && !a.made.quick { a.turned += 1 }
+    a.send("text", "#status", "Sampling: ${a.chains.len()} of ${a.made.chains} chains done.")
+}
+
+pub fn escape(s: str) -> str {
+    let t = std.text.replace(std.text.replace(s, "&", "&amp;"), "<", "&lt;")
+    std.text.replace(std.text.replace(t, ">", "&gt;"), "\"", "&quot;")
+}
+
+/// Three significant figures or so, without exponents for everyday sizes.
+pub fn figure(x: f64) -> str {
+    let size = std.f64.abs(x)
+    if !std.f64.is_finite(x) { return "n/a" }
+    if size >= 1000000000.0 {
+        let power = std.f64.floor(std.f64.log10(size))
+        let sign = if x < 0.0 { "\u{2212}" } else { "" }
+        return "$sign${std.text.fmt_f64_fixed(size / std.f64.pow(10.0, power), 2)}e${std.text.fmt_f64_fixed(power, 0)}"
+    }
+    let places: u64 = if size >= 100.0 { 0 } else if size >= 10.0 { 1 } else if size >= 0.1 || size == 0.0 { 2 } else if size >= 0.001 { 4 } else { 7 }
+    let s = std.text.fmt_f64_fixed(x, places)
+    // A true minus sign lines up with the digits.
+    if s.starts_with("-") { "\u{2212}${s[1..s.len()]}" } else { s }
+}
+
+priv fn whole(x: f64) -> str { if std.f64.is_finite(x) { std.text.fmt_f64_fixed(x, 0) } else { "n/a" } }
+
+pub fn point(x: f64, y: f64) -> str { "${std.text.fmt_f64_fixed(x, 1)} ${std.text.fmt_f64_fixed(y, 1)}" }
+
+priv fn along(x: f64, low: f64, high: f64) -> f64 { std.f64.clamp((x - low) / (high - low), 0.0, 1.0) }
+
+/// A smoothed histogram, with the 94% interval and the mean marked.
+pub fn density(xs: [f64], s: ppl.diagnose.Summary) -> str {
+    let w = 150.0
+    let h = 34.0
+    let sorted = xs.to_vec()
+    std.slice.sort_f64(mut sorted)
+    let low = ppl.diagnose.quantile(sorted, 0.002)
+    let high = ppl.diagnose.quantile(sorted, 0.998)
+    if !(high > low) { return "" }
+    let bins: u64 = 60
+    let count = Vec.filled<f64>(bins, 0.0)
+    for x in xs {
+        let at = (x - low) / (high - low) * bins.to_f64()
+        if at >= 0.0 && at < bins.to_f64() { count[at.to_u64()] += 1.0 }
+    }
+    let smooth: Vec<f64> = []
+    let top: f64 = 0.0
+    for i in 0..bins {
+        let sum: f64 = 0.0
+        let weight: f64 = 0.0
+        for j in std.num.max(i, 5) - 5..std.num.min(i + 6, bins) {
+            let d = i.to_f64() - j.to_f64()
+            let k = std.f64.exp(-d * d / 8.0)
+            sum += k * count[j]
+            weight += k
+        }
+        smooth.push(sum / weight)
+        top = std.f64.max(top, sum / weight)
+    }
+    let line = ""
+    for i in 0..bins {
+        line.push(if i == 0 { "M" } else { "L" })
+        line.push(point((i.to_f64() + 0.5) / bins.to_f64() * w, h - 5.0 - smooth[i] / top * (h - 7.0)))
+    }
+    let base = h - 5.0
+    let (a, b, m) = (along(s.low, low, high) * w, along(s.high, low, high) * w, along(s.mean, low, high) * w)
+    "<svg class=\"density\" viewBox=\"0 0 150 34\" aria-hidden=\"true\"><path class=\"area\" d=\"${line}L150 ${base}L0 ${base}Z\"/><path class=\"line\" d=\"$line\"/><path class=\"range\" d=\"M${point(a, h - 2.0)}L${point(b, h - 2.0)}\"/><circle cx=\"${std.text.fmt_f64_fixed(m, 1)}\" cy=\"32\" r=\"2\"/></svg>"
+}
+
+/// Every chain's path, drawn over the others. Healthy chains overlap into one band.
+priv fn trace(xs: [f64], chains: u64) -> str {
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    for x in xs {
+        low = std.f64.min(low, x)
+        high = std.f64.max(high, x)
+    }
+    if !(high > low) { return "" }
+    let n = xs.len() / chains
+    let out = "<svg class=\"trace\" viewBox=\"0 0 150 34\" aria-hidden=\"true\">"
+    for c in 0..chains {
+        out.push("<path class=\"c$c\" d=\"")
+        let points = std.num.min(n, 120)
+        for i in 0..points {
+            let v = xs[c * n + i * n / points]
+            out.push(if i == 0 { "M" } else { "L" })
+            out.push(point(i.to_f64() / points.to_f64() * 150.0, 32.0 - (v - low) / (high - low) * 30.0))
+        }
+        out.push("\"/>")
+    }
+    out.push("</svg>")
+    out
+}
+
+/// All chains are in. Check them and show the result.
+pub fn App.finish(mut a: App, ms: f64) {
+    let width = a.labels.len()
+    let chains = a.made.chains
+    if width == 0 || a.chains.len() < chains { return }
+    let failed = a.lost.len()
+    let rows = ""
+    let later = ""
+    let places = places(a.labels)
+    let worst: f64 = 1.0
+    let least = std.f64.INFINITY
+    let broken = false
+    let undefined = ""
+    a.briefs.clear()
+    for j in 0..width {
+        let xs: Vec<f64> = []
+        for c in a.chains {
+            let i = j
+            while i < c.len() {
+                xs.push(c[i])
+                i += width
+            }
+        }
+        a.briefs.push(Brief { mean: std.f64.NAN, sd: std.f64.NAN, low: std.f64.NAN, high: std.f64.NAN, rhat: std.f64.NAN, ess: std.f64.NAN })
+        let missing: u64 = 0
+        for x in xs {
+            if !std.f64.is_finite(x) { missing += 1 }
+        }
+        if missing > 0 {
+            if undefined.len() == 0 { undefined = a.labels[j].clone() }
+            let row = "<tr><th scope=\"row\">${escape(a.labels[j])}</th><td colspan=\"7\" class=\"none\">No finite value in $missing of ${xs.len()} draws</td></tr>"
+            if places[j] == 1 { rows.push(row) } else if places[j] == 2 { later.push(row) }
+            continue
+        }
+        let s = ppl.diagnose.summarize(xs, chains)
+        a.briefs[j] = Brief { mean: s.mean, sd: s.sd, low: s.low, high: s.high, rhat: s.rhat, ess: std.f64.min(s.bulk, s.tail) }
+        if s.still {
+            let row = "<tr><th scope=\"row\">${escape(a.labels[j])}</th><td colspan=\"7\" class=\"none\">Always ${figure(s.mean)}, in every draw</td></tr>"
+            if places[j] == 1 { rows.push(row) } else if places[j] == 2 { later.push(row) }
+            continue
+        }
+        if std.f64.is_nan(s.rhat) || std.f64.is_nan(s.bulk) || std.f64.is_nan(s.tail) { broken = true }
+        worst = std.f64.max(worst, s.rhat)
+        least = std.f64.min(least, std.f64.min(s.bulk, s.tail))
+        if places[j] == 0 { continue }
+        let bad_rhat = if s.rhat < 1.01 { "" } else { " class=\"bad\"" }
+        let bad_ess = if std.f64.min(s.bulk, s.tail) >= 400.0 { "" } else { " class=\"bad\"" }
+        let row = "<tr><th scope=\"row\"><button type=\"button\" id=\"q$j\" data-act=\"focus\" data-n=\"$j\">${escape(a.labels[j])}</button></th><td>${density(xs, s)}</td><td>${figure(s.mean)}</td><td>${figure(s.sd)}</td><td>${figure(s.low)} to ${figure(s.high)}</td><td>${trace(xs, chains)}</td><td$bad_ess>${whole(std.f64.min(s.bulk, s.tail))}</td><td$bad_rhat>${std.text.fmt_f64_fixed(s.rhat, 3)}</td></tr>"
+        if places[j] == 1 { rows.push(row) } else { later.push(row) }
+    }
+    rows.push(later)
+    let good = !broken && undefined.len() == 0 && worst < 1.01 && least >= 400.0 && failed == 0
+    let advice = if failed > 0 {
+        let tip = if std.text.contains(a.model, "noncentered") { "Tighter priors usually help, above all on a spread that few groups inform." } else { "If a group prior is normal, try adding noncentered after it. Otherwise tighten the priors." }
+        let steps = if a.made.target < 0.95 { " A target acceptance of 0.95 or more, under Settings, can also be enough." } else { "" }
+        "${if failed == 1 { "1 draw" } else { "$failed draws" }} diverged, so part of the posterior was missed. $tip$steps${if a.turned > 0 { " ${a.turned} of ${a.made.chains} chains scaled parameters together, so also try setting Scaling to Each alone." } else { "" }}"
+    } else if a.made.micro && !broken && undefined.len() == 0 && (worst >= 1.01 || least < 400.0) {
+        "MAMS gives fewer effective draws than the usual sampler on many models, and is here as an experiment. Set Method to Full fit, under Settings, or ask for more draws."
+    } else if undefined.len() > 0 {
+        "$undefined is undefined or too large to hold for some values of the parameters. Look for a log or square root of something negative, or an exp of something large."
+    } else if broken {
+        "At least one quantity never moved. Check that the model can tell its values apart."
+    } else if worst >= 1.01 {
+        "The chains disagree. Two parameters may be trading off against each other, or a prior may be too wide. A longer warm-up, under Settings, helps only if they were slow to settle."
+    } else if least < 400.0 {
+        "The chains agree but moved slowly, so the ends of the intervals are rough. Raise the draws under Settings${if a.made.scaling > 0 || a.made.micro || width < 3 { "" } else { ", or set Scaling to Together" }}."
+    } else if a.observed == 0 {
+        "These are draws from the prior, because nothing is observed."
+    } else {
+        "The chains agree and none diverged."
+    }
+    let slow = if a.capped > 0 { " ${if a.capped == 1 { "1 draw" } else { "${a.capped} draws" }} hit the longest path allowed, which makes sampling slow.${if a.made.depth < 10 { " Raise the longest path under Settings." } else { "" }}" } else { "" }
+    if a.observed > 0 && a.sites.len() == 0 { slow.push(" There is no model check here, because the lab can't simulate data from log_density.") }
+    let verdict = if good { "The sampler checks pass." } else { "Don't trust these numbers yet." }
+    let seconds = if ms < 1000.0 { "${whole(ms)} ms" } else { "${std.text.fmt_f64_fixed(ms / 1000.0, 1)} s" }
+    let more = if width > SHOWN { "<p class=\"note\">Showing $SHOWN of $width quantities, single numbers first. The checks cover all of them.</p>" } else { "" }
+    let draws = a.chains[0].len() / width * chains
+    if a.made.quick {
+        // No chain ran, so R-hat only says whether separate climbs reached the same place.
+        good = !broken && undefined.len() == 0 && a.reach < 0.7 && worst < 1.05
+        verdict = if good { "This is a quick look." } else { "The quick look missed." }
+        advice = if good { "The nearest normal curve fits this posterior well enough to check a model by. Run the full fit before you report a number." } else if a.reach < 0.7 { "Separate climbs ended in different places. Run the full fit." } else { "This posterior isn't shaped like a normal curve, so these numbers can be far off. Run the full fit." }
+    }
+    let state = if good { "ok" } else { "bad" }
+    let full = if a.made.quick { "<p class=\"picks\"><button type=\"button\" class=\"quiet\" data-act=\"full\">Run the full fit</button></p>" } else { "" }
+    // A second try takes twice the draws, so do not offer a third.
+    let adapt = if failed > 0 && !a.made.local { "<p class=\"picks\"><button type=\"button\" class=\"quiet\" data-act=\"adapt\">Try steps that adapt</button> <span class=\"note\">These shrink only in tight corners, so they reach what was missed. They move slowly there, so this takes four times the draws and may still come up short.</span></p>" } else { "" }
+    let again = if good || a.made.quick || a.made.target >= 0.98 { "" } else { "<p class=\"picks\"><button type=\"button\" class=\"quiet\" data-act=\"careful\">Try again, more carefully</button> <span class=\"note\">Smaller steps, and twice as many. This changes the settings.</span></p>" }
+    let ease = if good || a.made.quick || a.easier.len() > 0 || a.observed == 0 { "" } else { "<p class=\"picks\"><button type=\"button\" class=\"quiet\" data-act=\"ease\">Look for an easier form</button> <span class=\"note\">Tries each prior with and without <code>noncentered</code>, and sums out whole numbers, in short runs. It rewrites your model only if that helps, and the answer means the same.</span></p>" }
+    let eased = if a.easier.len() == 0 { "" } else { "<p class=\"note\">The model was rewritten into an easier form: ${escape(a.easier)}. It describes the same thing.</p>" }
+    a.easier = ""
+    if a.focus >= width { a.focus = 0 }
+    if a.against >= width || a.against == a.focus { a.against = if a.focus == 0 && width > 1 { 1 } else { 0 } }
+    a.recut()
+    if a.fit_site >= std.num.min(a.sites.len(), ppl.FITTED) { a.fit_site = 0 }
+    let forecast = lab.checks.predicted(a.sites, a.predictions)
+    a.predicted = forecast.len() > 0
+    if a.stage == 1 { a.tab = 0 }
+    a.running = false
+    a.stale = false
+    a.good = good
+    a.took = "$seconds, ${if a.made.quick { "approximate" } else if failed == 0 { "none diverged" } else { "$failed diverged" }}"
+    a.stage = 2
+    // Good news leads to the check, because sound numbers from a poor model still mislead. Bad news stays with the cures.
+    a.step = if !good { FIT } else if a.has(2) { CHECK } else { RESULTS }
+    if step_of(a.tab) != a.step { a.tab = match a.step { FIT => 5, CHECK => 2, _ => 0 } }
+    a.wiped = false
+    a.round = 0
+    a.guess = NONE
+    if !a.has(a.tab) { a.tab = 0 }
+    a.weigh_up()
+    let after = "<section id=\"detail\" data-pane=\"1\">${a.detail()}</section><div data-pane=\"2\"><section id=\"verdicts\" class=\"check\">${a.verdicts()}</section><section id=\"lineup\"></section><section id=\"fitted\">${a.fitted()}</section><section id=\"honest\"></section><section id=\"unseen\"></section><section id=\"recovery\"></section></div><div data-pane=\"3\">$forecast</div><div id=\"priors\" data-pane=\"4\"></div><div id=\"sampler\" data-pane=\"5\"></div><div id=\"explore\" data-pane=\"6\"></div><div id=\"money\" data-pane=\"7\"></div>"
+    a.judge()
+    a.remember(draws, if broken || undefined.len() > 0 { std.f64.NAN } else { worst }, if undefined.len() > 0 { std.f64.NAN } else { least })
+    let p = a.made
+    let how = "Warm-up ${p.warmup}, target acceptance ${p.target}, longest path ${p.depth}, seed ${p.seed}${if p.micro { ", sampled with MAMS" } else { "" }}${if p.local { ", steps that adapt" } else { "" }}${if p.scaling == 1 { ", parameters scaled together" } else if a.turned > 0 { ", parameters scaled together in ${a.turned} of ${p.chains} chains" } else { "" }}."
+    if p.quick { how = "Approximate, by Pathfinder, seed ${p.seed}. Pareto k ${std.text.fmt_f64_fixed(a.reach, 2)}, which should be below 0.7." }
+    let fewer = if p.draws < a.wanted { " Draws were cut to ${p.draws} for each chain so that they fit in memory." } else { "" }
+    a.send("html", "#result", "<div class=\"verdict\" data-state=\"$state\"><h2>$verdict</h2><p>$advice</p>$eased$full$ease$again$adapt${takeaway()}</div><p class=\"note\">$draws draws from $chains chains in <strong>$seconds</strong>, using ${a.gradients} gradients. $how${a.tally()}$fewer$slow</p><div id=\"result-tabs\" class=\"tabs\" role=\"group\" aria-label=\"Parts of the result\">${a.parts()}</div><div id=\"panes\" data-tab=\"${a.tab}\"><div data-pane=\"0\"><div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Posterior summary\"><table><thead><tr><th scope=\"col\">Quantity</th><th scope=\"col\">Posterior</th><th scope=\"col\">Mean</th><th scope=\"col\">SD</th><th scope=\"col\">94% interval</th><th scope=\"col\">Chains</th><th scope=\"col\">Effective draws</th><th scope=\"col\">R-hat</th></tr></thead><tbody>$rows</tbody></table></div>$more</div>$after</div>")
+    a.send("@data-stale", "#result", "false")
+    a.fill(a.tab)
+    if a.observed > 0 { a.send("priors", "", "") }
+    a.send("text", "#status", "Done.")
+    a.send("text", "#live", "$verdict Fitted in $seconds.")
+    a.strands = []
+    a.checks = []
+    a.predictions = []
+    a.turn(if a.step == FIT { 2 } else { 0 })
+    a.redraw()
+    a.chart()
+    a.note_visit()
+    a.steer()
+}
+
+/// Where each quantity goes in the table of results: 1 in the order of the model, 2 below those, and 0 nowhere. A long list
+/// puts single numbers above the groups, because they are usually the answer.
+priv fn places(labels: [str]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled<u8>(labels.len(), 1)
+    if labels.len() <= SHOWN { return out }
+    let left = SHOWN
+    for round in 1..3u8 {
+        for j in 0..labels.len() {
+            if std.text.contains(labels[j], "[") != (round == 2) { continue }
+            out[j] = if left > 0 { round } else { 0 }
+            if left > 0 { left -= 1 }
+        }
+    }
+    out
+}

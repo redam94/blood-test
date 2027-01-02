@@ -1,0 +1,346 @@
+/// Writes a first model for a table nobody has modelled yet.
+namespace lab.app
+
+@derive(Copy, Eq)
+priv enum Role {
+    Leave,
+    Predictor,
+    Group,
+    /// A smooth curve along the column.
+    Curve,
+    /// A level that moves a little from each value to the next.
+    Drift,
+    /// An effect that carries over to later rows.
+    Carry,
+    /// A straight line whose slope differs from group to group.
+    Varied,
+}
+
+/// What the outcome is like, which decides how it is drawn.
+const MEASURED: u64 = 0
+const WILD: u64 = 1
+const POSITIVE: u64 = 2
+const COUNTED: u64 = 3
+const YES_NO: u64 = 4
+const RATED: u64 = 5
+
+const MAX_PREDICTORS: u64 = 30
+/// Fewer groups than this say too little about how much groups differ, so that is not estimated.
+const FEW: u64 = 6
+
+/// The likely outcome, and what the other columns might be for.
+priv fn guess(t: ppl.Table) -> (u64, Vec<Role>) {
+    let n = t.columns.len()
+    let outcome: u64 = 0
+    // The name most like an outcome wins, and otherwise the last column of numbers.
+    let names = ["y", "outcome", "target", "response", "sales", "sold", "revenue", "visits", "orders", "score", "count"]
+    let best = names.len() + 1
+    for i in 0..n {
+        let s = sort_of(t.columns[i])
+        if s == .Words || s == .Empty || !varies(t.columns[i]) || numbered(t.columns[i]) { continue }
+        let rank = names.len()
+        let own = t.columns[i].name.lower()
+        for k in 0..names.len() {
+            for word in std.text.split(own, "_") {
+                if own == names[k] || (k > 0 && word == names[k]) { rank = std.num.min(rank, k) }
+            }
+        }
+        if rank < best || (rank == best && rank == names.len()) {
+            best = rank
+            outcome = i
+        }
+    }
+    let roles: Vec<Role> = []
+    let groups: u64 = 0
+    let used: u64 = 0
+    for i in 0..n {
+        let c = t.columns[i]
+        let role: Role = .Leave
+        if i != outcome {
+            if sort_of(c) == .Words {
+                if can_group(c, t.rows) && groups < 2 {
+                    role = .Group
+                    groups += 1
+                }
+            } else if varies(c) && !numbered(c) && used < 8 {
+                role = .Predictor
+                used += 1
+            }
+        }
+        roles.push(role)
+    }
+    (outcome, roles)
+}
+
+priv fn varies(c: ppl.Column) -> bool {
+    let (_, sd) = mean_sd(c.numbers)
+    sd > 0.0
+}
+
+/// Whether a column only numbers the rows, as an id does.
+priv fn numbered(c: ppl.Column) -> bool {
+    let name = c.name.lower()
+    if name != "id" && name != "row" && name != "index" && !name.ends_with("_id") { return false }
+    true
+}
+
+/// Whether a column splits the rows into groups that repeat, with none left out.
+priv fn can_group(c: ppl.Column, rows: u64) -> bool {
+    let (names, _, _) = levels(c)
+    for s in names {
+        if s.trim().len() == 0 { return false }
+    }
+    c.gaps.len() == 0 && names.len() >= 2 && names.len() <= MAX_LEVELS && 2 * names.len() <= rows
+}
+
+/// Two significant figures, written so that the language can read it.
+priv fn round(x: f64) -> str {
+    if x == 0.0 || !std.f64.is_finite(x) { return "0" }
+    let power = std.f64.floor(std.f64.log10(std.f64.abs(x)))
+    let places = std.f64.clamp(1.0 - power, 0.0, 12.0).to_u64()
+    let unit = std.f64.pow(10.0, power - 1.0)
+    let s = std.text.fmt_f64_fixed(std.f64.round(x / unit) * unit, places)
+    if !std.text.contains(s, ".") { return s }
+    while s.ends_with("0") { s = s[0..s.len() - 1].clone() }
+    if s.ends_with(".") { s[0..s.len() - 1].clone() } else { s }
+}
+
+/// A new name that is not a column's.
+priv fn fresh(t: ppl.Table, want: str) -> str {
+    let name = want.clone()
+    loop {
+        let taken = false
+        for c in t.columns { taken = taken || c.name == name }
+        if !taken { return name }
+        name.push("_")
+    }
+}
+
+/// The kind of outcome a column most likely is.
+priv fn usual(t: ppl.Table, outcome: u64) -> u64 {
+    if outcome >= t.columns.len() { return MEASURED }
+    let sort = sort_of(t.columns[outcome])
+    if sort == .YesNo { return YES_NO }
+    if sort == .Count && mean_sd(t.columns[outcome].numbers).0 <= 1000.0 { return COUNTED }
+    MEASURED
+}
+
+/// Whether a column's values allow this kind.
+priv fn suits(c: ppl.Column, kind: u64) -> bool {
+    let sort = sort_of(c)
+    if sort == .Words || sort == .Empty { return false }
+    let (low, high) = (std.f64.INFINITY, -std.f64.INFINITY)
+    for x in c.numbers {
+        if std.f64.is_nan(x) { continue }
+        low = std.f64.min(low, x)
+        high = std.f64.max(high, x)
+    }
+    match kind {
+        POSITIVE => low > 0.0,
+        COUNTED => sort == .Count || sort == .YesNo,
+        YES_NO => sort == .YesNo,
+        RATED => sort == .Count && low >= 1.0 && high >= 3.0 && high <= 10.0,
+        _ => true,
+    }
+}
+
+/// Whether there is a level for each of a column's values, few enough to estimate.
+priv fn can_curve(c: ppl.Column) -> bool {
+    if c.numbers.len() == 0 || c.gaps.len() > 0 { return false }
+    let (names, _, _) = levels(c)
+    names.len() >= 5 && names.len() <= 300
+}
+
+/// Whether the form can offer a role for a column.
+pub fn App.offers(a: App, i: u64, role: Role) -> bool {
+    let c = a.table.columns[i]
+    let numeric = c.numbers.len() > 0 && varies(c)
+    match role {
+        .Leave => true,
+        .Predictor => numeric,
+        .Group => can_group(c, a.table.rows),
+        .Curve => numeric && can_curve(c),
+        .Drift => numeric && can_curve(c),
+        .Carry => numeric && c.gaps.len() == 0,
+        .Varied => numeric && c.gaps.len() == 0 && a.first_group() < a.table.columns.len(),
+    }
+}
+
+/// The first column chosen as a group, or one past the last.
+priv fn App.first_group(a: App) -> u64 {
+    for i in 0..std.num.min(a.roles.len(), a.table.columns.len()) { if i != a.outcome && a.roles[i] == .Group && can_group(a.table.columns[i], a.table.rows) { return i } }
+    a.table.columns.len()
+}
+
+/// The model the form describes.
+pub fn App.compose(a: App) -> str {
+    let kind = if a.outcome < a.table.columns.len() && suits(a.table.columns[a.outcome], a.likely) { a.likely } else { usual(a.table, a.outcome) }
+    compose(a.table, a.outcome, a.roles, kind, match a.sure { 0 => 0.3, 1 => 1.0, _ => 2.5 })
+}
+
+/// Whether the form has asked for something that takes smaller steps to sample well.
+pub fn App.delicate(a: App) -> bool {
+    for i in 0..std.num.min(a.roles.len(), a.table.columns.len()) {
+        if i != a.outcome && (a.roles[i] == .Curve || a.roles[i] == .Drift || a.roles[i] == .Varied) { return true }
+    }
+    false
+}
+
+/// Write the model, and settle on steps that suit it unless someone has chosen their own.
+pub fn App.author(mut a: App) {
+    a.written = a.compose()
+    let p = a.plan
+    let small = a.delicate()
+    let (from, to): ((u64, u64, f64), (u64, u64, f64)) = if small { ((500, 1000, 0.9), (1000, 2000, 0.98)) } else { ((1000, 2000, 0.98), (500, 1000, 0.9)) }
+    if p.warmup == from.0 && p.draws == from.1 && p.target == from.2 {
+        a.plan.set(1, to.0.to_f64())
+        a.plan.set(2, to.1.to_f64())
+        a.plan.set(3, to.2)
+        a.settle()
+    }
+}
+
+pub fn suggest(t: ppl.Table, outcome: u64, roles: [Role]) -> str { compose(t, outcome, roles, usual(t, outcome), 1.0) }
+
+/// Write a model. `reach` stretches the priors of the effects.
+priv fn compose(t: ppl.Table, outcome: u64, roles: [Role], kind: u64, reach: f64) -> str {
+    if outcome >= t.columns.len() { return "" }
+    let y = t.columns[outcome]
+    let sort = sort_of(y)
+    if sort == .Words || sort == .Empty { return "# ${y.name} isn't a column of numbers, so pick another outcome.\n" }
+    let logged = kind == POSITIVE
+    let (mean, spread) = if logged {
+        let logs: Vec<f64> = []
+        for x in y.numbers { logs.push(if std.f64.is_nan(x) { x } else { std.f64.ln(x) }) }
+        mean_sd(logs)
+    } else { mean_sd(y.numbers) }
+    let sd = if spread > 0.0 { spread } else { 1.0 }
+    let normal = kind <= POSITIVE
+    let priors = ""
+    let terms: Vec<str> = []
+    let first = if normal { "normal(${round(mean)}, ${round(2.5 * sd)})" } else if kind == COUNTED { "normal(${round(std.f64.ln(mean + 0.5))}, 1)" } else { "normal(0, 1.5)" }
+    // A few groups get a level each in place of a shared start, which they would only trade off against.
+    let own: u64 = t.columns.len()
+    for i in 0..std.num.min(t.columns.len(), roles.len()) {
+        if kind == RATED || own < t.columns.len() || i == outcome || roles[i] != .Group || !can_group(t.columns[i], t.rows) { continue }
+        let (names, _, _) = levels(t.columns[i])
+        if names.len() < FEW { own = i }
+    }
+    if own < t.columns.len() {
+        let c = t.columns[own]
+        let level = fresh(t, "${c.name}_level")
+        priors.push("$level[${c.name}] ~ $first\n")
+        terms.push("$level[${c.name}]")
+    } else if kind != RATED {
+        let start = fresh(t, "start")
+        priors.push("$start ~ $first\n")
+        terms.push(start)
+    }
+    let group = t.columns.len()
+    for i in 0..std.num.min(t.columns.len(), roles.len()) { if group == t.columns.len() && i != outcome && roles[i] == .Group && can_group(t.columns[i], t.rows) { group = i } }
+    let unit = if normal { sd } else { 1.0 }
+    let scale = if normal { round(sd * reach) } else { round(reach) }
+    let small = round(0.3 * unit * reach)
+    let fills = ""
+    let used: u64 = 0
+    for i in 0..std.num.min(t.columns.len(), roles.len()) {
+        let c = t.columns[i]
+        let role = roles[i]
+        if i == outcome || i == own || role == .Leave { continue }
+        if role == .Group {
+            if !can_group(c, t.rows) { continue }
+            let shift = fresh(t, "${c.name}_shift")
+            let by = fresh(t, "${c.name}_spread")
+            priors.push("$by ~ half_normal($scale)\n$shift[${c.name}] ~ normal(0, $by) noncentered\n")
+            terms.push("$shift[${c.name}]")
+            continue
+        }
+        if c.numbers.len() == 0 || !varies(c) || used >= MAX_PREDICTORS { continue }
+        used += 1
+        if (role == .Curve || role == .Drift) && can_curve(c) {
+            if role == .Curve {
+                let (low, high) = ends(c.numbers)
+                let (curve, height, width) = (fresh(t, "${c.name}_curve"), fresh(t, "${c.name}_height"), fresh(t, "${c.name}_width"))
+                priors.push("$height ~ half_normal($scale)\n$width ~ lognormal(${round(std.f64.ln(0.13 * (high - low)))}, 0.4)\n$curve[${c.name}] ~ fast_gp($height, $width)\n")
+                terms.push("$curve[${c.name}]")
+            } else {
+                let (drift, step) = (fresh(t, "${c.name}_drift"), fresh(t, "${c.name}_step"))
+                priors.push("$step ~ half_normal($small)\n$drift[${c.name}] ~ random_walk($step) noncentered\n")
+                terms.push("$drift[${c.name}]")
+            }
+            continue
+        }
+        let effect = fresh(t, "${c.name}_effect")
+        priors.push("$effect ~ normal(0, $scale)\n")
+        let z = if sort_of(c) == .YesNo && c.gaps.len() == 0 { c.name.clone() } else { "standardize(${c.name})" }
+        if role == .Carry && c.gaps.len() == 0 {
+            let carry = fresh(t, "${c.name}_carry")
+            priors.push("$carry ~ beta(2, 2)\n")
+            // Several series, one after another or side by side, each start with nothing carried over.
+            let apart = if t.series_by() is .Some(g) { ", ${t.columns[g].name}" } else { "" }
+            z = "standardize(adstock(${c.name}, $carry$apart))"
+        }
+        if role == .Varied && c.gaps.len() == 0 && group < t.columns.len() {
+            let g = t.columns[group].name.clone()
+            let (by, spread) = (fresh(t, "${c.name}_by_$g"), fresh(t, "${c.name}_varies"))
+            priors.push("$spread ~ half_normal($small)\n$by[$g] ~ normal(0, $spread) noncentered\n")
+            terms.push("($effect + $by[$g]) * $z")
+        } else {
+            terms.push("$effect * $z")
+        }
+        if c.gaps.len() > 0 {
+            let (m, s) = mean_sd(c.numbers)
+            fills.push("${c.name} ~ normal(${round(m)}, ${round(s)})\n")
+        }
+    }
+    let center = fresh(t, "center")
+    let (extra, last) = if normal {
+        let noise = fresh(t, "noise")
+        let how = match kind { WILD => "student_t(4, $center, $noise)", POSITIVE => "lognormal($center, $noise)", _ => "normal($center, $noise)" }
+        ("$noise ~ half_normal(${round(sd)})\n", "${y.name} ~ $how")
+    } else if kind == COUNTED {
+        let shape = fresh(t, "shape")
+        ("$shape ~ gamma(2, 0.1)\n", "${y.name} ~ neg_binomial(exp($center), $shape)")
+    } else if kind == RATED {
+        let top: f64 = 0.0
+        for x in y.numbers { if x > top { top = x } }
+        let cuts = fresh(t, "cuts")
+        ("$cuts[${std.text.fmt_f64_fixed(top - 1.0, 0)}] ~ ordered(normal(0, 2))\n", "${y.name} ~ ordered_logistic($center, $cuts)")
+    } else {
+        ("", "${y.name} ~ bernoulli_logit($center)")
+    }
+    let blanks = if fills.len() > 0 { "\n# Blank cells are filled in from here.\n$fills" } else { "" }
+    let sum = if terms.len() == 0 { "0" } else { std.text.join(terms, " + ") }
+    "# A first model, written from your columns. Change anything.\n$priors$extra$blanks\n$center = $sum\n$last\n"
+}
+
+/// The form that writes a model: what to explain, what it is like, and what each column might do.
+pub fn App.builder(a: App) -> str {
+    let n = a.table.columns.len()
+    if n == 0 { return "<p class=\"note\">Add some data first, and the form will ask about its columns.</p><p class=\"picks\"><button type=\"button\" class=\"quiet\" data-act=\"go\" data-n=\"0\">Go to the data</button></p>" }
+    let outcomes = ""
+    let rows = ""
+    let group = a.first_group()
+    let by = if group < n { escape(a.table.columns[group].name) } else { "" }
+    for i in 0..n {
+        let c = a.table.columns[i]
+        let words = c.numbers.len() == 0
+        if !words { outcomes.push(option(i, c.name, a.outcome == i)) }
+        if i == a.outcome || i >= 40 { continue }
+        let choices = ""
+        for (k, role, says) in [(0u64, Role.Leave, "nothing, leave it out"), (1u64, Role.Predictor, "a steady effect"), (6u64, Role.Varied, "a steady effect that differs by $by"), (3u64, Role.Curve, "a smooth curve"), (4u64, Role.Drift, "a level that drifts along it"), (5u64, Role.Carry, "an effect that carries over to later rows"), (2u64, Role.Group, "a level for each one")] {
+            if a.offers(i, role) || a.roles[i] == role { choices.push("<option value=\"$k\"${if a.roles[i] == role { " selected" } else { "" }}>$says</option>") }
+        }
+        rows.push("<li data-use=\"${if a.roles[i] == .Leave { "0" } else { "1" }}\"><label for=\"role$i\"><code>${escape(c.name)}</code></label><select id=\"role$i\" data-act=\"role\" data-n=\"$i\">$choices</select></li>")
+    }
+    if outcomes.len() == 0 { return "<p class=\"note\">None of these columns is all numbers, so there is nothing to explain yet.</p>" }
+    let kinds = ""
+    let y = a.table.columns[a.outcome]
+    let kind = if suits(y, a.likely) { a.likely } else { usual(a.table, a.outcome) }
+    for (k, says) in [(MEASURED, "a measurement"), (WILD, "a measurement with odd values"), (POSITIVE, "an amount above zero, with a long tail"), (COUNTED, "a count"), (YES_NO, "yes or no"), (RATED, "a rating from 1 up")] { if suits(y, k) { kinds.push("<option value=\"$k\"${if k == kind { " selected" } else { "" }}>$says</option>") } }
+    let sizes = ""
+    for (k, says) in [(0u64, "small"), (1u64, "moderate"), (2u64, "possibly large")] { sizes.push("<option value=\"$k\"${if a.sure == k { " selected" } else { "" }}>$says</option>") }
+    let same = a.mine && a.written.len() > 0 && a.written == a.model
+    let state = if same { "<p class=\"note\" role=\"status\">The code and the graph follow your answers.${if a.delicate() { " Curves, drifts and effects that differ by group are harder to sample, so the fit takes smaller steps and more of them." } else { "" }}</p>" } else { "<p class=\"note\" role=\"status\">The model on the page wasn't written by this form, or has been changed since. Writing a new one replaces it.</p><p class=\"picks\"><button type=\"button\" class=\"quiet\" data-act=\"write\">Write this model</button></p>" }
+    "<div class=\"ask\"><label for=\"outcome\">What do you want to explain?</label><select id=\"outcome\" data-act=\"outcome\">$outcomes</select></div><div class=\"ask\"><label for=\"likely\">What is it like?</label><select id=\"likely\" data-act=\"likely\">$kinds</select></div><h3>What might each column do to it?</h3><ul class=\"roles\">$rows</ul><div class=\"ask\"><label for=\"sure\">Before seeing the data, effects are likely</label><select id=\"sure\" data-act=\"sure\">$sizes</select></div>$state"
+}

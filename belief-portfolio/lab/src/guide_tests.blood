@@ -1,0 +1,38 @@
+namespace lab.guide
+
+priv fn words_in(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for i in 0..=code.len() {
+        let c = if i < code.len() { code[i..i + 1].clone() } else { " ".clone() }
+        if std.text.contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789", c) { word.push(c) } else {
+            if word.len() > 0 && !std.text.contains("0123456789", word[0..1]) { out.push(word.clone()) }
+            word = ""
+        }
+    }
+    out
+}
+
+test "every example is explained, in names it has" {
+    let (guides, examples) = (all(), lab.examples.all())
+    assert guides.len() == examples.len()
+    let bad = ""
+    for i in 0..guides.len() {
+        let (g, e) = (guides[i].clone(), examples[i].clone())
+        let Option.Some(new) = g.changed(e.model) else {
+            bad.push("${e.name}: a piece to replace is missing or there twice; ")
+            continue
+        }
+        let known = "${e.model} $new ${e.data} ${e.tables} corr row"
+        for text in [g.question, g.how, g.read, g.why, g.change] {
+            let parts = std.text.split(text, "`")
+            assert parts.len() % 2 == 1
+            for k in 0..parts.len() { if k % 2 == 1 { for w in words_in(parts[k]) { if !std.text.contains(known, w) { bad.push("${e.name}: $w; ") } } } }
+        }
+        let was = ppl.compile(e.model, e.together())?
+        let now = ppl.compile(new, e.together())?
+        for k in g.keys { if !was.labels.contains(k) && !now.labels.contains(k) { bad.push("${e.name}: no $k; ") } }
+        for k in [g.hill.0, g.hill.1] { if !was.labels.contains(k) { bad.push("${e.name}: no hill of $k; ") } }
+    }
+    assert bad == ""
+}

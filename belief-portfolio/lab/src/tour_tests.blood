@@ -1,0 +1,89 @@
+namespace lab.tour
+
+priv fn sent(t: Tour, op: str, target: str) -> str {
+    let out = ""
+    for p in t.patches { if p.op == op && p.target == target { out = p.value.clone() } }
+    out
+}
+
+/// Fit a lesson's model the way the page does, prior and all.
+priv fn taught(mut t: Tour, i: u64, model: str) -> str fails { ppl.Bad } {
+    let data = t.lessons[i].data.clone()
+    assert t.edit(i, model)
+    t.begin(i, model)
+    for seed in 1..=CHAINS {
+        let m = ppl.compile(model, data)?
+        if ppl.nuts.run(mut m, ppl.nuts.Settings { seed: seed * 7919 }) is .Some(r) { t.chain(r.draws, r.checks, r.predictions, r.fits, r.lost, r.capped, r.gradients, r.records, r.reach) }
+    }
+    let p = ppl.compile_prior(model, data)?
+    if ppl.nuts.run(mut p, ppl.nuts.Settings { seed: 977 * 7919, target: 0.95 }) is .Some(r) { t.priors(r.draws) }
+    t.finish(i, 9.0)
+    sent(t, "html", "#out$i")
+}
+
+@timeout(ms: 120000)
+test "every lesson and every change it offers reads, fits and is judged as the tutorial says" {
+    let t = Tour.new(true)
+    for i in 0..t.lessons.len() {
+        let lesson = t.lessons[i].clone()
+        assert sent(t, "text", "#trouble$i") == "" && std.text.contains(sent(t, "html", "#ink$i"), "<i class=\"d\">")
+        let models: Vec<str> = [lesson.model.clone()]
+        for c in lesson.changes { models.push(c.model.clone()) }
+        for k in 0..models.len() {
+            let html = taught(mut t, i, models[k])?
+            // The last lesson opens with a fit that fails, and its change puts it right.
+            let good = i != 4 || k == 1
+            if std.text.contains(html, "The sampler checks pass.") != good { let _ = dbg("${lesson.name} $k: ${html[0..220]}") }
+            assert std.text.contains(html, "The sampler checks pass.") == good && std.text.contains(html, "class=\"twin\"")
+            assert !std.text.contains(html, "NaN") && !std.text.contains(html, "n/a")
+            if i != 3 { assert std.text.contains(html, "<figure") || std.text.contains(html, "class=\"levels\"") }
+        }
+    }
+}
+
+test "everything in the table of the language works" {
+    for f in lab.lessons.forms() {
+        let r = ppl.review(f.whole, lab.lessons.hill_data())
+        if r.flaws.len() > 0 { let _ = dbg("${f.code}: ${r.flaws[0].message}") }
+        let m = ppl.compile(f.whole, lab.lessons.hill_data())?
+        assert m.observed == 1
+        // What is shown is in the model that was tried.
+        if !std.text.contains(f.whole, f.code) { let _ = dbg(f.code.clone()) }
+        assert std.text.contains(f.whole, f.code)
+    }
+}
+
+test "a change is typed in, and can be taken back" {
+    let t = Tour.new(true)
+    t.change(1, 0)
+    let model = sent(t, "type", "#model1")
+    assert model == t.lessons[1].changes[0].model
+    assert t.edit(1, model)
+    assert std.text.contains(sent(t, "html", "#tries1"), "data-try=\"0\" aria-pressed=\"true\"") && std.text.contains(sent(t, "html", "#tries1"), "Start over")
+    t.change(1, 99)
+    assert sent(t, "type", "#model1") == t.lessons[1].model
+    // Mistakes are named, an empty model is not replaced, and a lesson that isn't there is passed over.
+    assert !t.edit(1, "typical ~ normel(1, 2)") && std.text.contains(sent(t, "text", "#trouble1"), "normel")
+    assert !t.edit(1, " ") && std.text.contains(sent(t, "text", "#trouble1"), "start over")
+    assert !t.edit(9, "x")
+    t.change(9, 0)
+    t.begin(9, "x")
+    t.finish(9, 1.0)
+}
+
+test "the sampler's path lands on its own draws" {
+    let .Some(b) = lab.bowl.new(lab.lessons.HILL, lab.lessons.hill_data(), false) else { assert false }
+    assert b.names == ["typical", "per_ad"] && b.stops.len() == 60 && b.kept() == 1
+    // The path leaves out where it set off from, and the first draw is one leap away.
+    assert b.stops[0] == 0
+    let steps = 0u64
+    while b.frame(0.05, 800.0, 500.0) && steps < 5000 { steps += 1 }
+    assert steps < 5000 && b.kept() == 1000 && b.painter.words.len() > 10000 && b.painter.words.len() % 5 == 0
+    b.again()
+    assert b.kept() == 1 && b.moving()
+    // The slope is the slope: it matches a small step either way.
+    let (at, lp, slope) = b.here()
+    let g: Vec<f64> = [0.0, 0.0]
+    let up = b.model.graph.gradient([at[0] + 0.0001, at[1]], mut g)
+    assert std.f64.abs((up - lp) / 0.0001 - slope[0]) < 0.001 * (1.0 + std.f64.abs(slope[0]))
+}

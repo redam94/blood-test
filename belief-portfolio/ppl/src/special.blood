@@ -1,0 +1,63 @@
+/// Special functions the standard library does not have.
+namespace ppl.special
+
+pub const LN_SQRT_2PI: f64 = 0.9189385332046727
+const LARGE: f64 = 9.0
+
+/// Log of the gamma function for x > 0. Infinite elsewhere.
+pub fn lgamma(x: f64) -> f64 {
+    if !(x > 0.0) { return std.f64.INFINITY }
+    let z = x
+    let shift: f64 = 1.0
+    while z < LARGE {
+        shift *= z
+        z += 1.0
+    }
+    let r = 1.0 / z
+    let s = r * r
+    let series = r * (1.0 / 12.0 - s * (1.0 / 360.0 - s * (1.0 / 1260.0 - s * (1.0 / 1680.0 - s * (1.0 / 1188.0 - s * 691.0 / 360360.0)))))
+    (z - 0.5) * std.f64.ln(z) - z + LN_SQRT_2PI + series - std.f64.ln(shift)
+}
+
+/// Derivative of `lgamma` for x > 0.
+pub fn digamma(x: f64) -> f64 {
+    if !(x > 0.0) { return std.f64.NAN }
+    let z = x
+    let shift: f64 = 0.0
+    while z < LARGE {
+        shift += 1.0 / z
+        z += 1.0
+    }
+    let s = 1.0 / (z * z)
+    let series = s * (1.0 / 12.0 - s * (1.0 / 120.0 - s * (1.0 / 252.0 - s * (1.0 / 240.0 - s * (1.0 / 132.0 - s * 691.0 / 32760.0)))))
+    std.f64.ln(z) - 0.5 / z - series - shift
+}
+
+/// ln(1 + exp(x)) without overflow.
+@inline
+pub fn softplus(x: f64) -> f64 { std.f64.max(x, 0.0) + std.f64.log1p(std.f64.exp(-std.f64.abs(x))) }
+
+@inline
+pub fn logistic(x: f64) -> f64 { 1.0 / (1.0 + std.f64.exp(-x)) }
+
+pub fn log_add(a: f64, b: f64) -> f64 {
+    if a == -std.f64.INFINITY { return b }
+    if b == -std.f64.INFINITY { return a }
+    let top = std.f64.max(a, b)
+    top + std.f64.log1p(std.f64.exp(std.f64.min(a, b) - top))
+}
+
+/// Inverse of the standard normal distribution function, by Acklam's rational approximation.
+pub fn probit(p: f64) -> f64 {
+    let low = 0.02425
+    if p > 1.0 - low { return -probit(1.0 - p) }
+    if p < low {
+        let q = std.f64.sqrt(-2.0 * std.f64.ln(p))
+        let top = ((((-0.007784894002430293 * q - 0.3223964580411365) * q - 2.400758277161838) * q - 2.549732539343734) * q + 4.374664141464968) * q + 2.938163982698783
+        return top / ((((0.007784695709041462 * q + 0.3224671290700398) * q + 2.445134137142996) * q + 3.754408661907416) * q + 1.0)
+    }
+    let q = p - 0.5
+    let r = q * q
+    let top = (((((-39.69683028665376 * r + 220.9460984245205) * r - 275.9285104469687) * r + 138.357751867269) * r - 30.66479806614716) * r + 2.506628277459239) * q
+    top / (((((-54.47609879822406 * r + 161.5858368580409) * r - 155.6989798598866) * r + 66.80131188771972) * r - 13.28068155288572) * r + 1.0)
+}

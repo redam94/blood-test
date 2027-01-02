@@ -1,0 +1,246 @@
+/// Where should the money go?
+///
+/// Every channel gets a dial that multiplies what was spent on it, and the model says what the outcome would have been. The
+/// best split is the one with the highest average over the posterior, so what the fit is unsure of counts as it should.
+namespace ppl
+
+/// Draws to average over, for the plan and for the curves.
+const BACKED: u64 = 200
+const DRAWN: u64 = 80
+/// Points on each curve, from nothing to twice the spend.
+pub const CURVE: u64 = 13
+const TWICE: f64 = 2.0
+const TRIES: u64 = 80
+
+pub struct Budget {
+    m: Model
+    /// Where the fit has been, then room for one dial for each channel.
+    places: Vec<Vec<f64>>
+    grad: Vec<f64>
+    size: u64
+    channels: u64
+    /// Each channel's share of what was spent.
+    pub shares: Vec<f64>
+    seed: u64
+}
+
+pub struct Spend {
+    /// What to multiply each channel's spend by.
+    pub dials: Vec<f64>
+    /// The outcome's total as things were, and how much the plan adds to it: on average, and the ends of the 94% range.
+    pub before: f64
+    pub gain: f64
+    pub low: f64
+    pub high: f64
+    /// The chance that the plan is an improvement.
+    pub sure: f64
+    /// What the next bit of spend brings for each unit of it: as things were, and under the plan.
+    pub now: Vec<f64>
+    pub then: Vec<f64>
+}
+
+priv fn word(src: str, t: Token) -> str { src[t.at..t.end] }
+
+/// What the outcome `name` is expected to be, written in the model's own language. Nothing if there is no saying.
+pub fn expected(src: str, name: str) -> Option<str> {
+    let read = try { Option.Some<Vec<Token>>(lex(src)?) } catch { Bad { .. } => Option.None<Vec<Token>> }
+    let .Some(ts) = read else { return .None }
+    let start: u64 = 0
+    while ts[start].kind != .End {
+        let end = start
+        while ts[end].kind != .Line && ts[end].kind != .End { end += 1 }
+        let wave = start
+        while wave < end && !marks(ts[wave], 126) { wave += 1 }
+        if wave + 3 < end && wave > start && src[ts[start].at..ts[wave].at].trim() == name && marks(ts[wave + 2], 40) && marks(ts[end - 1], 41) {
+            let args: Vec<str> = []
+            let depth: u64 = 0
+            let from = wave + 3
+            for k in wave + 3..end {
+                if (marks(ts[k], 44) && depth == 0) || k == end - 1 {
+                    args.push(src[ts[from].at..ts[k].at].trim().clone())
+                    from = k + 1
+                }
+                if marks(ts[k], 40) || marks(ts[k], 91) { depth += 1 }
+                if (marks(ts[k], 41) || marks(ts[k], 93)) && depth > 0 { depth -= 1 }
+            }
+            let kind = word(src, ts[wave + 1])
+            let logged = wave - start == 4 && word(src, ts[start]) == "log" && marks(ts[start + 1], 40)
+            if wave - start != 1 && !logged { return .None }
+            if (kind == "normal" && logged) || (kind == "lognormal" && !logged) { return if args.len() == 2 { .Some("exp((${args[0]}) + (${args[1]})^2 / 2)") } else { .None } }
+            if logged { return .None }
+            if (kind == "normal" || kind == "poisson" || kind == "neg_binomial" || kind == "bernoulli" || kind == "laplace" || kind == "logistic") && args.len() > 0 { return .Some("(${args[0]})") }
+            if kind == "student_t" && args.len() == 3 { return .Some("(${args[1]})") }
+            if kind == "poisson_log" && args.len() == 1 { return .Some("exp(${args[0]})") }
+            return .None
+        }
+        start = if ts[end].kind == .End { end } else { end + 1 }
+    }
+    .None
+}
+
+/// Fit the model with one chain and get ready to plan. Fails with the reason when it can't be done.
+pub fn budget(src: str, csv: str, name: str, channels: [str], plan: ppl.nuts.Settings) -> Option<Budget> fails { Bad } {
+    let .Some(mean) = expected(src, name) else { fail bad_plan("The lab can't tell what $name is expected to be from its line.") }
+    let m = compile(src, csv)?
+    if m.graph.held.len() > 0 { fail bad_plan("The model has discrete parameters that are sampled, and a plan can't be drawn from those yet.") }
+    let more = ""
+    let sets = ""
+    for i in 0..channels.len() {
+        more.push("zz_dial_$i ~ normal(1, 1)\n")
+        sets.push("${channels[i]} = ${channels[i]} * zz_dial_$i, ")
+    }
+    let wide = compile("$src\n${more}zz_total = sum(do($sets$mean))\nlog_density(zz_total)\n", csv)?
+    let (table, _) = unpack(csv)?
+    let shares: Vec<f64> = []
+    let all: f64 = 0.0
+    for c in channels {
+        let sum: f64 = 0.0
+        for k in table.columns { if k.name == c { for x in k.numbers { sum += x } } }
+        if !(sum > 0.0) { fail bad_plan("$c has no spend, or has blanks or values below zero.") }
+        shares.push(sum)
+        all += sum
+    }
+    for i in 0..shares.len() { shares[i] /= all }
+    let n = m.graph.size
+    let .Some(a) = ppl.nuts.start(mut m, plan.clone()) else { return .None }
+    let places: Vec<Vec<f64>> = []
+    let every = std.num.max(1, plan.draws / BACKED)
+    let t: u64 = 0
+    while a.advance(mut m) {
+        t += 1
+        if t <= (if plan.quick { 0 } else { plan.warmup }) || t % every != 0 || places.len() == BACKED { continue }
+        let q = a.place()
+        for _ in channels { q.push(1.0) }
+        places.push(move q)
+    }
+    if places.len() == 0 { return .None }
+    .Some(Budget { grad: Vec.filled<f64>(wide.graph.size, 0.0), m: move wide, places: move places, size: n, channels: channels.len(), shares: move shares, seed: plan.seed })
+}
+
+priv fn bad_plan(move message: str) -> Bad { Bad { data: false, line: 1, col: 1, message } }
+
+/// The outcome's total for one draw with the dials set like this. Slopes along the dials are left in `grad`.
+priv fn Budget.total(mut b: Budget, k: u64, dials: [f64]) -> f64 {
+    for i in 0..b.channels { b.places[k][b.size + i] = dials[i] }
+    // Effects that are worked out after the draw have to come out the same each time.
+    b.m.graph.shake(b.seed + k)
+    let total = b.m.last(b.places[k], mut b.grad)
+    // The dials' own priors are only there to give them a place.
+    for i in 0..b.channels { b.grad[b.size + i] += dials[i] - 1.0 }
+    total
+}
+
+/// The average over the draws, with its slopes along the dials in `slopes`.
+priv fn Budget.average(mut b: Budget, dials: [f64], mut slopes: [f64]) -> f64 {
+    std.slice.fill(mut slopes, 0.0)
+    let n = b.places.len().to_f64()
+    let sum: f64 = 0.0
+    for k in 0..b.places.len() {
+        sum += b.total(k, dials) / n
+        for i in 0..b.channels { slopes[i] += b.grad[b.size + i] / n }
+    }
+    sum
+}
+
+/// What each channel adds as its spend goes from nothing to twice what it was, with the others left alone: for each channel
+/// and each point, the mean and the ends of the 94% range.
+pub fn Budget.curves(mut b: Budget) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let n = std.num.min(DRAWN, b.places.len())
+    for i in 0..b.channels {
+        let none: Vec<f64> = []
+        for p in 0..CURVE {
+            let dials = Vec.filled<f64>(b.channels, 1.0)
+            dials[i] = TWICE * p.to_f64() / (CURVE - 1).to_f64()
+            let xs: Vec<f64> = []
+            let sum: f64 = 0.0
+            for j in 0..n {
+                let t = b.total(j * b.places.len() / n, dials)
+                if p == 0 { none.push(t) }
+                xs.push(t - none[j])
+                sum += xs[j] / n.to_f64()
+            }
+            std.slice.sort_f64(mut xs)
+            out.push(sum)
+            out.push(ppl.diagnose.quantile(xs, 0.03))
+            out.push(ppl.diagnose.quantile(xs, 0.97))
+        }
+    }
+    out
+}
+
+/// Move `x` to the nearest place that spends `sum` and stays inside the limits.
+priv fn within(mut x: Vec<f64>, low: [f64], high: [f64], sum: f64) {
+    let (a, b): (f64, f64) = (-10.0, 10.0)
+    for _ in 0..60 {
+        let mid = (a + b) / 2.0
+        let all: f64 = 0.0
+        for i in 0..x.len() { all += std.f64.clamp(x[i] + mid, low[i], high[i]) }
+        if all < sum { a = mid } else { b = mid }
+    }
+    for i in 0..x.len() { x[i] = std.f64.clamp(x[i] + (a + b) / 2.0, low[i], high[i]) }
+}
+
+/// The best split of `size` times what was spent, when no channel changes by more than `reach` of what it was.
+pub fn Budget.best(mut b: Budget, size: f64, reach: f64) -> Spend {
+    let c = b.channels
+    let (low, high): (Vec<f64>, Vec<f64>) = ([], [])
+    for i in 0..c {
+        low.push(b.shares[i] * std.f64.max(0.0, 1.0 - reach))
+        high.push(b.shares[i] * (1.0 + reach))
+    }
+    let slopes = Vec.filled<f64>(c, 0.0)
+    let (top, best): (f64, Vec<f64>) = (-std.f64.INFINITY, [])
+    // Returns that grow before they shrink can have more than one peak, so start from the split as it was and from one
+    // that leans on each channel.
+    for s in 0..c + 1 {
+        let x: Vec<f64> = []
+        for i in 0..c { x.push(if s == i + 1 { high[i] } else if s > 0 { low[i] } else { b.shares[i] * size }) }
+        within(mut x, low, high, size)
+        let dials: Vec<f64> = []
+        for i in 0..c { dials.push(x[i] / b.shares[i]) }
+        let here = b.average(dials, mut slopes)
+        let step: f64 = 0.25
+        for _ in 0..TRIES {
+            // Along spend, not along the dials: a unit of money counts the same wherever it goes.
+            let (mean, most): (f64, f64) = (0.0, 0.0)
+            for i in 0..c { mean += slopes[i] / b.shares[i] / c.to_f64() }
+            for i in 0..c { most = std.f64.max(most, std.f64.abs(slopes[i] / b.shares[i] - mean)) }
+            if !(most > 0.0) || step < 0.0005 { break }
+            let y: Vec<f64> = []
+            for i in 0..c { y.push(x[i] + step * (slopes[i] / b.shares[i] - mean) / most) }
+            within(mut y, low, high, size)
+            let turned: Vec<f64> = []
+            for i in 0..c { turned.push(y[i] / b.shares[i]) }
+            let fresh = Vec.filled<f64>(c, 0.0)
+            let there = b.average(turned, mut fresh)
+            if there > here {
+                here = there
+                x = move y
+                slopes = move fresh
+                step = std.f64.min(0.25, step * 1.5)
+            } else { step /= 3.0 }
+        }
+        if here > top {
+            top = here
+            best = []
+            for i in 0..c { best.push(x[i] / b.shares[i]) }
+        }
+    }
+    let ones = Vec.filled<f64>(c, 1.0)
+    let gains: Vec<f64> = []
+    let (gain, sure): (f64, f64) = (0.0, 0.0)
+    let n = b.places.len()
+    for k in 0..n {
+        let x = b.total(k, best) - b.total(k, ones)
+        gains.push(x)
+        gain += x / n.to_f64()
+        if x > 0.0 { sure += 1.0 / n.to_f64() }
+    }
+    std.slice.sort_f64(mut gains)
+    let now = Vec.filled<f64>(c, 0.0)
+    let before = b.average(ones, mut now)
+    let then = Vec.filled<f64>(c, 0.0)
+    let _ = b.average(best, mut then)
+    Spend { dials: move best, before, gain, low: ppl.diagnose.quantile(gains, 0.03), high: ppl.diagnose.quantile(gains, 0.97), sure, now: move now, then: move then }
+}

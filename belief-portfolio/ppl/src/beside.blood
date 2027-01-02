@@ -1,0 +1,180 @@
+/// Tables beside the main one, read by a model at their own length: `lift_tests.effect ~ normal(b[lift_tests.region], 1)`.
+///
+/// They travel behind the main table in the same text, each after a line of its own that names it, so that whatever is
+/// handed a table is handed these too.
+namespace ppl
+
+const FENCE: str = "\n\u{1e}source "
+/// Marks a source that can't be used yet, with the reason in place of its rows.
+const UNREADY: str = "!"
+
+/// A table beside the main one.
+priv struct Lent {
+    name: str
+    trouble: str
+    columns: Vec<Column>
+    rows: u64
+    /// The shape of its rows, once something is read from it.
+    shape: u64 = 0
+}
+
+/// Where a column of a source is among the symbols.
+priv struct Borrowed {
+    lent: u64
+    column: u64
+}
+
+/// The text to put behind the main table's for a source, or for one that can't be read yet and why.
+pub fn enclose(name: str, csv: str, trouble: str) -> str {
+    if trouble.len() > 0 { "$FENCE$UNREADY$name\n$trouble" } else { "$FENCE$name\n$csv" }
+}
+
+/// The names of the sources a model reads from, whether or not they exist.
+pub fn sources_of(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let owned = std.bytes.of_str(src)
+    let s = owned.view_of()
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == 35 {
+            while i < s.len() && s[i] != 10 { i += 1 }
+        } else if is_quote(s[i]) {
+            i = std.num.max(quote_end(s, i), i + 1)
+        } else if is_letter(s[i]) {
+            let end = word_end(s, i)
+            let name = before_dot(std.text.from_utf8_lossy(s[i..end]))
+            if name.len() > 0 && !out.contains(name) { out.push(name) }
+            i = end
+        } else if is_digit(s[i]) {
+            while i < s.len() && (is_digit(s[i]) || is_letter(s[i])) { i += 1 }
+        } else { i += 1 }
+    }
+    out
+}
+
+/// Where the name that starts at `at` ends. A dot with a letter after it goes on to a column of a source.
+pub fn word_end(s: [u8], at: u64) -> u64 {
+    let i = at
+    let dotted = false
+    while i < s.len() {
+        if is_letter(s[i]) || is_digit(s[i]) { i += 1 } else if !dotted && i > at && s[i] == 46 && i + 1 < s.len() && is_letter(s[i + 1]) {
+            dotted = true
+            i += 1
+        } else { break }
+    }
+    i
+}
+
+/// The source in `source.column`, or nothing.
+priv fn before_dot(name: str) -> str { if std.text.contains(name, ".") { std.text.split(name, ".")[0].clone() } else { "" } }
+
+/// Take the main table and the sources apart.
+priv fn unpack(csv: str) -> (Table, Vec<Lent>) fails { Bad } {
+    if !std.text.contains(csv, FENCE) { return (Table.parse(csv)?, []) }
+    let parts = std.text.split(csv, FENCE)
+    let table = Table.parse(parts[0])?
+    let lent: Vec<Lent> = []
+    for i in 1..parts.len() {
+        let cut = try { parts[i].find("\n")? } catch { std.NotFound { .. } => continue }
+        let name = parts[i][0..cut].clone()
+        let rest = parts[i][cut + 1..parts[i].len()].clone()
+        if name.starts_with(UNREADY) {
+            lent.push(Lent { name: name[1..name.len()].clone(), trouble: rest, columns: [], rows: 0 })
+            continue
+        }
+        lent.push(try {
+            let t = Table.parse(rest)?
+            Lent { name: name.clone(), trouble: "", columns: t.columns.clone(), rows: t.rows }
+        } catch { Bad { line, message, .. } => Lent { name: name.clone(), trouble: "Line $line: $message", columns: [], rows: 0 } })
+    }
+    (table, lent)
+}
+
+/// Make a name of every column of every source.
+pub fn Parser.borrow(mut p: Parser, move lent: Vec<Lent>) {
+    p.lent = move lent
+    for k in 0..p.lent.len() {
+        for j in 0..p.lent[k].columns.len() {
+            if p.lent[k].shape == 0 {
+                let levels: Vec<str> = []
+                for r in 0..p.lent[k].rows { levels.push("${r + 1}") }
+                p.groups.push(Group { column: ppl.graph.NONE, levels, index: [], source: p.lent[k].name.clone() })
+                p.lent[k].shape = GROUPS + p.groups.len() - 1
+            }
+            let numbers = p.lent[k].columns[j].numbers.clone()
+            let node = if numbers.len() > 0 { p.g.fixed(move numbers) } else { ppl.graph.NONE }
+            p.symbols.push(Symbol { name: "${p.lent[k].name}.${p.lent[k].columns[j].name}", val: Val { node, shape: p.lent[k].shape }, role: .Data })
+            p.borrowed.push(Borrowed { lent: k, column: j })
+        }
+    }
+}
+
+/// Which source's column a symbol is, if it is one.
+pub fn Parser.from_source(p: Parser, i: u64) -> Option<(u64, u64)> {
+    let first = p.table.columns.len()
+    if i < first || i - first >= p.borrowed.len() { return .None }
+    .Some((p.borrowed[i - first].lent, p.borrowed[i - first].column))
+}
+
+/// The source whose rows a shape goes along, or nothing.
+pub fn Parser.source_of(p: Parser, shape: u64) -> str { if shape >= GROUPS && shape < PLAIN { p.groups[shape - GROUPS].source.clone() } else { "" } }
+
+/// What a shape has one of a value for: a column's name, or the rows of a source.
+pub fn Parser.over(p: Parser, shape: u64) -> str {
+    let g = p.groups[shape - GROUPS]
+    if g.source.len() > 0 { "${g.source} row" } else { p.table.columns[g.column].name.clone() }
+}
+
+/// Refuse a statement that reads from a source or a column that isn't there.
+pub fn Parser.sourced(p: Parser) fails { Bad } {
+    for k in p.i..p.stop(p.i) {
+        let t = p.tokens[k]
+        if t.kind != .Name { continue }
+        let name = p.text(t)
+        let from = before_dot(name)
+        if from.len() == 0 || p.find(name).is_some() { continue }
+        let names: Vec<str> = []
+        for l in p.lent {
+            if l.trouble.len() == 0 { names.push(l.name.clone()) }
+            if l.name != from { continue }
+            if l.trouble.len() > 0 { fail bad_at(t, "$from can't be used yet. ${l.trouble}") }
+            let columns: Vec<str> = []
+            for c in l.columns { columns.push(c.name.clone()) }
+            fail bad_at(t, "$from has no column called ${std.text.split(name, ".")[1]}. It has ${listed(columns)}.")
+        }
+        fail bad_at(t, "There is no source called $from. Add it under Clean in the Data step, or check its name.")
+    }
+}
+
+/// Refuse a source's column where only numbers without blanks will do.
+pub fn Parser.lendable(p: Parser, t: Token, i: u64) fails { Bad } {
+    let .Some((k, j)) = p.from_source(i) else { return }
+    let c = p.lent[k].columns[j]
+    let name = p.symbols[i].name.clone()
+    if c.numbers.len() == 0 { fail bad_at(t, "$name isn't all numbers (see row ${c.odd - 1} of that source). It can still pick from a group, as in name[$name].") }
+    if c.gaps.len() > 0 { fail bad_at(t, "$name is blank in row ${c.gaps[0] + 1} of that source. Fill it in or remove the row where you clean it.") }
+}
+
+/// Which level of the group `by` each row of a source names, for `name[source.column]`.
+pub fn Parser.match_levels(mut p: Parser, t: Token, i: u64, by: u64, name: str) -> Vec<u64> fails { Bad } {
+    let .Some((k, j)) = p.from_source(i) else { return [] }
+    if by < GROUPS || by >= PLAIN || p.source_of(by).len() > 0 { fail bad_at(t, "$name is ${p.shape(by)}, so it can't be indexed by ${p.text(t)}.") }
+    let at: Map<str, u64> = Map.new()
+    let levels = p.groups[by - GROUPS].levels.clone()
+    for n in 0..levels.len() { at.insert(levels[n].clone(), n) }
+    let out: Vec<u64> = []
+    for r in 0..p.lent[k].rows {
+        let cell = p.lent[k].columns[j].text[r].clone()
+        let .Some(n) = at.get_cloned(cell) else {
+            let some: Vec<str> = []
+            for x in levels { if some.len() < 6 { some.push(x.clone()) } }
+            let what = if cell.trim().len() == 0 { "is blank" } else { "says \"$cell\"" }
+            fail bad_at(t, "${p.text(t)} $what in row ${r + 1}, which isn't a ${p.over(by)} in the main table. Those are ${listed(some)}${if levels.len() > some.len() { " and more" } else { "" }}.")
+        }
+        out.push(n)
+    }
+    p.symbols[i].used = true
+    p.symbols[i].drawn = true
+    if !p.left { p.symbols[i].read = true }
+    out
+}

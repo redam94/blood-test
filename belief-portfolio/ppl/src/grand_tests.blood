@@ -1,0 +1,311 @@
+namespace ppl
+
+const SHEET: str = "g,h,y,z,w,k,n,s1,s2,s3,t\nu,1,0.3,1.1,-0.4,2,3,0.2,0.3,0.5,1\nv,2,-0.8,0.4,0.9,0,2,0.6,0.1,0.3,2\nu,1,1.7,-0.2,0.1,1,1,0.3,0.4,0.3,4\nw,2,0.6,0.9,1.3,4,3,0.1,0.2,0.7,7\n"
+
+priv fn grand_close(a: f64, b: f64, slack: f64) -> bool { std.f64.abs(a - b) <= slack * (1.0 + std.f64.abs(b)) }
+
+/// Check derivatives by finite differences at a few points. Returns the log density at the first.
+priv fn slopes(src: str) -> f64 fails { Bad } {
+    let m = compile(src, SHEET)?
+    let n = m.graph.size
+    let grad = Vec.filled<f64>(n, 0.0)
+    let spare = Vec.filled<f64>(n, 0.0)
+    let first: f64 = 0.0
+    for point in 0..3 {
+        let q: Vec<f64> = []
+        for i in 0..n { q.push(0.7 * std.f64.sin((point * 7 + i * 3 + 1).to_f64())) }
+        let lp = m.graph.gradient(q, mut grad)
+        if point == 0 { first = lp }
+        if !std.f64.is_finite(lp) { let _ = dbg("$src gives $lp") }
+        assert std.f64.is_finite(lp)
+        let held = grad.clone()
+        for i in 0..n {
+            let here = q[i]
+            q[i] = here + 0.00001
+            let up = m.graph.gradient(q, mut spare)
+            q[i] = here - 0.00001
+            let down = m.graph.gradient(q, mut spare)
+            q[i] = here
+            let want = (up - down) / 0.00002
+            if !grand_close(held[i], want, 0.0001) { let _ = dbg("$src at $i: ${held[i]} should be $want") }
+            assert grand_close(held[i], want, 0.0001)
+        }
+    }
+    first
+}
+
+/// The value of an expression of constants.
+priv fn worth(expr: str) -> f64 fails { Bad } {
+    let m = compile("a ~ normal(0, 1)\nq = a + ($expr)", SHEET)?
+    let out: Vec<f64> = []
+    m.report([0.0], mut out)
+    out[1]
+}
+
+test "matrix arithmetic" {
+    let cases: Vec<(str, f64)> = [
+        ("[1, 2, 3] @ [4, 5, 6]", 32.0), ("sum([[1, 2], [3, 4]] @ [1, 10])", 64.0), ("sum([[1, 2], [3, 4]] @ [[0, 1], [1, 0]] @ [0, 1])", 4.0),
+        ("sum([1, 10] @ [[1, 2], [3, 4]])", 73.0), ("logdet([[2, 1], [1, 3]])", 1.6094379124341003), ("logdet([[0, 2], [3, 0]])", 1.791759469228055),
+        ("sum(solve([[0, 2], [4, 1]], [6, 11]))", 5.0), ("max(softmax([0, 0, 0]))", 1.0 / 3.0), ("sum(diagonal([[1, 2], [3, 4]]))", 5.0), ("sum(diag([1, 2]) @ [3, 4])", 11.0),
+        ("sum(transpose([1, 2]))", 3.0), ("sum([1, 2] @ transpose([3, 4]))", 21.0), ("sum(identity(4))", 4.0), ("([[1, 2], [3, 4]] @ [[0, 1], [1, 0]])[2, 1]", 4.0), ("[5, 6, 7][2]", 6.0), ("(1 < 2) + (2 <= 1) + (3 == 3) + (2 > 1) + (1 >= 2)", 3.0), ("if(1 > 2, 5, 6)", 6.0),
+        ("sum(X @ [1, 1])", 3.7),
+    ]
+    for t in cases {
+        let got = worth(std.text.replace(t.0, "X", "[y, w]"))?
+        let want = t.1
+        if !grand_close(got, want, 0.000000000001) { let _ = dbg("${t.0} gave $got") }
+        assert grand_close(got, want, 0.000000000001)
+    }
+}
+
+test "every new operation has the right derivatives" {
+    let m = "M[2, 2] ~ normal(0, 1)\nP = M @ transpose(M) + identity(2)\n"
+    for t in [
+        "b[3] ~ normal(0, 1)\ny ~ normal([1, z, w] @ b, 1)",
+        "B[g, 2] ~ normal([1, 2], [1, 3])\nc[2] ~ normal(0, 1)\ny ~ normal(B[g] @ c + B[g, 2], 1)",
+        "${m}y ~ normal(sum(inverse(P + M)), 1)", "${m}y ~ normal(logdet(P + 0.3 * M), 1)", "${m}y ~ normal(sum(cholesky(P) @ [1, 2]), 1)",
+        "${m}y ~ normal(sum(solve(P, [1, 2])) + diagonal(P)[2], 1)", "${m}y ~ normal((z @ transpose([1, 2])) @ M[1], 1)",
+        "${m}s = softmax(M)\ny ~ normal(s[1, 2] + s[2, 1], 1)", "${m}D = diag(M[1]) @ P\ny ~ normal(D[1, 2], 1)",
+        "a ~ normal(0, 1)\nb ~ normal(0, 1)\ny ~ normal(if(t > 2, a, b * t), 1)", "b[2] ~ normal(0, 1)\ny ~ normal(b[h], exp(b[1]))", "a ~ half_normal(1)\ny ~ normal(lgamma(a + 0.5), 1)",
+        "${m}[y, z] ~ multi_normal(M[1], P)", "${m}[y, z] ~ multi_student_t(exp(M[1, 1]), [y, z] @ M, P)", "${m}b[2] ~ multi_normal(M[1], P)\ny ~ normal(b[h], 1)",
+        "${m}b[2] ~ multi_normal(M[1], P) noncentered\ny ~ normal(b[h], 1)", "${m}B[g, 2] ~ multi_normal(M[1], P)\ny ~ normal(B[g, 1], 1)", "${m}B[g, 2] ~ multi_normal(0, P) noncentered\ny ~ normal(B[g, 1], 1)",
+        "${m}b[2] ~ multi_student_t(3, 0, P)", "p[3] ~ dirichlet([1, 2, 3])\n[k, n, t] ~ multinomial(p)", "P[g, 3] ~ dirichlet(2)\n[k, n, t] ~ multinomial(P[g])", "a ~ half_normal(2)\n[s1, s2, s3] ~ dirichlet([a, 1, 2])",
+        "C[3, 3] ~ lkj(2)\n[y, z, w] ~ multi_normal(0, C)", "S[3, 3] ~ inv_wishart(5, identity(3))\n[y, z, w] ~ multi_normal(0, S)", "S[2, 2] ~ wishart(4, [[1, 0.5], [0.5, 2]])\n[y, z] ~ multi_normal(0, S)",
+        "p[3] ~ dirichlet(1)\nn ~ categorical(p)", "B[3] ~ normal(0, 1)\nn ~ categorical(softmax(z @ transpose(B)))",
+        "p[2] ~ dirichlet(1)\na ~ normal(0, 1)\ns ~ half_normal(1)\ny ~ mixture(p, normal(a, s), student_t(4, a + 1, 2))", "p ~ beta(1, 1)\nr ~ half_normal(3)\nk ~ mixture([p, 1 - p], point(0), poisson(r))",
+        "a ~ mixture([0.3, 0.7], normal(-1, 1), normal(2, 0.5))\ny ~ normal(a, 1)",
+        "s ~ half_normal(1)\nl ~ half_normal(2)\nf[t] ~ gp(exp_quad(s, l))\ny ~ normal(f[t], 1)", "l ~ half_normal(2)\nf[t] ~ gp(matern32(1, l) * periodic(2, l, 1 + l) + matern52(l, 2) + linear(1, l))\ny ~ normal(f[t], 1)",
+        "a ~ normal(0, 1)\ns ~ half_normal(1)\nl ~ half_normal(2)\ny ~ multi_normal(a, kernel(t, exp_quad(s, l) + white(s + 0.3)))", "s ~ half_normal(1)\ny ~ multi_student_t(5, s * z, diag(square(w) + s) + z @ transpose(z))",
+        "s ~ half_normal(1)\nl ~ half_normal(2)\nf[t] ~ fast_gp(s, l)\ny ~ normal(f[t], 1)",
+        "q ~ bernoulli(0.4)\na ~ normal(0, 1)\ny ~ normal(if(q == 1, a, a * a), exp(a + q))", "c ~ uniform_int(1, 4)\na ~ normal(0, 1)\ny ~ normal(if(t > c, a, 0), 1)",
+    ] {
+        try { let _ = slopes(t)? } catch { Bad { message, line, .. } => {
+            let _ = dbg("$t: line $line: $message")
+            assert false
+        } }
+    }
+}
+
+test "densities match scipy" {
+    // From scipy 1 and numpy, at fixed arguments. See the README for how they were made.
+    let cov = "[[2, 0.6], [0.6, 1]]"
+    let base = slopes("a ~ normal(0, 1)")?
+    for t in SCIPY {
+        let got = slopes("a ~ normal(0, 1)\n${std.text.replace(t.0, "COV", cov)}")? - base
+        if !grand_close(got, t.1, 0.0000000001) { let _ = dbg("${t.0} gave $got, not ${t.1}") }
+        assert grand_close(got, t.1, 0.0000000001)
+    }
+}
+
+const SCIPY: [(str, f64); 7] = [
+    ("[y, z] ~ multi_normal([1, 0.5], COV)", -10.62382757857789), ("[y, z] ~ multi_student_t(4, [1, 0.5], COV)", -11.29201273988287), ("[k, n, t] ~ multinomial([0.2, 0.3, 0.5])", -10.82233321860178), ("[s1, s2, s3] ~ dirichlet([1.5, 2, 3])", 4.599555743040389),
+    ("n ~ categorical([0.2, 0.3, 0.5])", -4.199705077879927), ("y ~ mixture([0.3, 0.7], normal(0, 1), normal(1, 2))", -6.393837883142323), ("k ~ mixture([0.25, 0.75], point(0), poisson(2))", -6.927758371550376),
+]
+
+/// Sample a model and return the draws of every quantity, one chain.
+priv fn many(src: str, csv: str, draws: u64) -> Vec<Vec<f64>> fails { Bad } {
+    let m = compile(src, csv)?
+    let width = m.labels.len()
+    let out: Vec<Vec<f64>> = []
+    for _ in 0..width { out.push([]) }
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 11, draws }) else { return out }
+    for i in 0..r.draws.len() { out[i % width].push(r.draws[i]) }
+    out
+}
+
+priv fn average(xs: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for x in xs { sum += x }
+    sum / xs.len().to_f64()
+}
+
+priv fn spread_of(xs: [f64]) -> f64 {
+    let mean = average(xs)
+    let sum: f64 = 0.0
+    for x in xs { sum += (x - mean) * (x - mean) }
+    std.f64.sqrt(sum / xs.len().to_f64())
+}
+
+test "priors over matrices have the right moments" {
+    let p = many("p[3] ~ dirichlet([1, 2, 5])", "", 20000)?
+    assert std.f64.abs(average(p[0]) - 0.125) < 0.005 && std.f64.abs(average(p[2]) - 0.625) < 0.006
+    assert std.f64.abs(spread_of(p[1]) - std.f64.sqrt(0.25 * 0.75 / 9.0)) < 0.005
+    // E W = df S. Var W_ij = df (S_ij^2 + S_ii S_jj).
+    let w = many("S[2, 2] ~ wishart(6, [[1, 0.5], [0.5, 2]])", "", 30000)?
+    let known: Vec<(u64, f64, f64)> = [(0, 6.0, 12.0), (1, 3.0, 13.5), (2, 12.0, 48.0)]
+    for t in known {
+        assert std.f64.abs(average(w[t.0]) / t.1 - 1.0) < 0.04
+        assert std.f64.abs(spread_of(w[t.0]) / std.f64.sqrt(t.2) - 1.0) < 0.05
+    }
+    // E X = S / (df - k - 1).
+    let v = many("S[2, 2] ~ inv_wishart(9, [[1, 0.5], [0.5, 2]])", "", 30000)?
+    assert std.f64.abs(average(v[0]) * 6.0 - 1.0) < 0.04 && std.f64.abs(average(v[1]) * 6.0 - 0.5) < 0.04 && std.f64.abs(average(v[2]) * 6.0 - 2.0) < 0.08
+    // Each correlation of an lkj(2) in 3 dimensions is beta(2.5, 2.5) stretched to (-1, 1): variance 1/6.
+    let c = many("C[3, 3] ~ lkj(2)", "", 20000)?
+    assert c.len() == 3
+    for x in c { assert std.f64.abs(average(x)) < 0.015 && std.f64.abs(spread_of(x) - std.f64.sqrt(1.0 / 6.0)) < 0.012 }
+}
+
+test "discrete parameters match exact enumeration" {
+    // One switch, one count and one point in time, with no continuous parameters at all.
+    let z = many("q ~ bernoulli(0.3)\ny ~ normal(q, 1)", "y\n0.9\n0.4\n", 20000)?
+    let on = 0.3 * std.f64.exp(-0.5 * (0.01 + 0.36))
+    let off = 0.7 * std.f64.exp(-0.5 * (0.81 + 0.16))
+    assert std.f64.abs(average(z[0]) - on / (on + off)) < 0.012
+    // N given y successes: poisson(6) prior and binomial(N, 0.4) leaves y + poisson(6 * 0.6).
+    let n = many("size ~ poisson(6)\ny ~ binomial(size, 0.4)", "y\n3\n", 40000)?
+    assert std.f64.abs(average(n[0]) - 6.6) < 0.08 && std.f64.abs(spread_of(n[0]) - std.f64.sqrt(3.6)) < 0.08
+    // Values that share an outcome are drawn in turn. P(a + b = 1 | y) by hand.
+    let s = many("q[g] ~ bernoulli(0.5)\nx = sum(q)\n1.2 ~ normal(x, 0.5)", "g\na\nb\n", 40000)?
+    let w0 = std.f64.exp(-0.5 * 5.76)
+    let w1 = 2.0 * std.f64.exp(-0.5 * 0.16)
+    let w2 = std.f64.exp(-0.5 * 2.56)
+    assert std.f64.abs(average(s[2]) - (w1 + 2.0 * w2) / (w0 + w1 + w2)) < 0.012
+    // Mixed with a continuous parameter, against the same model with the switch summed out.
+    let csv = "y\n-1.2\n2.9\n3.4\n-0.6\n3.1\n"
+    let a = many("m ~ normal(0, 3)\nq[y] ~ categorical([0.4, 0.6])\ny ~ normal(if(q[y] == 1, -1, m), 1)", csv, 40000)?
+    let b = many("m ~ normal(0, 3)\ny ~ mixture([0.4, 0.6], normal(-1, 1), normal(m, 1))", csv, 40000)?
+    assert std.f64.abs(average(a[0]) - average(b[0])) < 0.05 && std.f64.abs(spread_of(a[0]) - spread_of(b[0])) < 0.05
+}
+
+test "a blank count used below is filled in" {
+    let xs = many("k ~ poisson(3)\na ~ normal(0, 1)\ny ~ normal(k, 1)", "k,y\n2,2.2\n,4.6\n", 40000)?
+    let top: f64 = 0.0
+    let sum: f64 = 0.0
+    let p = std.f64.exp(-3.0)
+    for i in 0..40 {
+        let k = i.to_f64()
+        if i > 0 { p *= 3.0 / k }
+        let w = p * std.f64.exp(-0.5 * (4.6 - k) * (4.6 - k))
+        top += w * k
+        sum += w
+    }
+    assert std.f64.abs(average(xs[1]) - top / sum) < 0.03
+}
+
+test "a Gaussian process has its kernel's covariance" {
+    let xs = many("f[t] ~ gp(exp_quad(2, 3))\ne[t] ~ fast_gp(2, 3)", SHEET, 20000)?
+    for k in [0u64, 4u64] {
+        assert std.f64.abs(spread_of(xs[k + 1]) - 2.0) < 0.08
+        let sum: f64 = 0.0
+        for i in 0..20000u64 { sum += xs[k][i] * xs[k + 2][i] / 20000.0 }
+        assert std.f64.abs(sum - 4.0 * std.f64.exp(-0.5)) < 0.15
+    }
+}
+
+test "joint simulations have the right moments" {
+    let head = "a ~ normal(0, 1)\n"
+    let cases: Vec<(str, f64, f64, f64, f64)> = [("[y, z] ~ multi_normal([1, 2], [[2, 0.6], [0.6, 1]])", 1.0, 2.0, 2.0, 0.6), ("[y, z] ~ multi_student_t(12, [1, 2], [[2, 0.6], [0.6, 1]])", 1.0, 2.0, 2.4, 0.72), ("[s1, s2, s3] ~ dirichlet([1, 2, 5])", 0.125, 0.25, 0.125 * 0.875 / 9.0, -0.125 * 0.25 / 9.0)]
+    for t in cases {
+        let m = compile("$head${t.0}", SHEET)?
+        let out: Vec<f64> = []
+        m.report([0.0], mut out)
+        let r = ppl.nuts.Rng.new(9)
+        let sets: Vec<Vec<f64>> = []
+        let sums: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        for _ in 0..10000 {
+            m.simulate(mut r, mut sets)
+            for i in 0..4 {
+                let (a, b) = (sets[0][i] - t.1, sets[1][i] - t.2)
+                sums[0] += a / 40000.0
+                sums[1] += b / 40000.0
+                sums[2] += a * a / 40000.0
+                sums[3] += a * b / 40000.0
+            }
+        }
+        assert std.f64.abs(sums[0]) < 0.03 && std.f64.abs(sums[1]) < 0.03
+        assert std.f64.abs(sums[2] - t.3) < 0.03 * (0.1 + t.3) + 0.001 && std.f64.abs(sums[3] - t.4) < 0.04
+    }
+    let m = compile("$head[k, n, t] ~ multinomial([1, 1, 2])\nn ~ categorical([1, 1, 2])\nk ~ mixture([1, 3], point(0), poisson(2))", SHEET)?
+    let out: Vec<f64> = []
+    m.report([0.0], mut out)
+    let r = ppl.nuts.Rng.new(9)
+    let sets: Vec<Vec<f64>> = []
+    let half: f64 = 0.0
+    let third: f64 = 0.0
+    let mean: f64 = 0.0
+    for _ in 0..5000 {
+        m.simulate(mut r, mut sets)
+        assert sets.len() == 5
+        for i in 0..4 { assert sets[0][i] + sets[1][i] + sets[2][i] == m.sites[0].seen[i] + m.sites[1].seen[i] + m.sites[2].seen[i] }
+        half += sets[2][0] / 5000.0
+        third += sets[3][0] / 5000.0
+        mean += sets[4][0] / 5000.0
+    }
+    assert std.f64.abs(half - 3.0) < 0.07 && std.f64.abs(third - 2.25) < 0.05 && std.f64.abs(mean - 1.5) < 0.1
+}
+
+test "mistakes with matrices and whole numbers are explained" {
+    for t in [
+        ("b[3] ~ normal(0, 1)\ny ~ normal([z, w] @ b, 1)", "the columns on the left must match"),
+        ("b[3] ~ normal(0, 1)\ny ~ normal(b, 1)", "but this is a vector of 3"),
+        ("b[3] ~ normal(0, 1)\ny ~ normal(b * z, 1)", "The left side is a vector of 3"),
+        ("b[3] ~ normal(0, 1)\nq = b[4]", "counts from 1 to 3"),
+        ("b[3] ~ normal(0, 1)\ny ~ normal(b[t], 1)", "but this is 4.0 in data row 3"),
+        ("b[3] ~ normal(0, 1)\nq = b[b[1]]", "must be a whole number"),
+        ("b[0] ~ normal(0, 1)", "whole number from 1"),
+        ("b[2] ~ multi_normal(0, [[1, 2], [2, 1]])", "isn't a covariance matrix"),
+        ("b[2] ~ multi_normal(0, [[1, 0], [0.5, 1]])", "same on both sides"),
+        ("b[3] ~ multi_normal(0, identity(2))", "needs 3 by 3"),
+        ("b ~ dirichlet(1)", "p[3] ~ dirichlet"),
+        ("[y, z] ~ normal(0, 1)", "Columns in brackets need"),
+        ("[y, g] ~ multi_normal(0, identity(2))", "isn't all numbers"),
+        ("[y, z] ~ multinomial([1, 1])", "whole numbers"),
+        ("[s1, s2] ~ dirichlet([1, 1])", "add up to 1"),
+        ("S[2, 2] ~ wishart(1, identity(2))", "df must be above 1"),
+        ("f[g] ~ gp(exp_quad(1, 1))", "isn't all numbers"),
+        ("f[3] ~ gp(exp_quad(1, 1))", "runs along one column"),
+        ("f[t] ~ gp(normal(0, 1))", "Expected a kernel"),
+        ("k ~ categorical([0.5, 0.5])", "a whole number from 1 to 2"),
+        ("a ~ normal(0, 1)\nk ~ mixture([1, 1], normal(a, 1), poisson(2))", "same kind of values"),
+        ("k ~ mixture([1, 1, 1], point(0), poisson(2))", "3 weights for 2"),
+        ("a ~ uniform_int(5, 2)", "low to be at most high"),
+        ("a ~ normal(0, 1)\nq = 1 < a < 2", "two things at a time"),
+        ("q = identity(2) * [1, 2]", "use @"),
+        ("q = [identity(2), 1]", "can't go inside a list"),
+        ("M[2, 2] ~ normal(0, 1)\nq = standardize(M)", "one column at a time"),
+        ("y ~ multi_normal(0, identity(2))", "a row and a column for each data row"), ("y ~ dirichlet(1)", "needs several names"),
+    ] {
+        let (_, _, message) = complaint(t.0, SHEET)
+        if !std.text.contains(message, t.1) { let _ = dbg("${t.0}: $message") }
+        assert std.text.contains(message, t.1)
+    }
+}
+
+test "a parameter can pick from a longer vector" {
+    let data = "y\n1.5\n1\n"
+    let m = ppl.compile("k ~ categorical([0.2, 0.3, 0.5])\nm = [0, 2, 4]\ny ~ normal(m[k], 1)", data)?
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 4, warmup: 100, draws: 4000 }) else { return }
+    // By hand: weights p * exp(-sum (y - m)^2 / 2) for m = 0, 2, 4.
+    let ps: Vec<f64> = [0.2, 0.3, 0.5]
+    let total: f64 = 0.0
+    let want: f64 = 0.0
+    for i in 0..3 {
+        let at = 2.0 * i.to_f64()
+        let w = ps[i] * std.f64.exp(-0.5 * ((1.5 - at) * (1.5 - at) + (1.0 - at) * (1.0 - at)))
+        total += w
+        want += w * (i + 1).to_f64()
+    }
+    let width = r.draws.len() / 4000
+    let mean: f64 = 0.0
+    for t in 0..4000 { mean += r.draws[t * width] / 4000.0 }
+    assert std.f64.abs(mean - want / total) < 0.05
+    // One pick for each group, from more entries than there are rows.
+    let _ = ppl.compile("k[g] ~ categorical([0.2, 0.3, 0.4, 0.1])\nm = [0, 2, 4, 6]\ny ~ normal(m[k[g]], 1)", "g,y\na,1\nb,2\nc,3\n")?
+}
+
+test "coin flips have as many effective draws as they should" {
+    let r = ppl.nuts.Rng.new(9)
+    for sides in [2u64, 3u64, 6u64] {
+        for n in [4000u64, 4096u64] {
+            let xs: Vec<f64> = []
+            for _ in 0..n { xs.push(std.f64.floor(sides.to_f64() * r.uniform())) }
+            let s = ppl.diagnose.summarize(xs, 4)
+            assert s.rhat < 1.01 && s.bulk > 1500.0 && s.tail > 1500.0
+        }
+    }
+    // Chains that each sit still in a different place are still caught.
+    let stuck: Vec<f64> = []
+    for c in 0..4u64 { for _ in 0..1000 { stuck.push(0.1 * c.to_f64()) } }
+    assert ppl.diagnose.summarize(stuck, 4).rhat > 2.0
+}

@@ -1,0 +1,256 @@
+/// Vectors and matrices in expressions.
+namespace ppl
+
+priv fn algebra(name: str) -> bool {
+    for x in ["transpose", "inverse", "solve", "cholesky", "logdet", "diag", "diagonal", "identity", "softmax", "kernel", "if"] {
+        if x == name { return true }
+    }
+    false
+}
+
+/// `[1, 2]` is a vector, `[[1, 2], [3, 4]]` a matrix row by row, and `[x1, x2]` a matrix with a column for each.
+pub fn Parser.literal(mut p: Parser, open: Token) -> Val fails { Bad } {
+    p.depth += 1
+    if p.depth > MAX_DEPTH { fail bad_at(open, "This is nested too deeply.") }
+    let parts: Vec<Val> = []
+    let shape = ONE
+    loop {
+        let at = p.peek()
+        let v = p.sum()?
+        if v.cols != ONE { fail bad_at(at, "A matrix can't go inside a list.") }
+        if v.shape != ONE {
+            if shape != ONE && v.shape != shape { fail bad_at(at, "Everything in a list needs the same size. This is ${p.shape(v.shape)}, after ${p.shape(shape)}.") }
+            shape = v.shape
+        }
+        parts.push(v)
+        if parts.len() > MAX_SIZE { fail bad_at(open, "A list can hold up to $MAX_SIZE entries.") }
+        if !marks(p.peek(), 44) { break }
+        let _ = p.next()
+    }
+    p.eat(93, "to close the list")?
+    p.depth -= 1
+    p.stacked(open, parts, shape)?
+}
+
+/// Put values side by side. Plain vectors become rows, and anything the data names becomes columns.
+pub fn Parser.stacked(mut p: Parser, t: Token, parts: [Val], shape: u64) -> Val fails { Bad } {
+    let k = PLAIN + parts.len()
+    let n = p.size(shape)
+    if parts.len() * n > MAX_CELLS { fail bad_at(t, "This model and data together are too big for the browser.") }
+    let ids: Vec<u64> = []
+    for v in parts { ids.push(if v.shape == shape { v.node } else { p.g.lookup(v.node, Vec.filled<u64>(n, 0)) }) }
+    let node = p.g.gather_of(.Stack, move ids)
+    if shape == ONE { return p.made(t, node, k)? }
+    if shape >= PLAIN { return p.matrix(t, node, k, shape)? }
+    let turned = p.g.matrix(.Transpose, node, ppl.graph.NONE, n)
+    p.matrix(t, turned, shape, k)?
+}
+
+pub fn Parser.multiply(mut p: Parser, t: Token, a: Val, b: Val) -> Val fails { Bad } {
+    if (a.shape == ONE && a.cols == ONE) || (b.shape == ONE && b.cols == ONE) { fail bad_at(t, "@ multiplies matrices and vectors. Use * for a single number.") }
+    // A vector on the left lies on its side, unless the right side is a single row.
+    let outer = a.cols == ONE && b.shape == ONE
+    let inner = if outer { ONE } else if a.cols == ONE { a.shape } else { a.cols }
+    let rows = if outer { a.shape } else if a.cols == ONE { ONE } else { a.shape }
+    let k = p.size(inner)
+    if inner != b.shape && !(k == p.size(b.shape) && (inner >= PLAIN || b.shape >= PLAIN)) {
+        fail bad_at(t, "For @, the columns on the left must match the rows on the right. The left side is ${p.form(a)}, and the right side is ${p.form(b)}.")
+    }
+    if p.size(rows) * p.size(b.cols) > MAX_CELLS { fail bad_at(t, "This model and data together are too big for the browser.") }
+    let node = p.g.matrix(.Multiply, a.node, b.node, k)
+    // A row times a matrix is a vector again.
+    if rows == ONE && b.cols != ONE && a.cols == ONE { return p.made(t, node, b.cols)? }
+    p.matrix(t, node, rows, b.cols)?
+}
+
+/// Positions along one side of a vector or matrix, counted from 1.
+pub fn Parser.position(mut p: Parser, name: str, side: u64) -> Val fails { Bad } {
+    let t = p.peek()
+    let ends = marks(p.look(1), 93) || marks(p.look(1), 44)
+    if side >= GROUPS && side < PLAIN {
+        let column = p.over(side)
+        if t.kind == .Name && ends && p.find(p.text(t)) is .Some(i) {
+            if p.from_source(i) is .Some((k, _)) {
+                let _ = p.next()
+                let xs: Vec<f64> = []
+                for n in p.match_levels(t, i, side, name)? { xs.push((n + 1).to_f64()) }
+                return Val { node: p.g.fixed(move xs), shape: p.lent[k].shape }
+            }
+        }
+        if p.source_of(side).len() > 0 { fail bad_at(t, "$name has one value for each row of ${p.source_of(side)}, so it can't be indexed.") }
+        if t.kind != .Name || !ends || p.text(t) != column { fail bad_at(t, "This side of $name follows $column, so index it by $column.") }
+        let _ = p.next()
+        let xs: Vec<f64> = []
+        if p.plate == side {
+            for i in 0..p.size(side) { xs.push((i + 1).to_f64()) }
+        } else {
+            for i in p.groups[side - GROUPS].index { xs.push((i + 1).to_f64()) }
+        }
+        let shape = if p.plate == side { side } else { ROWS }
+        return Val { node: p.g.fixed(move xs), shape }
+    }
+    let v = p.sum()?
+    if v.cols != ONE { fail bad_at(t, "An index can't be a matrix.") }
+    let k = p.size(side)
+    if p.g.nodes[v.node].smooth { fail bad_at(t, "An index must be a whole number, and this can fall in between.") }
+    if !p.g.nodes[v.node].live {
+        for i in 0..p.g.len(v.node) {
+            let x = p.g.v[v.node][i]
+            let where = if v.shape == ROWS { " in data row ${i + 1}" } else { "" }
+            if !(x >= 1.0 && x <= k.to_f64() && x == std.f64.floor(x)) { fail bad_at(t, "$name counts from 1 to $k here, but this is $x$where.") }
+        }
+    }
+    v
+}
+
+/// `v[2]`, `v[z]`, `M[1, 2]`, `M[column, 2]` or a row, `M[1]` or `M[column]`.
+pub fn Parser.entries(mut p: Parser, open: Token, name: str, v: Val) -> Val fails { Bad } {
+    let row = p.position(name, v.shape)?
+    let k = p.size(v.cols)
+    let where = row
+    let whole = v.cols != ONE && !marks(p.peek(), 44)
+    if v.cols != ONE && !whole {
+        let at = p.next()
+        let col = p.position(name, v.cols)?
+        // (row - 1) * k + column
+        let one = p.g.number(1.0)
+        let wide = p.g.number(k.to_f64())
+        let before = p.g.binary(.Sub, row.node, one)
+        let skipped = p.g.binary(.Mul, before, wide)
+        let left = Val { node: skipped, shape: row.shape }
+        where = p.binary(at, .Add, left, col)?
+    }
+    p.eat(93, "after the index")?
+    if whole {
+        if p.g.nodes[row.node].live { fail bad_at(open, "To index by a parameter, give both a row and a column: $name[row, column].") }
+        if row.shape == v.shape && v.shape < PLAIN { return v }
+        let cells: Vec<u64> = []
+        if p.g.len(row.node) * k > MAX_CELLS { fail bad_at(open, "This model and data together are too big for the browser.") }
+        for i in 0..p.g.len(row.node) {
+            for j in 0..k { cells.push((p.g.v[row.node][i].to_u64() - 1) * k + j) }
+        }
+        let node = p.g.lookup(v.node, move cells)
+        if row.shape == ONE { return p.made(open, node, v.cols)? }
+        return p.matrix(open, node, row.shape, v.cols)?
+    }
+    if p.g.nodes[where.node].live {
+        let node = p.g.binary(.Pick, v.node, where.node)
+        return p.made(open, node, where.shape)?
+    }
+    let index: Vec<u64> = []
+    for i in 0..p.g.len(where.node) { index.push(p.g.v[where.node][i].to_u64() - 1) }
+    let node = p.g.lookup(v.node, move index)
+    p.made(open, node, where.shape)?
+}
+
+/// Check that a matrix is square, and return its size.
+pub fn Parser.square(p: Parser, t: Token, v: Val, what: str) -> u64 fails { Bad } {
+    let n = p.size(v.shape)
+    if v.cols == ONE || n != p.size(v.cols) { fail bad_at(t, "$what needs a square matrix, but this is ${p.form(v)}.") }
+    n
+}
+
+/// The Cholesky factor of a covariance matrix. Data that is not one is refused here, and a parameter
+/// that strays is rejected by the sampler.
+pub fn Parser.factor(mut p: Parser, t: Token, v: Val, n: u64) -> u64 fails { Bad } {
+    let node = p.g.matrix(.Cholesky, v.node, ppl.graph.NONE, n)
+    if p.g.nodes[v.node].live { return node }
+    for i in 0..n {
+        for j in 0..i {
+            let (a, b) = (p.g.v[v.node][i * n + j], p.g.v[v.node][j * n + i])
+            if !(std.f64.abs(a - b) <= 0.00000001 * (std.f64.abs(a) + std.f64.abs(b))) { fail bad_at(t, "A covariance matrix is the same on both sides of its diagonal, and this one isn't.") }
+        }
+    }
+    if !std.f64.is_finite(p.g.v[node][n * n - 1]) { fail bad_at(t, "This isn't a covariance matrix: some combination of its entries would have a variance of zero or less.") }
+    node
+}
+
+pub fn Parser.worked(mut p: Parser, t: Token, name: str) -> Val fails { Bad } {
+    let none = ppl.graph.NONE
+    let _ = p.next()
+    let at = p.peek()
+    if name == "if" {
+        let c = p.sum()?
+        p.eat(44, "after the condition, as in if(week > 10, a, b)")?
+        let a = p.sum()?
+        p.eat(44, "after the first value, as in if(week > 10, a, b)")?
+        let b = p.sum()?
+        p.eat(41, "to close if")?
+        let out = Val { node: 0, shape: ONE }
+        for v in [c, a, b] {
+            if v.shape == ONE && v.cols == ONE { continue }
+            if (out.shape != ONE || out.cols != ONE) && (out.shape != v.shape || out.cols != v.cols) {
+                fail bad_at(t, "The parts of an if need the same size. One is ${p.form(out)} and another is ${p.form(v)}.")
+            }
+            out = v
+        }
+        let node = p.g.gather_of(.Choose, [c.node, a.node, b.node])
+        return p.matrix(t, node, out.shape, out.cols)?
+    }
+    if name == "kernel" {
+        let x = p.sum()?
+        let n = p.g.len(x.node)
+        if x.shape == ONE || x.cols != ONE || p.g.nodes[x.node].live { fail bad_at(at, "kernel starts with a column to measure distance along, as in kernel(week, exp_quad(sd, length)).") }
+        if n > MAX_EXACT { fail bad_at(at, "This has $n values, and kernel takes up to $MAX_EXACT. f[week] ~ fast_gp(sd, length) can take more.") }
+        p.eat(44, "and a kernel, as in kernel(week, exp_quad(sd, length))")?
+        let xs = p.g.v[x.node].clone()
+        let k = p.kernels(xs)?
+        p.eat(41, "to close kernel")?
+        let node = p.g.matrix(.Jitter, k, none, n)
+        return p.matrix(t, node, x.shape, x.shape)?
+    }
+    if name == "identity" {
+        let size = p.next()
+        if size.kind != .Number || !(size.number >= 1.0 && size.number <= 100.0 && size.number == std.f64.floor(size.number)) { fail bad_at(size, "Write identity(3), with a whole number up to 100.") }
+        p.eat(41, "to close identity")?
+        let n = size.number.to_u64()
+        let xs = Vec.filled<f64>(n * n, 0.0)
+        for i in 0..n { xs[i * n + i] = 1.0 }
+        let node = p.g.fixed(move xs)
+        return p.matrix(t, node, PLAIN + n, PLAIN + n)?
+    }
+    let a = p.sum()?
+    if name == "solve" {
+        let n = p.square(at, a, "solve(matrix, values)")?
+        p.eat(44, "and what to solve for, as in solve(A, b)")?
+        let b = p.sum()?
+        p.eat(41, "to close solve")?
+        let node = p.g.matrix(.Inverse, a.node, none, n)
+        let whole = p.matrix(t, node, a.cols, a.shape)?
+        return p.multiply(t, whole, b)?
+    }
+    p.eat(41, "to close $name")?
+    if name == "transpose" {
+        if a.shape == ONE && a.cols == ONE { return a }
+        let node = p.g.matrix(.Transpose, a.node, none, p.size(a.cols))
+        return p.matrix(t, node, a.cols, a.shape)?
+    }
+    if name == "softmax" {
+        if a.shape == ONE || (a.cols == ONE && a.shape == ROWS) { fail bad_at(at, "softmax needs a vector, or a matrix to work through row by row.") }
+        let k = if a.cols == ONE { p.size(a.shape) } else { p.size(a.cols) }
+        let node = p.g.matrix(.Softmax, a.node, none, k)
+        return p.matrix(t, node, a.shape, a.cols)?
+    }
+    if name == "diag" {
+        if a.shape == ONE || a.cols != ONE { fail bad_at(at, "diag needs a vector to put on the diagonal.") }
+        let n = p.size(a.shape)
+        if n * n > MAX_CELLS { fail bad_at(t, "This model and data together are too big for the browser.") }
+        let node = p.g.matrix(.Diagonal, a.node, none, n)
+        return p.matrix(t, node, a.shape, a.shape)?
+    }
+    let n = p.square(at, a, name)?
+    if name == "diagonal" {
+        let index: Vec<u64> = []
+        for i in 0..n { index.push(i * n + i) }
+        let node = p.g.lookup(a.node, move index)
+        return p.made(t, node, a.shape)?
+    }
+    if name == "cholesky" {
+        let node = p.factor(at, a, n)?
+        return p.matrix(t, node, a.shape, a.cols)?
+    }
+    let op: ppl.graph.Op = if name == "inverse" { .Inverse } else { .LogDet }
+    let node = p.g.matrix(op, a.node, none, n)
+    if name == "logdet" { return p.made(t, node, ONE)? }
+    p.matrix(t, node, a.cols, a.shape)?
+}

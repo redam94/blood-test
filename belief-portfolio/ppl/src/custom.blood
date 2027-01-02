@@ -1,0 +1,573 @@
+/// What a model can build for itself: functions, steps from row to row, differential equations, its own
+/// log densities, and what would follow if something were set by hand.
+namespace ppl
+
+/// Times one model may call its own functions, and operations it may end up with.
+const MAX_CALLS: u64 = 5000
+const MAX_STEPS: u64 = 12000
+/// Steps from time 0 to the last time in a differential equation.
+const LEAPS: u64 = 40
+const NO_STOP: u64 = 0xffffffffffffffff
+
+/// `name(a, b) = expression`, kept as the place where its body starts.
+priv struct Own {
+    name: str
+    inputs: Vec<str>
+    body: u64
+}
+
+/// A statement already read: the names on its left, where its right side starts, and whether that is a
+/// definition or a distribution.
+priv struct Past {
+    names: Vec<str>
+    body: u64
+    /// Where the part that matters stops, if that is before the end of the line.
+    stop: u64
+    defines: bool
+    /// What the summaries inside were taken of, in the order they were read.
+    scales: Vec<Scale>
+}
+
+/// A mean, sd, max, sum or standardize that has been worked out. The numbers are empty if they hang on a parameter.
+priv struct Scale {
+    of: Vec<f64>
+    live: bool
+    mean: u64
+    sd: u64
+}
+
+/// How far a `do` has got.
+@derive(Copy, Eq)
+pub enum Doing {
+    Nothing,
+    /// Working out this earlier line again.
+    Again(u64),
+    /// Reading its own expression.
+    Asked,
+}
+
+/// Look at the input of a mean, sd, max, sum or standardize. While a definition is worked out again for
+/// `do`, `z = standardize(x)` has to keep the scale it had: rescaling the new values would undo the change.
+/// `x - mean(x)` could be meant either way, so it is refused if the new values change it. The answer is
+/// the mean and sd to use, if they are older than this.
+pub fn Parser.scaled(mut p: Parser, t: Token, name: str, x: Val) -> Option<(u64, u64)> fails { Bad } {
+    let whole = name == "standardize"
+    let live = p.g.nodes[x.node].live
+    let inside = p.frame < p.symbols.len()
+    match p.doing {
+        .Nothing => {
+            let (mean, sd) = if whole { (p.g.unary(.Mean, x.node), p.g.unary(.Sd, x.node)) } else { (ppl.graph.NONE, ppl.graph.NONE) }
+            p.scales.push(Scale { of: if live { [] } else { p.g.v[x.node].clone() }, live, mean, sd })
+            if whole { .Some((mean, sd)) } else { .None }
+        },
+        .Again(k) => {
+            let i = p.scale
+            p.scale += 1
+            if i >= p.pasts[k].scales.len() { fail bad_at(t, "do can't work out this $name again.") }
+            if whole { return .Some((p.pasts[k].scales[i].mean, p.pasts[k].scales[i].sd)) }
+            let same = live == p.pasts[k].scales[i].live
+            if same && !live {
+                let now = p.g.v[x.node].clone()
+                same = now.len() == p.pasts[k].scales[i].of.len()
+                for j in 0..now.len() { same = same && now[j] == p.pasts[k].scales[i].of[j] }
+            }
+            if !same { fail bad_at(t, "A do changes what this $name is taken of, and it could mean the $name of the data or of the new values. For a scale that stays put, use standardize. Otherwise write the $name inside the do.") }
+            .None
+        },
+        .Asked => {
+            if whole || (inside && !live) { fail bad_at(t, "Inside do, it isn't clear which values this $name should use. Work it out on a line above, and use its name here.") }
+            .None
+        },
+    }
+}
+
+/// Whether `name(a, b) =` comes next.
+pub fn Parser.defines(p: Parser) -> bool {
+    if p.peek().kind != .Name || !marks(p.look(1), 40) { return false }
+    let k: u64 = 2
+    loop {
+        if p.look(k).kind != .Name { return false }
+        if marks(p.look(k + 1), 41) { return marks(p.look(k + 2), 61) }
+        if !marks(p.look(k + 1), 44) { return false }
+        k += 2
+    }
+}
+
+/// Keep a function for later. Its body is read each time it is used.
+pub fn Parser.define(mut p: Parser) fails { Bad } {
+    let t = p.next()
+    let name = p.text(t)
+    let taken = p.find(name).is_some() || p.owned(name).is_some() || algebra(name) || (operation(name).is_some() && name != "min") || grand(name) || ppl.dist.find(name).is_some()
+    for x in ["adstock", "lag", "cumsum", "standardize", "scan", "ode", "do", "log_density", "in_state", "mixture", "hidden_markov", "categorical", "censored", "truncated", "ordered", "ordered_logistic", "guided", "integrated", "lkj", "point"] { taken = taken || x == name }
+    if taken { fail bad_at(t, "$name already means something. Pick another name.") }
+    let inputs: Vec<str> = []
+    while !marks(p.next(), 41) {
+        let x = p.next()
+        for i in inputs {
+            if i == p.text(x) { fail bad_at(x, "${p.text(x)} is listed twice.") }
+        }
+        inputs.push(p.text(x))
+    }
+    let _ = p.next()
+    p.owns.push(Own { name: move name, inputs: move inputs, body: p.i })
+    if p.peek().kind == .Line { fail bad_at(p.peek(), "Write what the function works out after the =.") }
+    let depth: u64 = 0
+    while p.peek().kind != .Line && p.peek().kind != .End {
+        let t = p.next()
+        if marks(t, 40) || marks(t, 91) { depth += 1 }
+        if (marks(t, 41) || marks(t, 93)) && depth > 0 { depth -= 1 }
+        if depth == 0 && (marks(t, 61) || marks(t, 126)) { fail bad_at(t, "A function is a single expression on the same line as its name.") }
+    }
+    p.finish_line()?
+}
+
+pub fn Parser.owned(p: Parser, name: str) -> Option<u64> {
+    for i in 0..p.owns.len() {
+        if p.owns[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Work out one of the model's own functions.
+pub fn Parser.apply(mut p: Parser, t: Token, which: u64, values: [Val]) -> Val fails { Bad } {
+    let name = p.owns[which].name.clone()
+    p.calls += 1
+    if p.calls > MAX_CALLS || p.g.nodes.len() > MAX_STEPS { fail bad_at(t, "This takes too many steps for the browser. Use fewer rows or a simpler function.") }
+    if which >= p.ceiling { fail bad_at(t, "$name can only use functions from lines above it.") }
+    if values.len() != p.owns[which].inputs.len() { fail bad_at(t, "$name takes ${p.owns[which].inputs.len()} inputs, but this gives ${values.len()}.") }
+    let back = (p.i, p.ceiling, p.frame, p.plate, p.wide)
+    // The inputs of whatever called this one are out of sight in here.
+    let hidden: Vec<str> = []
+    for k in p.frame..p.symbols.len() { hidden.push(std.mem.replace(mut p.symbols[k].name, "")) }
+    let start = p.symbols.len()
+    for k in 0..values.len() {
+        let input = p.owns[which].inputs[k].clone()
+        p.symbols.push(Symbol { name: move input, val: values[k], role: .Derived })
+    }
+    p.frame = start
+    p.ceiling = which
+    p.plate = ONE
+    p.wide = ONE
+    p.i = p.owns[which].body
+    let v = p.sum()?
+    let end = p.peek()
+    if end.kind != .Line && end.kind != .End { fail bad_at(end, "Expected a new line here, but found ${p.text(end)}.") }
+    while p.symbols.len() > start { let _ = p.symbols.pop() ?? Symbol { name: "", val: v, role: .Derived } }
+    p.i = back.0
+    p.ceiling = back.1
+    p.frame = back.2
+    p.plate = back.3
+    p.wide = back.4
+    for k in 0..hidden.len() { p.symbols[p.frame + k].name = hidden[k].clone() }
+    v
+}
+
+/// Values between brackets, up to the closing one.
+pub fn Parser.inputs(mut p: Parser) -> Vec<Val> fails { Bad } {
+    let out: Vec<Val> = []
+    loop {
+        out.push(p.sum()?)
+        if !marks(p.peek(), 44) { break }
+        let _ = p.next()
+    }
+    p.eat(41, "to close the bracket")?
+    out
+}
+
+/// The name of one of the model's own functions, as the first input of `scan` or `ode`.
+pub fn Parser.named(mut p: Parser, usage: str) -> u64 fails { Bad } {
+    let t = p.next()
+    let .Some(which) = p.owned(p.text(t)) else { fail bad_at(t, "$usage starts with the name of a function from a line above, such as step(before, x) = 0.5 * before + x.") }
+    p.eat(44, "after the function's name")?
+    which
+}
+
+/// Values one after another, stacked with a row for each.
+pub fn Parser.pile(mut p: Parser, t: Token, move ids: Vec<u64>, shape: u64, cols: u64) -> Val fails { Bad } {
+    let node = p.g.gather_of(.Stack, move ids)
+    p.matrix(t, node, shape, cols)?
+}
+
+/// `scan(step, start, x, ...)`: step(before, x, ...) worked out row after row.
+pub fn Parser.scan(mut p: Parser, t: Token) -> Val fails { Bad } {
+    let _ = p.next()
+    let which = p.named("scan(step, start, x)")?
+    let at = p.peek()
+    let all = p.inputs()?
+    let state = all[0]
+    if state.cols != ONE || (state.shape != ONE && state.shape < PLAIN) { fail bad_at(at, "In scan(step, start, x), start is a single number or a list, such as [1, 0].") }
+    let along = ONE
+    for v in all[1..all.len()] {
+        if v.shape != ONE && v.shape < PLAIN {
+            if along != ONE && along != v.shape { fail bad_at(at, "In scan, everything after start needs the same size.") }
+            along = v.shape
+        }
+    }
+    if along == ONE { fail bad_at(at, "scan goes from row to row, so give it at least one column after start.") }
+    let first = state
+    let (order, _) = p.timeline(along)
+    let ids = Vec.filled<u64>(order.len(), 0)
+    for i in order {
+        let values: Vec<Val> = [state]
+        for v in all[1..all.len()] {
+            if v.shape != along {
+                values.push(v)
+                continue
+            }
+            let k = p.size(v.cols)
+            let index: Vec<u64> = []
+            for j in 0..k { index.push(i * k + j) }
+            let node = p.g.lookup(v.node, move index)
+            values.push(Val { node, shape: v.cols })
+        }
+        state = p.apply(t, which, values)?
+        if state.shape != first.shape || state.cols != ONE { fail bad_at(t, "${p.owns[which].name} has to give back the same size as start, which is ${p.form(first)}. It gave ${p.form(state)}.") }
+        ids[i] = state.node
+    }
+    p.pile(t, move ids, along, first.shape)?
+}
+
+/// `ode(slope, start, time, ...)`: the state at each time, when slope(t, state, ...) is how fast it changes.
+/// `start` is the state at time 0. Fourth-order Runge-Kutta with steps of a fixed size.
+pub fn Parser.ode(mut p: Parser, t: Token) -> Val fails { Bad } {
+    let usage = "ode(slope, start, time)"
+    let _ = p.next()
+    let which = p.named(usage)?
+    let at = p.peek()
+    let all = p.inputs()?
+    if all.len() < 2 { fail bad_at(at, "$usage needs a start and a column of times.") }
+    let state = all[0]
+    let when = all[1]
+    if state.cols != ONE || (state.shape != ONE && state.shape < PLAIN) { fail bad_at(at, "In $usage, start is a single number or a list, such as [0.99, 0.01].") }
+    if when.cols != ONE || when.shape == ONE || p.g.nodes[when.node].live { fail bad_at(at, "In $usage, time is a column of times.") }
+    let n = p.g.len(when.node)
+    let pairs: Vec<(f64, u64)> = []
+    for i in 0..n {
+        let x = p.g.v[when.node][i]
+        if !(x >= 0.0) { fail bad_at(at, "In $usage, start is the state at time 0, so no time can be below 0. Subtract the first time.") }
+        pairs.push((x, i))
+    }
+    std.slice.sort_unstable_by(mut pairs, { (a: (f64, u64), b: (f64, u64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    let last = pairs[n - 1].0
+    let first = state
+    let now: f64 = 0.0
+    let ids = Vec.filled<u64>(n, 0)
+    for (x, i) in pairs {
+        if x > now {
+            let steps = std.f64.ceil((x - now) / last * LEAPS.to_f64() - 0.000001).to_u64()
+            let h = (x - now) / steps.to_f64()
+            for s in 0..steps {
+                let t0 = now + h * s.to_f64()
+                let slopes: Vec<u64> = []
+                for part in 0..4 {
+                    let ahead = if part == 0 { 0.0 } else if part == 3 { h } else { h / 2.0 }
+                    let there = state.node
+                    if part > 0 {
+                        let size = p.g.number(ahead)
+                        let move_by = p.g.binary(.Mul, slopes[part - 1], size)
+                        there = p.g.binary(.Add, state.node, move_by)
+                    }
+                    let clock = p.g.number(t0 + ahead)
+                    let values: Vec<Val> = [Val { node: clock, shape: ONE }, Val { node: there, ..state }]
+                    for v in all[2..all.len()] { values.push(v) }
+                    let slope = p.apply(t, which, values)?
+                    if slope.shape != first.shape || slope.cols != ONE { fail bad_at(t, "${p.owns[which].name} has to give a rate of change for each part of start, which is ${p.form(first)}. It gave ${p.form(slope)}.") }
+                    slopes.push(slope.node)
+                }
+                let two = p.g.number(2.0)
+                let middle = p.g.binary(.Add, slopes[1], slopes[2])
+                let inner = p.g.binary(.Mul, middle, two)
+                let ends = p.g.binary(.Add, slopes[0], slopes[3])
+                let sum = p.g.binary(.Add, ends, inner)
+                let sixth = p.g.number(h / 6.0)
+                let change = p.g.binary(.Mul, sum, sixth)
+                state.node = p.g.binary(.Add, state.node, change)
+            }
+            now = x
+        }
+        ids[i] = state.node
+    }
+    p.pile(t, move ids, when.shape, first.shape)?
+}
+
+/// Whether the right side that starts at token `from_token` uses any of these names, itself or through a function.
+priv fn Parser.leans(p: Parser, from_token: u64, stop: u64, names: [str]) -> bool {
+    let k = from_token
+    while k < stop && p.tokens[k].kind != .Line && p.tokens[k].kind != .End {
+        if p.tokens[k].kind == .Name {
+            let word = p.text(p.tokens[k])
+            for x in names {
+                if x == word { return true }
+            }
+            // Called here, or handed to scan or ode by name. A function only uses ones above it, so this ends.
+            {
+                if p.owned(word) is .Some(f) {
+                    // Its inputs hide columns of the same name.
+                    let seen: Vec<str> = []
+                    for x in names {
+                        let hidden = false
+                        for i in p.owns[f].inputs { hidden = hidden || i == x }
+                        if !hidden { seen.push(x.clone()) }
+                    }
+                    if p.owns[f].body < from_token && p.leans(p.owns[f].body, NO_STOP, seen) { return true }
+                }
+            }
+        }
+        k += 1
+    }
+    false
+}
+
+/// Remember a statement that has just been read, for `do`. `start` is its first token.
+pub fn Parser.passed(mut p: Parser, start: u64) {
+    let scales = std.mem.take(mut p.scales)
+    // A function, or a log_density, names nothing that do could change.
+    if p.tokens[start].kind == .Name && marks(p.tokens[start + 1], 40) { return }
+    let names: Vec<str> = []
+    let depth: u64 = 0
+    let k = start
+    while p.tokens[k].kind != .Line && p.tokens[k].kind != .End {
+        let t = p.tokens[k]
+        if marks(t, 126) || marks(t, 61) {
+            let stop = NO_STOP
+            if marks(t, 126) && (p.text(p.tokens[k + 1]) == "guided" || p.text(p.tokens[k + 1]) == "integrated") {
+                // The outcome is named on the right. It hangs on the whole line, and the effect on its prior.
+                let j = k + 1
+                while p.tokens[j].kind != .Line && p.tokens[j].kind != .End && !marks(p.tokens[j], 126) { j += 1 }
+                stop = j - 1
+                p.pasts.push(Past { names: [p.text(p.tokens[j - 1])], body: k + 1, stop: NO_STOP, defines: false, scales: [] })
+            }
+            p.pasts.push(Past { names: move names, body: k + 1, stop, defines: marks(t, 61), scales: move scales })
+            return
+        }
+        // Skip the group in name[group], but not the columns in [y1, y2].
+        if marks(t, 91) && k > start && p.tokens[k - 1].kind == .Name { depth += 1 }
+        if marks(t, 93) && depth > 0 { depth -= 1 }
+        if t.kind == .Name && depth == 0 && !marks(p.tokens[k + 1], 40) { names.push(p.text(t)) }
+        k += 1
+    }
+}
+
+/// `do(name = value, expression)`: the expression, had `name` been set to `value` by hand. Several can be set at once, as in
+/// `do(tv = 0, search = 0, mu)`.
+///
+/// Definitions that lean on the name are worked out again. Everything drawn at random keeps its value,
+/// so anything drawn from what changed can't be used: its own value would have been different.
+pub fn Parser.suppose(mut p: Parser, t: Token) -> Val fails { Bad } {
+    let _ = p.next()
+    let target = p.next()
+    if target.kind != .Name || !marks(p.peek(), 61) { fail bad_at(target, "Write what to change first, as in do(price = 2, mean(mu)).") }
+    if p.stale.len() > 0 { fail bad_at(t, "This line has a do of its own, and another do changes what it depends on. One do can't go inside another, so write the change out in a line of its own.") }
+    if p.frame < p.symbols.len() { fail bad_at(t, "do can't go inside a function.") }
+    // Every new value is read first, so that each means what it says whatever the others change.
+    let targets: Vec<str> = []
+    let wanted: Vec<(u64, Val, bool)> = []
+    loop {
+        let own = if targets.len() == 0 { target } else { p.next() }
+        let name = p.text(own)
+        let .Some(which) = p.find(name) else { fail bad_at(own, "$name isn't defined yet.") }
+        for x in targets { if x == name { fail bad_at(own, "$name is set twice.") } }
+        for g in p.groups {
+            if g.column == which { fail bad_at(own, "$name splits the data into groups, so do can't change it.") }
+        }
+        let _ = p.next()
+        let at = p.peek()
+        let v = p.sum()?
+        p.eat(44, "after the new value, as in do(price = 2, mean(mu))")?
+        let old = p.symbols[which].val
+        if v.shape != old.shape || v.cols != old.cols {
+            if v.shape != ONE || v.cols != ONE { fail bad_at(at, "$name is ${p.form(old)}, but the new value is ${p.form(v)}.") }
+            let cells = p.size(old.shape) * p.size(old.cols)
+            v = Val { node: p.g.lookup(v.node, Vec.filled<u64>(cells, 0)), shape: old.shape, cols: old.cols }
+        }
+        wanted.push((which, v, p.symbols[which].read))
+        targets.push(name)
+        if p.peek().kind != .Name || !marks(p.look(1), 61) { break }
+    }
+    let kept: Vec<(u64, Val)> = []
+    // From here on each name stands for its new value, so meeting it is no use of the old one.
+    for w in wanted {
+        p.symbols[w.0].used = true
+        kept.push((w.0, p.symbols[w.0].val))
+        p.symbols[w.0].val = w.1
+    }
+    let changed = targets.clone()
+    // Never a name, but it marks that a do is under way.
+    p.stale.push("")
+    let here = p.i
+    // Only what the expression leans on, itself or through other definitions, has to be worked out.
+    let needed = Vec.filled<bool>(p.pasts.len(), false)
+    let depth: u64 = 1
+    let close = here
+    while p.tokens[close].kind != .Line && p.tokens[close].kind != .End {
+        if marks(p.tokens[close], 40) { depth += 1 }
+        if marks(p.tokens[close], 41) { depth -= 1 }
+        if depth == 0 { break }
+        close += 1
+    }
+    for back in 0..p.pasts.len() {
+        let k = p.pasts.len() - 1 - back
+        let names = p.pasts[k].names.clone()
+        needed[k] = p.leans(here, close, names)
+        for j in k + 1..p.pasts.len() { needed[k] = needed[k] || (needed[j] && p.leans(p.pasts[j].body, p.pasts[j].stop, names)) }
+    }
+    for k in 0..p.pasts.len() {
+        if !needed[k] && p.pasts[k].defines { continue }
+        // What defines the name itself no longer matters, nor does anything above it.
+        let own = false
+        for x in p.pasts[k].names { own = own || targets.contains(x) }
+        let spoiled = p.leans(p.pasts[k].body, p.pasts[k].stop, p.stale)
+        if own || !(spoiled || p.leans(p.pasts[k].body, p.pasts[k].stop, changed)) { continue }
+        if !p.pasts[k].defines {
+            for x in p.pasts[k].names { p.stale.push(x.clone()) }
+            continue
+        }
+        let line = p.pasts[k].names[0].clone()
+        let .Some(i) = p.find(line) else { continue }
+        if spoiled {
+            p.stale.push(line.clone())
+            continue
+        }
+        p.i = p.pasts[k].body
+        let before = p.symbols[i].val
+        // Only a line that began name[group] = works group by group. Others can end with a value for each group too.
+        let grouped = p.pasts[k].body >= 2 && marks(p.tokens[p.pasts[k].body - 2], 93)
+        p.plate = if grouped && before.shape >= GROUPS && before.shape < PLAIN { before.shape } else { ONE }
+        kept.push((i, before))
+        p.doing = .Again(k)
+        p.scale = 0
+        let again = p.sum()?
+        p.symbols[i].val = again
+        changed.push(line)
+    }
+    p.plate = ONE
+    p.i = here
+    p.doing = .Asked
+    let out = p.sum()?
+    p.doing = .Nothing
+    p.eat(41, "to close do")?
+    for (i, was) in kept { p.symbols[i].val = was }
+    for w in wanted { p.symbols[w.0].read = w.2 }
+    p.stale.clear()
+    out
+}
+
+/// `log_density(expression)` on a line of its own, added to the model's log density.
+pub fn Parser.added(mut p: Parser, t: Token) fails { Bad } {
+    let _ = p.next()
+    let _ = p.next()
+    let v = p.sum()?
+    p.eat(41, "to close log_density")?
+    if !p.g.nodes[v.node].live { fail bad_at(t, "This doesn't depend on any parameter, so it changes nothing.") }
+    // One value for each row is about the data. Anything else is about the parameters.
+    if v.shape == ROWS {
+        p.g.mute = p.prior
+        p.g.plain(v.node, 1.0)
+        p.g.mute = false
+        p.observed += 1
+        p.own_terms += 1
+    } else {
+        p.g.plain(v.node, 1.0)
+    }
+    p.finish_line()?
+}
+
+/// `effect[group] ~ guided(normal(mean, sd), y ~ poisson_log(rest))`, after its name. With `exact` the word is `integrated`, and
+/// the effects leave the sampler: for a normal outcome, what is left of each after its peak and sharpness is a standard
+/// normal whatever the rest is, so the density at the peak is the density without the effects.
+///
+/// The outcome is `rest + effect[group]` on its own scale. Each effect is measured from the peak of
+/// what is known about it, in units of how sharp that peak is, so the sampler sees something close to a
+/// standard normal however much or little data a group has. The peak and its sharpness are those of the
+/// Laplace approximation. Nothing is approximated here: the density is the exact one, and the peak only
+/// decides where to measure from.
+pub fn Parser.guided(mut p: Parser, t: Token, move name: str, shape: u64, exact: bool) fails { Bad } {
+    let word = if exact { "integrated" } else { "guided" }
+    let usage = if exact { "integrated(normal(mean, sd), y ~ normal(rest, sd))" } else { "guided(normal(mean, sd), y ~ poisson_log(rest))" }
+    let at = p.next()
+    let _ = p.next()
+    if shape < GROUPS || shape >= PLAIN || p.wide != ONE { fail bad_at(t, "$word is for one effect in each group, as in effect[store] ~ $usage.") }
+    let none = ppl.graph.NONE
+    let c = p.call(shape, name)?
+    if c.info.dist != .Normal || c.limits.form != .Plain || c.parts != none || c.weights != none { fail bad_at(at, "$word starts with normal(mean, sd), as in $usage.") }
+    p.eat(44, "and the outcome, as in $usage")?
+    let column = p.next()
+    let y = p.text(column)
+    let i = p.table.columns.len()
+    for k in 0..p.table.columns.len() {
+        if p.table.columns[k].name == y { i = k }
+    }
+    if column.kind != .Name || i == p.table.columns.len() || p.symbols[i].val.node == none || p.live(i) { fail bad_at(column, "Expected a column of outcomes here, as in $usage.") }
+    p.symbols[i].used = true
+    p.not_empty(column, i)?
+    p.eat(126, "after ${p.text(column)}")?
+    p.plate = ONE
+    let family = p.peek()
+    let l = p.call(ROWS, y)?
+    p.plate = shape
+    p.eat(41, "to close $word")?
+    let kind: u64 = match l.info.dist {
+        .PoissonLog => 0,
+        .BernoulliLogit => 1,
+        .BinomialLogit => 2,
+        .Normal => 3,
+        _ => 9,
+    }
+    if exact && kind != 3 { fail bad_at(family, "integrated needs a normal outcome, because only then can the effects be worked out exactly. For counts and yes or no, write guided instead.") }
+    if kind == 9 || l.limits.form != .Plain || l.parts != none { fail bad_at(family, "$word works with poisson_log, bernoulli_logit, binomial_logit and normal outcomes.") }
+    let (rest, side) = if kind == 2 { (l.args[1], l.args[0]) } else { (l.args[0], if kind == 3 { l.args[1] } else { p.g.number(1.0) }) }
+    if kind == 2 && p.g.nodes[side].live { fail bad_at(family, "The number of trials has to come from the data.") }
+    // With the priors alone there is no outcome to work them out from, so they are sampled.
+    let drawn = exact && !p.prior && p.echo.len() == 0
+    let n = p.size(shape)
+    if !drawn && p.g.size + n > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE parameters.") }
+    let outcome = p.symbols[i].val
+    p.inspect(column, y, outcome, l)?
+    let groups = p.groups[shape - GROUPS].index.clone()
+    // The peaks, then how sharp each is.
+    let both = p.g.peak([c.args[0], c.args[1], rest, side, outcome.node], groups, n, kind)
+    let first: Vec<u64> = []
+    let second: Vec<u64> = []
+    for k in 0..n {
+        first.push(k)
+        second.push(n + k)
+    }
+    let middle = p.g.lookup(both, move first)
+    let sharp = p.g.lookup(both, move second)
+    let z = if drawn { p.g.later(n) } else { p.g.input(n) }
+    let from = p.g.scores()
+    let root = p.g.unary(.Sqrt, sharp)
+    let off = p.g.binary(.Div, z, root)
+    let effect = p.g.binary(.Add, middle, off)
+    let size = p.g.unary(.Log, sharp)
+    p.g.plain(size, -0.5)
+    p.g.density(.Normal, effect, c.args[0], c.args[1], none)
+    p.top(c, effect)
+    let v = p.made(t, effect, shape)?
+    p.reports.push(Report { name: name.clone(), val: v })
+    p.symbols.push(Symbol { name, val: v, role: .Parameter })
+    let spread = p.g.lookup(effect, move groups)
+    let whole = p.g.binary(.Add, rest, spread)
+    let full = Call { args: if kind == 2 { [side, whole, none] } else { [whole, l.args[1], none] }, ..l }
+    let gaps = p.table.columns[i].gaps.clone()
+    let second = p.echoed(0)
+    if second is .Some(again) { if gaps.len() == 0 { p.weigh(full, again) } }
+    if gaps.len() == 0 { p.weigh(full, outcome.node) } else {
+        let kept: Vec<u64> = []
+        for row in 0..p.table.rows {
+            if !std.f64.is_nan(p.g.v[outcome.node][row]) { kept.push(row) }
+        }
+        let seen = p.g.lookup(outcome.node, kept.clone())
+        let known = p.only(full, kept)
+        if second is .Some(again) {
+            let other = p.g.lookup(again, kept.clone())
+            p.weigh(known, other)
+        }
+        p.weigh(known, seen)
+        p.notes.push("$y is blank in ${rows_of(gaps.len())}, which will be predicted.")
+        p.symbols[i].open = false
+    }
+    if drawn { p.apart.push((t, z, from, p.g.scores())) }
+    let blank = gaps.len() > 0
+    p.watch(y, full, outcome.node, gaps, blank, [])
+}

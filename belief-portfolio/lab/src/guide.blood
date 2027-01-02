@@ -1,0 +1,310 @@
+/// What each example is about: its question, how the model goes about it, what to look at after the fit, and one change
+/// that teaches something. Code is marked with backticks, and a test holds every marked name to the example it is in.
+namespace lab.guide
+
+pub struct Guide {
+    pub question: str
+    pub how: str
+    pub read: str
+    /// The change to try: its name, what it shows, and the pieces of the model it replaces.
+    pub change: str
+    pub why: str
+    pub swaps: Vec<(str, str)>
+    /// The quantities worth reading first, and the two whose draws make the hill.
+    pub keys: Vec<str>
+    pub hill: (str, str)
+}
+
+/// One for each of `lab.examples.all()`, in the same order.
+pub fn all() -> Vec<Guide> {
+    [
+        Guide {
+            question: "Eight schools each tried the same kind of coaching before an exam. Did it help, and did it help some schools more than others?"
+            how: "`theta[school]` is the true effect at one school. All eight are drawn from one bell curve, with its middle at `mu` and a spread of `tau`. A school with a noisy result therefore borrows from the others. `noncentered` writes the same curve in a form that is easier to sample."
+            read: "School A measured 28 points. Compare that with `theta[A]`, which the other schools pull most of the way back. Then look at `tau`: it could well be near zero, so these data don't show that the schools differ at all."
+            change: "Let every school stand alone"
+            why: "This fixes `tau` at 100, so schools hardly learn from each other. Each estimate goes back to about what its own study measured, and its range gets wider."
+            swaps: [("tau ~ half_cauchy(5)", "tau = 100")]
+            keys: ["mu", "tau", "theta[A]", "theta[C]", "theta[H]"]
+            hill: ("theta[A]", "tau")
+        },
+        Guide {
+            question: "How does one thing rise or fall with another, and how sure can you be? This is the smallest model worth fitting."
+            how: "The line is `intercept + slope * x`. Points scatter around it by `noise`, which is unknown too. Each unknown starts with a wide guess, and a thousand rows soon take over from it."
+            read: "The ranges for `intercept`, `slope` and `noise` are narrow. The data are simulated, so you can check them against the true values above. About 3 in 50 such ranges should miss."
+            change: "Let stray points count for less"
+            why: "A `student_t` has fatter tails than a `normal`, so one wild point can't drag the line far. There are no wild points here, so the line stays put. Only `noise` gets smaller, because it now measures the middle of the scatter and leaves the edges to the tails."
+            swaps: [("y ~ normal(intercept + slope * x, noise)", "y ~ student_t(4, intercept + slope * x, noise)")]
+            keys: ["intercept", "slope", "noise"]
+            hill: ("intercept", "slope")
+        },
+        Guide {
+            question: "Twenty clinics tried a treatment. Does it work, once you allow for some clinics doing better than others anyway?"
+            how: "Each patient either recovered or didn't, so the model works on the log odds and `bernoulli_logit` turns them into a chance. Every clinic has a starting level, `clinic_effect[clinic]`, and they all share one `benefit`."
+            read: "`odds_ratio` is the plain answer: how many times better the odds of recovering are with treatment. If its range stays above 1, the treatment helped. `spread` says how much the clinics differ before anyone is treated."
+            change: "Ignore the clinics"
+            why: "Every patient now has the same starting level. Patients were split evenly within each clinic, so `benefit` moves only a little, and `spread` has nothing left to do. Had some clinics treated more people than others, leaving the clinics out could have misled you."
+            swaps: [("clinic_effect[clinic] ~ normal(baseline, spread)\n", ""), ("clinic_effect[clinic] + benefit", "baseline + benefit")]
+            keys: ["benefit", "odds_ratio", "baseline", "spread"]
+            hill: ("baseline", "benefit")
+        },
+        Guide {
+            question: "How much do television and search add to sales, when an advert keeps working after it has run and each extra one does a little less?"
+            how: "`adstock` lets a share of each week's television, `tv_carry`, live on into the next. Then `tv_curve` levels off: at a stock of `tv_half` it has reached half of its full effect. Search is left as a straight line, and `trend` takes up the slow growth."
+            read: "`tv_effect` is the most that television could ever add, and not what it adds now. Turn the hill to see that it is tied to `tv_half`: a high ceiling that is far away looks much like a lower one nearby. That is common in media mix models, and it is why experiments help."
+            change: "Take away the carryover"
+            why: "Television now works only in the week it runs. The model has to explain the good weeks after a burst some other way, and `noise` goes up."
+            swaps: [("tv_stock = adstock(tv, tv_carry)", "tv_stock = tv")]
+            keys: ["tv_effect", "tv_half", "tv_carry", "search_effect", "noise"]
+            hill: ("tv_half", "tv_effect")
+        },
+        Guide {
+            question: "Visits to a site grow week by week. How fast, when the counts jump about more than chance alone would make them?"
+            how: "Counts from a steady rate follow a Poisson, whose spread is fixed by its average. Real counts often vary more. `neg_binomial` has one more unknown, `shape`, for that: the smaller it is, the wilder the counts."
+            read: "`growth` is the rise in the log of visits over a year. `shape` is small here, which says that a Poisson would have been too sure of itself."
+            change: "Use a Poisson instead"
+            why: "`growth` hardly moves, but its range shrinks to less than half. That confidence isn't earned. In the chart, far too many weeks fall outside the range the model expects."
+            swaps: [("neg_binomial(exp(level + growth * week / 52), shape)", "poisson(exp(level + growth * week / 52))")]
+            keys: ["level", "growth", "shape"]
+            hill: ("level", "growth")
+        },
+        Guide {
+            question: "Advertising lifts sales more in some stores than in others. Does it lift them more in the stores that sell well already?"
+            how: "Every store has two numbers of its own: `usual[store]`, its sales without ads, and `lift[store]`, what ads add. `multi_normal` draws the two together, so the model can learn that they rise and fall as a pair. `lkj(2)` is a mild guess that they don't."
+            read: "`corr(usual, lift)` is the answer, and its range is wide. Twenty stores are not many when the question is about how stores differ. Compare it with the true value of 0.6 to see how little 300 rows can say about it."
+            change: "Insist that they are unrelated"
+            why: "`lkj(200)` all but rules out a correlation. The average lift, `lift_mean`, stays about where it was. What is lost is what one number of a store could tell you about the other."
+            swaps: [("lkj(2)", "lkj(200)")]
+            keys: ["corr(usual, lift)", "lift_mean", "lift_spread", "sales_spread"]
+            hill: ("usual[s16]", "lift[s16]")
+        },
+        Guide {
+            question: "Visits rise on warm days, but some temperatures were never written down and four days are still to come. Must you throw those rows away?"
+            how: "`temperature` gets a line of its own, so each blank becomes one more unknown. It is pulled two ways: towards the `typical` day, and towards whatever would explain that day's visits. Blank visits are predicted in the same way."
+            read: "`temperature[row 3]` is a blank that was filled in, with its doubt. `per_degree` uses every row, and allows for the temperatures it had to guess."
+            change: "Start out stubborn"
+            why: "The guess for `per_degree` now says that a degree adds almost nothing. The data disagree, and the answer lands between the two. Look at what is left over: `noise` goes up."
+            swaps: [("per_degree ~ normal(0, 5)", "per_degree ~ normal(0, 0.3)")]
+            keys: ["per_degree", "base", "noise", "temperature[row 3]"]
+            hill: ("temperature[row 3]", "per_degree")
+        },
+        Guide {
+            question: "British coal mines had fewer disasters late in the 1800s than before. In which year did things change?"
+            how: "There is one rate `before` the change and another `after` it. The year itself, `change`, is a whole number, and slopes can't work with those. So the engine adds up every possible year exactly and draws the year afterwards."
+            read: "`change` has a range of years and not one date. `before` and `after` are disasters a year. Turn the hill to see that a few years are much more plausible than their neighbours."
+            change: "Let it get safer little by little"
+            why: "The rate now slides smoothly from `before` to `after` over the whole period, with no turning point. Compare the two in the lab, under Check, to see which one predicts better."
+            swaps: [("change ~ uniform_int(1852, 1961)\n", ""), ("if(year < change, before, after)", "before * (after / before) ^ ((year - 1851) / 110)")]
+            keys: ["change", "before", "after"]
+            hill: ("change", "before")
+        },
+        Guide {
+            question: "Visits wander up and down with no formula behind them. Where is the curve, and how far ahead can it be trusted?"
+            how: "A Gaussian process is a guess about curves: days that are close together have similar values. `length` says how many days count as close, and `swing` how far the curve strays. `fast_gp` builds it from a small set of waves, which is much quicker than the exact version."
+            read: "Look at the last 20 days, which are blank. The range is narrow at first and then opens up, as the curve forgets where it was. `length` sets how soon."
+            change: "Expect quicker turns"
+            why: "The guess for `length` is now about a week. The data still pull it back towards their own pace. Where there are no data, a shorter length forgets sooner."
+            swaps: [("length ~ inv_gamma(5, 100)", "length ~ inv_gamma(20, 120)")]
+            keys: ["length", "swing", "noise", "level"]
+            hill: ("length", "swing")
+        },
+        Guide {
+            question: "Price and ads move both units sold and visits. What does each do to each, and do the two outcomes share something the model can't see?"
+            how: "`B` is a table of effects, with a row for each cause and a column for each outcome. `X @ B` works out both averages in one go. What is left over may move together, and `C` holds that correlation."
+            read: "`B[2,1]` is what price does to units, and `B[3,2]` what ads do to visits. `C[2,1]` is the shared leftover: a day with surprisingly many visits tends to sell surprisingly many units."
+            change: "Forget about ads"
+            why: "Ads raise both outcomes. Leave them out, and what they did has to go somewhere. It turns up in `C[2,1]` and in both spreads, `s`."
+            swaps: [("X = [1, price, ads]", "X = [1, price]"), ("B[3, 2]", "B[2, 2]")]
+            keys: ["B[2,1]", "B[2,2]", "B[3,1]", "B[3,2]", "C[2,1]", "s[1]", "s[2]"]
+            hill: ("B[1,1]", "B[2,1]")
+        },
+        Guide {
+            question: "Some customers spend little and some a lot, but nobody labelled them. Can you find the two kinds from the amounts alone?"
+            how: "`mixture` says that each amount came from one of two bell curves, and adds up both possibilities. Writing the second as `low + gap`, with a `gap` above zero, stops the two from swapping names halfway through."
+            read: "`share[1]` is the part of customers who spend little. `low` and `high` are what each kind spends. Customers in between could be either, and the model never claims to know."
+            change: "Insist on equal halves"
+            why: "`dirichlet(500)` is a strong guess that each kind is half of the customers. To hold on to it, one of the two curves has to stretch, and it can be either. Some chains settle on one answer and some on the other. The checks fail, and the hill below has more than one top. Averages mean nothing here, and that is what R-hat is for."
+            swaps: [("dirichlet(1)", "dirichlet(500)")]
+            keys: ["share[1]", "low", "high", "spread_low", "spread_high"]
+            hill: ("low", "gap")
+        },
+        Guide {
+            question: "Flu went through a boarding school in two weeks. How many others did each ill boy infect?"
+            how: "A differential equation moves boys from healthy to ill to recovered. `contact` is how fast flu passes on, and `leave` how fast boys get better. `ode` solves it again for every step of the sampler, with its slopes. The first ill boy is taken as known."
+            read: "`each_infects` is `contact / leave`, the number that says whether an outbreak takes off. Above 1 it grows. Turn the hill to see how well two weeks of counts pin both rates down."
+            change: "Bring in a doctor's guess"
+            why: "Suppose a doctor is sure that boys recover in about three days. That puts `leave` close to a third. The counts say otherwise. `each_infects` jumps, and `shape` falls: what the curve can no longer follow is put down to noise."
+            swaps: [("leave ~ half_normal(1)", "leave ~ normal(0.33, 0.03)")]
+            keys: ["each_infects", "contact", "leave", "shape"]
+            hill: ("contact", "leave")
+        },
+        Guide {
+            question: "What does television earn across six regions, when the only experiments were about search?"
+            how: "Each region has its own level, television ceiling and search effect, and learns from the others. `adstock` starts afresh in each region. The lift tests are a second table, and `tests.lift` ties them to the same `search_effect` that the sales use. Pinning search down leaves less for television to hide behind."
+            read: "`tv_gain` and `search_gain` are what an average week would lose if that channel went dark. They are worked out by running the model again with the channel set to 0. Turn the hill to see what stays unsure: `tv_typical` and `half`."
+            change: "Throw the experiments away"
+            why: "Without the lift tests, sales alone have to say what search does. Here the range of `search_gain` gets only a little wider, because search already goes up and down a lot by itself. Where spending is steady, an experiment is often all there is to go on. It pays to check before you buy one."
+            swaps: [("tests.lift ~ normal(search_effect[tests.region], tests.error)\n", "")]
+            keys: ["tv_gain", "search_gain", "search_typical", "keep", "half"]
+            hill: ("half", "tv_typical")
+        },
+        Guide {
+            question: "Lynx eat hares. When hares are many, lynx multiply, and then the hares run out. Can two short equations follow twenty years of furs?"
+            how: "Hares `grow` and are `eaten`. Lynx `starve` and `feed`. The two unknowns that matter most, `hares_middle` and `lynx_middle`, are the numbers each animal swings around, which are easier to guess than the raw rates."
+            read: "`hare_error` and `lynx_error` say how far the pelts stray from the curves, as a share of their size. Turn the hill: `grow` and `starve` trade off, because together they set how long a cycle takes."
+            change: "Look only at the hares"
+            why: "The lynx counts are ignored, but the equations still have lynx in them. The hares alone can say when lynx were many, though hardly how many: see `lynx_middle`."
+            swaps: [("lynx ~ lognormal(log(S @ [0, 1]), lynx_error)\n", "")]
+            keys: ["grow", "starve", "hares_middle", "lynx_middle", "hare_error"]
+            hill: ("grow", "starve")
+        },
+        Guide {
+            question: "Sixty students sat fifteen questions. Who is able, which questions are hard, and which ones tell you anything?"
+            how: "Every answer depends on a student and a question. `skill[student]` and `hard[question]` are on one scale: when they are equal, the chance of a right answer is a half. `sharp[question]` says how quickly that chance changes around there."
+            read: "Compare `hard[q1]` with `hard[q15]`. A sharp question separates students well, and a blunt one is close to a coin toss. Students are harder to pin down than questions, because each one gave only fifteen answers."
+            change: "Make every question equally telling"
+            why: "With `sharp` held close to 1, the model has only difficulty left to explain the answers. This simpler version is known as the Rasch model."
+            swaps: [("lognormal(0, 0.4)", "lognormal(0, 0.01)")]
+            keys: ["hard[q1]", "hard[q8]", "hard[q15]", "sharp[q1]", "skill[s21]", "skill[s8]"]
+            hill: ("hard[q15]", "sharp[q15]")
+        },
+        Guide {
+            question: "A drug kept leukemia away for longer. By how much, when some patients were still well at the end of the study?"
+            how: "For a patient who was still well, the weeks are only a lower limit. `censored` handles that: it asks how likely it was to last at least so long. `weibull` lets the risk rise or fall with time, and `shape` says which."
+            read: "`times_longer` is how many times longer patients on the drug stayed well. `median_placebo` and `median_drug` say the same in weeks. If `shape` is above 1, the risk of a relapse grows with time. In the chart, a patient who was still well counts at the week they were last seen, and no simulation follows that patient any longer."
+            change: "Pretend that everyone relapsed"
+            why: "This treats the last week of each healthy patient as the week they fell ill. Most of them were on the drug, so `median_drug` comes out too short. It is an easy mistake to make, and the data look the same."
+            swaps: [("if(relapsed == 1, inf, weeks)", "inf")]
+            keys: ["times_longer", "median_placebo", "median_drug", "shape"]
+            hill: ("median_placebo", "times_longer")
+        },
+        Guide {
+            question: "Six pollsters ask the same question week after week, and each leans a little. Where does opinion really stand?"
+            how: "Support drifts as a `random_walk`: each week is the last one plus a small `step`. Every pollster adds a steady `lean[pollster]`. Because they overlap, the model can tell a lean from a real move."
+            read: "`support` has a value for each week, and the last one is where things stand. `lean` is on the log odds scale, where 0.04 is about 1 point. No model can find a lean that all six share, so that stays a risk."
+            change: "Ignore the leans"
+            why: "No pollster leans any more, so the differences between them have to be movement. Opinion seems to jump about more: watch `step`. The model check in the lab finds the pollster that no longer fits. (`lean_sd` still has its prior, but nothing uses it.)"
+            swaps: [(" + lean[pollster])", ")")]
+            keys: ["support[1]", "support[30]", "step", "lean_sd", "lean[Pollster 4]"]
+            hill: ("lean_sd", "step")
+        },
+        Guide {
+            question: "Which teams are strong, once you allow for whom they played and where?"
+            how: "The goals in each match are a Poisson count. Its rate comes from one side's `attack`, the other side's `defence` and, for the home team, `at_home`. All ten teams share a spread, so a lucky season doesn't look like greatness."
+            read: "`home_boost` is how many times more goals a team scores at home. A `defence` below zero lets in more than most. The ranges overlap a lot, so 90 matches rank the middle of this table badly."
+            change: "Expect teams to be alike"
+            why: "Both spreads are held near zero, so every `attack` and `defence` is pulled to the middle. The home advantage stays, because it isn't about teams."
+            swaps: [("attack_sd ~ half_normal(0.5)", "attack_sd ~ half_normal(0.03)"), ("defence_sd ~ half_normal(0.5)", "defence_sd ~ half_normal(0.03)")]
+            keys: ["home_boost", "attack_sd", "defence_sd", "attack[1]", "defence[6]"]
+            hill: ("typical", "at_home")
+        },
+        Guide {
+            question: "Some days are busy and some are quiet, but only the number of orders was written down. Which were which?"
+            how: "Each day is in one of two hidden states and tends to stay there. `move` holds the chances of staying or changing. `hidden_markov` adds up every possible history in one pass. `ordered` keeps the first level below the second, so the states can't swap names."
+            read: "`busy_days` counts the busy days, and `busy_adds` is what such a day is worth. `move[2,2]` is the chance that a busy day is followed by another."
+            change: "Give the days no memory"
+            why: "`dirichlet(500)` insists that each new day is a coin toss, whatever the day before was. Days in between the two levels lose the help of their neighbours, and `busy_days` shifts."
+            swaps: [("move[2, 2] ~ dirichlet(2)", "move[2, 2] ~ dirichlet(500)")]
+            keys: ["busy_days", "busy_adds", "level[1]", "level[2]", "move[2,2]"]
+            hill: ("level[1]", "level[2]")
+        },
+        Guide {
+            question: "You have twelve possible causes and sixty weeks. Which of them matter, when most probably don't?"
+            how: "A `horseshoe` is a guess that most effects are close to zero and a few are large. It squeezes the small ones hard and leaves the big ones almost alone. That is different from picking winners first and then fitting them, which makes you too sure."
+            read: "`effect[1]` is price, `effect[2]` is ads and `effect[9]` is hours. The others should sit close to zero. Turn the hill for two effects that both survived."
+            change: "Use plain guesses"
+            why: "`normal(0, 10)` treats all twelve the same. The three real effects stay, but the other nine are no longer held down, and their ranges widen: see `effect[3]`."
+            swaps: [("horseshoe(1, 10)", "normal(0, 10)")]
+            keys: ["effect[1]", "effect[2]", "effect[9]", "effect[3]", "effect[4]"]
+            hill: ("effect[1]", "effect[2]")
+        },
+        Guide {
+            question: "Shops that show more ads also sell more. Is it the ads, or are ads shown where people buy anyway?"
+            how: "A group effect, `shop_effect[shop]`, is assumed to have nothing to do with the ads. Here it does. Adding each shop's own `average` gives that link a place to go, which is `between`. What is left for `ads_effect` is the comparison inside each shop."
+            read: "`ads_effect` sits around 0, which is the truth here. `between` is large, and it is not an effect of ads: it says that shops with many ads are different shops."
+            change: "Leave the averages out"
+            why: "This is the model most people would write. Now `ads_effect` looks clearly positive, with a narrow range and passing checks, and it is wrong. Group effects alone don't protect you when the groups differ in what you are studying."
+            swaps: [("mu + between * average[shop]", "mu")]
+            keys: ["ads_effect", "between", "size_effect", "spread"]
+            hill: ("ads_effect", "between")
+        },
+        Guide {
+            question: "It is the same question, with one doubt more. Twelve customers give only a rough idea of how many ads a shop usually shows."
+            how: "The shop's usual number of ads, `habit[shop]`, is an unknown as well. The ads themselves say where it is, and so do the sales. The two parts of the model are fitted together, so doubt about the habit carries over into the answer."
+            read: "`ads_effect` should again be around 0. Compare `between` with the other Mundlak machine: a rough average waters that number down, and estimating it properly undoes some of that."
+            change: "Cut the link between the two parts"
+            why: "Without `habit` in the last line, the sales part is the plain group model again, and `ads_effect` is wrong in the same way."
+            swaps: [("mu + between * habit[shop]", "mu")]
+            keys: ["ads_effect", "between", "ads_sd", "size_effect", "spread"]
+            hill: ("ads_effect", "between")
+        },
+        Guide {
+            question: "Britain made front seat belts compulsory in 1983. Did that save people, or were the roads getting safer anyway?"
+            how: "Front and rear seats share the season and the price of petrol, and each has a slow trend of its own. The law gets a separate step for each. It didn't cover the rear seats, so `rear_law` shows what the model would call an effect where there should be none."
+            read: "`front_change` and `rear_change` are in percent. The front should have fallen and the rear should be near zero. If both had fallen, something other than the law would have been at work."
+            change: "Let the trends bend sooner"
+            why: "With a shorter `length`, a trend could turn quickly enough to do some of the law's work. Yet `front_change` hardly moves. That is good news: the answer doesn't hang on how smooth you believe the past to be. Always try this with a trend."
+            swaps: [("inv_gamma(10, 400)", "inv_gamma(10, 120)")]
+            keys: ["front_change", "rear_change", "length", "swing"]
+            hill: ("front_change", "rear_change")
+        },
+        Guide {
+            question: "A helmet test records what the head goes through in a crash. What does the curve look like, and how sure is each part of it?"
+            how: "`curve` is a smooth path with no formula. The readings are calm before the impact and wild after it, so the noise has a shape too: it starts at `calm` and rises by `jolt` around the time `start`. Both are on a log scale."
+            read: "In the chart the range is thin on the left and thick from the middle on. `hardest` is the lowest point of the curve, in units of g. `start` is in milliseconds."
+            change: "Use one noise throughout"
+            why: "The quiet start now gets the same wide range as the crash itself. The curve looks much the same, and only the doubt is wrong. `jolt` and `start` no longer do anything, so they fall back to their priors."
+            swaps: [("exp(calm + jolt * logistic(ms - start))", "exp(calm)")]
+            keys: ["hardest", "calm", "jolt", "start", "length"]
+            hill: ("start", "jolt")
+        },
+        Guide {
+            question: "Twelve people took the same drug. How fast does each body take it in and clear it, and how alike are they?"
+            how: "The drug goes in through the gut at one rate and out through the liver at another, and `mu` is the exact curve for that. Every person has an `absorb`, a `clear` and a `volume` of their own, each drawn from a shared bell curve. A level can't be below zero, so readings are `censored` there."
+            read: "`half_life[1]` is how many hours the first person needs to clear half of the drug. Look at the twelve small charts: the peaks differ a lot in height and in time. `absorb_vary` is the largest spread, so people differ most in how fast the drug goes in."
+            change: "Say that everyone clears it alike"
+            why: "`clear_vary` is held near zero. Everyone's half life becomes nearly the same, and `volume_vary` takes over a little of the difference. The second edit, to the line for `volume`, only makes this version easier to sample."
+            swaps: [("clear_vary ~ half_normal(0.3)", "clear_vary ~ half_normal(0.01)"), ("volume_vary) noncentered", "volume_vary)")]
+            keys: ["half_life[1]", "half_life[10]", "clear_vary", "absorb_vary", "volume_vary"]
+            hill: ("clear_usual", "volume_usual")
+        },
+        Guide {
+            question: "Exploding stars of one kind are equally bright, so a faint one is far away. What do 580 of them say about what the universe is made of?"
+            how: "The theory gives the distance to a star from its `redshift`, how much of the universe is `matter`, and `w`, which says how dark energy behaves. `far` adds up the journey of the light at five points, which is enough for a curve this smooth. Each star comes with its own `error`."
+            read: "Einstein's constant is `w = -1`. `braking` is the point: below zero, the universe is speeding up. Turn the hill: the stars know a mix of `matter` and `w` much better than either alone."
+            change: "Start with no idea of matter"
+            why: "The guess puts `matter` near 0.3. This one calls every share equally likely. Both ranges grow a little and the ridge gets longer, but 580 stars mostly speak for themselves. `braking` stays below zero."
+            swaps: [("matter ~ beta(6, 14)", "matter ~ beta(1, 1)")]
+            keys: ["matter", "w", "braking"]
+            hill: ("matter", "w")
+        },
+        Guide {
+            question: "Big earthquakes seem to come in spells. Is the Earth sometimes restless, or is that what chance looks like?"
+            how: "Each year is quiet or restless, and tends to be followed by another of its kind. In each state the count is a Poisson with its own rate. Nobody recorded the states, so `hidden_markov` adds up every way the years could have gone."
+            read: "`quiet_year` and `restless_year` are earthquakes a year. `restless[1970s]` is the share of that decade spent in the restless state. The ranges are wide, because the two states overlap."
+            change: "Allow a third kind of year"
+            why: "`restless_year` is now the middle state, and `level[3]` the wildest. It is more than these years can settle, and the sampler says so: a few draws diverge. A richer model is not a better one when the data can't tell its parts apart."
+            swaps: [("level[2] ~ ordered", "level[3] ~ ordered"), ("move[2, 2]", "move[3, 3]"), ("[1, 1]", "[1, 1, 1]"), ("poisson(exp(level[2])))", "poisson(exp(level[2])), poisson(exp(level[3])))")]
+            keys: ["quiet_year", "restless_year", "level[3]", "restless[1970s]", "restless[1990s]"]
+            hill: ("quiet_year", "restless_year")
+        },
+    ]
+}
+
+/// The model with the change made, or nothing if a piece it replaces isn't there exactly once.
+pub fn Guide.changed(g: Guide, model: str) -> Option<str> {
+    let out = model.clone()
+    for (from, to) in g.swaps {
+        if std.text.split(out, from).len() != 2 { return .None }
+        out = std.text.replace(out, from, to)
+    }
+    .Some(out)
+}
+
+/// Escaped, with what stands between backticks set as code.
+pub fn marked(words: str) -> str {
+    let out = ""
+    let parts = std.text.split(words, "`")
+    for i in 0..parts.len() { out.push(if i % 2 == 1 { "<code>${lab.app.escape(parts[i])}</code>" } else { lab.app.escape(parts[i]) }) }
+    out
+}

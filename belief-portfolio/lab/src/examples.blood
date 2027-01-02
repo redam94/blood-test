@@ -1,0 +1,629 @@
+/// Models to start from. Each says whether its data are real or simulated, and what the truth is when that is known.
+namespace lab.examples
+
+pub struct Example {
+    pub name: str
+    pub about: str
+    pub model: str
+    pub data: str
+    /// Sources that come with it: a line with the name and the length, then the text.
+    pub tables: str = ""
+    /// The target acceptance it needs, where the usual one lets draws diverge.
+    pub target: f64 = 0.9
+    /// The columns its fit is best seen along, and split by. Empty for whatever the lab would choose.
+    pub along: str = ""
+    pub by: str = ""
+    /// How its fit is best drawn, if not as the fit itself would have it. See `App.sketched`.
+    pub view: u64 = lab.app.BEST
+}
+
+/// The data with the table beside it, as a model that reads both needs them.
+pub fn Example.together(e: Example) -> str {
+    if e.tables.len() == 0 { return e.data.clone() }
+    let lines = std.text.split(e.tables, "\n")
+    let name = std.text.split(lines[0], " ")[0].clone()
+    "${e.data}${ppl.enclose(name, e.tables[lines[0].len() + 1..e.tables.len()].clone(), "")}"
+}
+
+const FLU: str = r#"# How fast did flu spread through a school of 763 boys?
+spread(day, s, contact, leave) = [-contact * s[1] * s[2], contact * s[1] * s[2] - leave * s[2]]
+contact ~ half_normal(2)
+leave ~ half_normal(1)
+shape ~ half_normal(20)
+S = ode(spread, [762 / 763, 1 / 763], day, contact, leave)
+in_bed ~ neg_binomial(S @ [0, 763], shape)
+each_infects = contact / leave
+"#
+
+const FLU_DATA: str = "day,in_bed\n1,1\n2,6\n3,26\n4,73\n5,222\n6,293\n7,258\n8,236\n9,191\n10,124\n11,69\n12,26\n13,11\n14,4\n"
+
+const SCHOOLS: str = r#"# How much did coaching raise test scores at each school?
+mu ~ normal(0, 5)
+tau ~ half_cauchy(5)
+theta[school] ~ normal(mu, tau) noncentered
+effect ~ normal(theta[school], error)
+"#
+
+const SCHOOLS_DATA: str = r#"school,effect,error
+A,28,15
+B,8,10
+C,-3,16
+D,7,11
+E,-1,9
+F,1,11
+G,18,10
+H,12,18
+"#
+
+const LINE: str = r#"# A straight line through noisy points
+intercept ~ normal(0, 5)
+slope ~ normal(0, 5)
+noise ~ half_normal(5)
+y ~ normal(intercept + slope * x, noise)
+"#
+
+const CLINICS: str = r#"# Does the treatment work, allowing each clinic its own baseline?
+baseline ~ normal(0, 1.5)
+spread ~ half_normal(1)
+clinic_effect[clinic] ~ normal(baseline, spread)
+benefit ~ normal(0, 1)
+recovered ~ bernoulli_logit(clinic_effect[clinic] + benefit * treated)
+odds_ratio = exp(benefit)
+"#
+
+const MEDIA: str = r#"# Sales from two channels, with carryover and diminishing returns
+base ~ normal(5, 2)
+trend ~ normal(0, 1)
+tv_effect ~ half_normal(3)
+search_effect ~ half_normal(3)
+tv_carry ~ beta(3, 3)
+tv_half ~ gamma(4, 2)
+noise ~ half_normal(1)
+
+tv_stock = adstock(tv, tv_carry)
+tv_curve = tv_stock / (tv_stock + tv_half)
+sales ~ normal(
+  base + trend * week / 104 +
+  tv_effect * tv_curve +
+  search_effect * search, noise)
+"#
+
+const COUNTS: str = r#"# Counts that vary more than a Poisson allows
+level ~ normal(2, 1)
+growth ~ normal(0, 1)
+shape ~ exponential(0.2)
+visits ~ neg_binomial(exp(level + growth * week / 52), shape)
+"#
+
+const STORES: str = r#"# Does advertising work better in stores that already sell more?
+sales_mean ~ normal(10, 5)
+lift_mean ~ normal(0, 2)
+sales_spread ~ half_normal(3)
+lift_spread ~ half_normal(1)
+(usual[store], lift[store]) ~ multi_normal(
+  (sales_mean, lift_mean),
+  (sales_spread, lift_spread), lkj(2))
+noise ~ half_normal(2)
+sales ~ normal(usual[store] + lift[store] * ads, noise)
+"#
+
+const GAPS: str = r#"# Some temperatures were never logged, and four days haven't happened yet
+typical ~ normal(15, 10)
+swing ~ half_normal(10)
+temperature ~ normal(typical, swing)
+
+base ~ normal(50, 20)
+per_degree ~ normal(0, 5)
+noise ~ half_normal(10)
+visits ~ normal(base + per_degree * (temperature - 15), noise)
+"#
+
+const MINES: str = r#"# When did British coal mining become safer?
+before ~ exponential(1)
+after ~ exponential(1)
+change ~ uniform_int(1852, 1961)
+disasters ~ poisson(if(year < change, before, after))
+"#
+
+const MINES_DATA: str = r#"year,disasters
+1851,4
+1852,5
+1853,4
+1854,0
+1855,1
+1856,4
+1857,3
+1858,4
+1859,0
+1860,6
+1861,3
+1862,3
+1863,4
+1864,0
+1865,2
+1866,6
+1867,3
+1868,3
+1869,5
+1870,4
+1871,5
+1872,3
+1873,1
+1874,4
+1875,4
+1876,1
+1877,5
+1878,5
+1879,3
+1880,4
+1881,2
+1882,5
+1883,2
+1884,2
+1885,3
+1886,4
+1887,2
+1888,1
+1889,3
+1890,
+1891,2
+1892,1
+1893,1
+1894,1
+1895,1
+1896,3
+1897,0
+1898,0
+1899,1
+1900,0
+1901,1
+1902,1
+1903,0
+1904,0
+1905,3
+1906,1
+1907,0
+1908,3
+1909,2
+1910,2
+1911,0
+1912,1
+1913,1
+1914,1
+1915,0
+1916,1
+1917,0
+1918,1
+1919,0
+1920,0
+1921,0
+1922,2
+1923,1
+1924,0
+1925,0
+1926,0
+1927,1
+1928,1
+1929,0
+1930,2
+1931,3
+1932,3
+1933,1
+1934,
+1935,2
+1936,1
+1937,1
+1938,1
+1939,1
+1940,2
+1941,4
+1942,2
+1943,0
+1944,0
+1945,1
+1946,4
+1947,0
+1948,0
+1949,0
+1950,1
+1951,0
+1952,0
+1953,0
+1954,0
+1955,0
+1956,1
+1957,0
+1958,0
+1959,1
+1960,0
+1961,1
+"#
+
+const TREND: str = r#"# A smooth trend, with the last 20 days still to come
+level ~ normal(20, 2)
+swing ~ half_normal(5)
+length ~ inv_gamma(5, 100)
+trend[day] ~ fast_gp(swing, length)
+noise ~ half_normal(3)
+visits ~ normal(level + trend[day], noise)
+"#
+
+const BASKET: str = r#"# Two outcomes explained together, whose leftovers move together too
+X = [1, price, ads]
+B[3, 2] ~ normal(0, 5)
+C[2, 2] ~ lkj(2)
+s[2] ~ half_normal(3)
+S = diag(s) @ C @ diag(s)
+[units, visits] ~ multi_normal(X @ B, S)
+"#
+
+const KINDS: str = r#"# Two kinds of customer, without being told who is who
+share[2] ~ dirichlet(1)
+low ~ normal(20, 20)
+gap ~ half_normal(30)
+high = low + gap
+spread_low ~ half_normal(10)
+spread_high ~ half_normal(10)
+spend ~ mixture(share, normal(low, spread_low), normal(high, spread_high))
+"#
+
+const REGIONS: str = r#"# What does television earn in each region, when only search was tested?
+curve(x, half) = x / (x + half)
+base ~ normal(100, 30)
+base_sd ~ half_normal(20)
+level[region] ~ normal(base, base_sd) noncentered
+
+tv_typical ~ half_normal(40)
+tv_vary ~ half_normal(10)
+tv_top[region] ~ normal(tv_typical, tv_vary) noncentered
+keep ~ beta(3, 3)
+half ~ gamma(4, 0.1)
+
+search_typical ~ normal(0.5, 0.5)
+search_vary ~ half_normal(0.3)
+search_effect[region] ~ normal(search_typical, search_vary) noncentered
+tests.lift ~ normal(search_effect[tests.region], tests.error)
+
+warm ~ normal(0, 10)
+cool ~ normal(0, 10)
+season = warm * sin(week * 6.2832 / 52) + cool * cos(week * 6.2832 / 52)
+stock = adstock(tv, keep, region)
+mu = level[region] + tv_top[region] * curve(stock, half) + search_effect[region] * search + season
+noise ~ half_normal(15)
+sales ~ normal(mu, noise)
+
+# What the average week would lose without each channel
+tv_gain = mean(mu - do(tv = 0, mu))
+search_gain = mean(mu - do(search = 0, mu))
+"#
+
+const TESTS: str = "region,lift,error\nNorth,0.52,0.06\nSouth,0.33,0.05\nEast,0.71,0.08\n"
+
+const LYNX: str = r#"# Hares feed the lynx, and the lynx eat the hares
+hunt(t, s, grow, eaten, starve, feed) = [(grow - eaten * s[2]) * s[1], (feed * s[1] - starve) * s[2]]
+grow ~ lognormal(log(0.7), 0.3)
+starve ~ lognormal(log(0.7), 0.3)
+# The numbers each one swings around
+hares_middle ~ lognormal(log(30), 0.4)
+lynx_middle ~ lognormal(log(20), 0.4)
+eaten = grow / lynx_middle
+feed = starve / hares_middle
+hares_1900 ~ lognormal(log(30), 0.5)
+lynx_1900 ~ lognormal(log(5), 0.5)
+S = ode(hunt, [hares_1900, lynx_1900], year - 1900, grow, eaten, starve, feed)
+hare_error ~ lognormal(-1, 0.5)
+lynx_error ~ lognormal(-1, 0.5)
+hares ~ lognormal(log(S @ [1, 0]), hare_error)
+lynx ~ lognormal(log(S @ [0, 1]), lynx_error)
+"#
+
+const LYNX_DATA: str = "year,hares,lynx\n1900,30,4\n1901,47.2,6.1\n1902,70.2,9.8\n1903,77.4,35.2\n1904,36.3,59.4\n1905,20.6,41.7\n1906,18.1,19\n1907,21.4,13\n1908,22,8.3\n1909,25.4,9.1\n1910,27.1,7.4\n1911,40.3,8\n1912,57,12.3\n1913,76.6,19.5\n1914,52.3,45.7\n1915,19.5,51.1\n1916,11.2,29.7\n1917,7.6,15.8\n1918,14.6,9.7\n1919,16.2,10.1\n1920,24.7,8.6\n"
+
+const EXAM: str = r#"# How able is each student, and how hard and how telling is each question?
+skill[student] ~ normal(0, 1)
+hard_mean ~ normal(0, 1)
+hard_sd ~ half_normal(1.5)
+hard[question] ~ normal(hard_mean, hard_sd)
+sharp[question] ~ lognormal(0, 0.4)
+right ~ bernoulli_logit(sharp[question] * (skill[student] - hard[question]))
+"#
+
+const REMISSION: str = r#"# How long does a drug hold off leukemia, when some patients are still well?
+shape ~ gamma(4, 3)
+level ~ normal(2, 1)
+gain ~ normal(0, 1)
+typical = exp(level + gain * drug)
+weeks ~ censored(weibull(shape, typical), -inf, if(relapsed == 1, inf, weeks))
+times_longer = exp(gain)
+median_placebo = exp(level) * log(2) ^ (1 / shape)
+median_drug = median_placebo * times_longer
+"#
+
+const REMISSION_DATA: str = "drug,weeks,relapsed\n1,6,1\n1,6,1\n1,6,1\n1,6,0\n1,7,1\n1,9,0\n1,10,1\n1,10,0\n1,11,0\n1,13,1\n1,16,1\n1,17,0\n1,19,0\n1,20,0\n1,22,1\n1,23,1\n1,25,0\n1,32,0\n1,32,0\n1,34,0\n1,35,0\n0,1,1\n0,1,1\n0,2,1\n0,2,1\n0,3,1\n0,4,1\n0,4,1\n0,5,1\n0,5,1\n0,8,1\n0,8,1\n0,8,1\n0,8,1\n0,11,1\n0,11,1\n0,12,1\n0,12,1\n0,15,1\n0,17,1\n0,22,1\n0,23,1\n"
+
+const POLLS: str = r#"# Where does opinion stand, when every pollster leans a little?
+start ~ normal(0, 0.5)
+step ~ half_normal(0.1)
+drift[week] ~ random_walk(step) noncentered
+lean_sd ~ half_normal(0.2)
+lean[pollster] ~ normal(0, lean_sd) noncentered
+yes ~ binomial_logit(asked, start + drift[week] + lean[pollster])
+support = logistic(start + drift)
+"#
+
+const LEAGUE: str = r#"# Which teams are strong, once you allow for whom they played and where?
+typical ~ normal(0, 0.5)
+at_home ~ normal(0, 0.5)
+attack_sd ~ half_normal(0.5)
+defence_sd ~ half_normal(0.5)
+attack[10] ~ normal(0, attack_sd) noncentered
+defence[10] ~ normal(0, defence_sd) noncentered
+home_goals ~ poisson_log(typical + at_home + attack[home] - defence[away])
+away_goals ~ poisson_log(typical + attack[away] - defence[home])
+home_boost = exp(at_home)
+"#
+
+priv fn f(x: f64) -> str { std.text.fmt_f64_fixed(x, 3) }
+
+priv fn poisson(mut r: ppl.nuts.Rng, rate: f64) -> u64 {
+    let stop = std.f64.exp(-rate)
+    let p = r.uniform()
+    let k: u64 = 0
+    while p > stop {
+        p *= r.uniform()
+        k += 1
+    }
+    k
+}
+
+priv fn line() -> str {
+    let r = ppl.nuts.Rng.new(11)
+    let out = "x,y\n"
+    for _ in 0..1000 {
+        let x = r.normal()
+        out.push("${f(x)},${f(1.5 - 0.8 * x + 1.2 * r.normal())}\n")
+    }
+    out
+}
+
+priv fn clinics() -> str {
+    let r = ppl.nuts.Rng.new(12)
+    let out = "clinic,treated,recovered\n"
+    for c in 0..20 {
+        let base = -0.4 + 0.7 * r.normal()
+        for i in 0..50 {
+            let treated = i % 2
+            let chance = ppl.special.logistic(base + 0.6 * treated.to_f64())
+            let recovered: u64 = if r.uniform() < chance { 1 } else { 0 }
+            out.push("c${c + 1},$treated,$recovered\n")
+        }
+    }
+    out
+}
+
+priv fn media() -> str {
+    let r = ppl.nuts.Rng.new(13)
+    let out = "week,tv,search,sales\n"
+    let stock: f64 = 0.0
+    for w in 1..=104 {
+        // Bursts of television with dark weeks between them.
+        let tv = if (w / 6) % 2 == 0 { 0.5 + 1.5 * r.uniform() } else { 0.0 }
+        let search = 0.3 + r.uniform()
+        stock = tv + 0.6 * stock
+        let sales = 5.0 + 0.8 * w.to_f64() / 104.0 + 3.0 * stock / (stock + 2.0) + 1.2 * search + 0.3 * r.normal()
+        out.push("$w,${f(tv)},${f(search)},${f(sales)}\n")
+    }
+    out
+}
+
+priv fn counts() -> str {
+    let r = ppl.nuts.Rng.new(14)
+    let out = "week,visits\n"
+    for w in 1..=104 {
+        // A Poisson whose rate is itself gamma distributed: the average of eight squared normals, which has shape 4.
+        let g: f64 = 0.0
+        for _ in 0..8 {
+            let z = r.normal()
+            g += z * z / 8.0
+        }
+        let visits = poisson(mut r, g * std.f64.exp(2.2 + 0.5 * w.to_f64() / 52.0))
+        out.push("$w,$visits\n")
+    }
+    out
+}
+
+priv fn stores() -> str {
+    let r = ppl.nuts.Rng.new(15)
+    let out = "store,ads,sales\n"
+    for s in 0..20 {
+        let a = r.normal()
+        let b = 0.6 * a + 0.8 * r.normal()
+        for _ in 0..15 {
+            let ads = 2.0 * r.uniform()
+            out.push("s${s + 1},${f(ads)},${f(10.0 + 2.0 * a + (1.5 + 0.6 * b) * ads + r.normal())}\n")
+        }
+    }
+    out
+}
+
+priv fn gaps() -> str {
+    let r = ppl.nuts.Rng.new(16)
+    let out = "day,temperature,visits\n"
+    for d in 1..=64 {
+        let t = 16.0 + 5.0 * r.normal()
+        let visits = 50.0 + 2.0 * (t - 15.0) + 6.0 * r.normal()
+        out.push("$d,${if d % 8 == 3 { "" } else { f(t) }},${if d > 60 { "" } else { f(visits) }}\n")
+    }
+    out
+}
+
+priv fn trend() -> str {
+    let r = ppl.nuts.Rng.new(21)
+    let out = "day,visits\n"
+    for d in 1..=140 {
+        let t = d.to_f64()
+        let y = 20.0 + 5.0 * std.f64.sin(t / 17.0) + 2.5 * std.f64.sin(t / 7.5 + 1.0) + 1.5 * r.normal()
+        out.push("$d,${if d > 120 { "" } else { f(y) }}\n")
+    }
+    out
+}
+
+priv fn basket() -> str {
+    let r = ppl.nuts.Rng.new(22)
+    let out = "price,ads,units,visits\n"
+    for _ in 0..200 {
+        let price = 1.0 + 2.0 * r.uniform()
+        let ads = 3.0 * r.uniform()
+        let a = r.normal()
+        let b = 0.7 * a + std.f64.sqrt(0.51) * r.normal()
+        out.push("${f(price)},${f(ads)},${f(9.0 - 2.0 * price + 0.8 * ads + a)},${f(4.0 - 0.5 * price + 1.5 * ads + 1.5 * b)}\n")
+    }
+    out
+}
+
+priv fn kinds() -> str {
+    let r = ppl.nuts.Rng.new(23)
+    let out = "spend\n"
+    for _ in 0..300 { out.push("${f(if r.uniform() < 0.65 { 18.0 + 5.0 * r.normal() } else { 45.0 + 8.0 * r.normal() })}\n") }
+    out
+}
+
+priv fn regions() -> str {
+    let r = ppl.nuts.Rng.new(31)
+    let out = "region,week,tv,search,sales\n"
+    let each: [(str, f64, f64, f64)] = [("North", 104.0, 38.0, 0.5), ("South", 88.0, 30.0, 0.35), ("East", 118.0, 42.0, 0.65), ("West", 96.0, 26.0, 0.45), ("Coast", 110.0, 34.0, 0.55), ("Hills", 80.0, 40.0, 0.5)]
+    for (name, level, top, pull) in each {
+        let stock: f64 = 0.0
+        for w in 1..=78 {
+            let tv = if r.uniform() < 0.55 { 10.0 + 50.0 * r.uniform() } else { 0.0 }
+            let search = 10.0 + 40.0 * r.uniform()
+            stock = tv + 0.6 * stock
+            let season = 8.0 * std.f64.sin(w.to_f64() * 6.2832 / 52.0)
+            out.push("$name,$w,${f(tv)},${f(search)},${f(level + top * stock / (stock + 40.0) + pull * search + season + 6.0 * r.normal())}\n")
+        }
+    }
+    out
+}
+
+priv fn exam() -> str {
+    let r = ppl.nuts.Rng.new(32)
+    let traits: Vec<(f64, f64)> = []
+    for q in 0..15 { traits.push((-2.0 + 4.0 * q.to_f64() / 14.0, std.f64.exp(0.4 * r.normal()))) }
+    let out = "student,question,right\n"
+    for s in 1..=60 {
+        let skill = r.normal()
+        for q in 0..15 {
+            let chance = ppl.special.logistic(traits[q].1 * (skill - traits[q].0))
+            let right: u64 = if r.uniform() < chance { 1 } else { 0 }
+            out.push("s$s,q${q + 1},$right\n")
+        }
+    }
+    out
+}
+
+priv fn polls() -> str {
+    let r = ppl.nuts.Rng.new(33)
+    let leans: [f64] = [0.16, -0.12, 0.05, -0.2, 0.1, 0.01]
+    let out = "week,pollster,asked,yes\n"
+    for w in 1..=30 {
+        let truth = -0.15 + 0.35 * w.to_f64() / 30.0 + 0.08 * std.f64.sin(w.to_f64() / 4.0)
+        for k in 0..leans.len() {
+            if r.uniform() < 0.35 { continue }
+            let asked = 400 + (r.uniform() * 800.0).to_u64()
+            let chance = ppl.special.logistic(truth + leans[k])
+            let yes: u64 = 0
+            for _ in 0..asked { if r.uniform() < chance { yes += 1 } }
+            out.push("$w,Pollster ${k + 1},$asked,$yes\n")
+        }
+    }
+    out
+}
+
+priv fn league() -> str {
+    let r = ppl.nuts.Rng.new(34)
+    let teams: [(f64, f64)] = [(0.45, 0.3), (0.3, 0.1), (0.2, 0.35), (0.1, -0.1), (0.0, 0.2), (0.0, -0.2), (-0.1, 0.0), (-0.25, -0.05), (-0.3, -0.3), (-0.4, -0.3)]
+    let out = "home,away,home_goals,away_goals\n"
+    for h in 0..10 {
+        for a in 0..10 {
+            if h == a { continue }
+            let first = poisson(mut r, std.f64.exp(0.1 + 0.3 + teams[h].0 - teams[a].1))
+            let second = poisson(mut r, std.f64.exp(0.1 + teams[a].0 - teams[h].1))
+            out.push("${h + 1},${a + 1},$first,$second\n")
+        }
+    }
+    out
+}
+
+const BUSY: str = r#"# Which days were busy, when nobody wrote it down?
+level[2] ~ ordered(normal(50, 20))
+noise ~ half_normal(10)
+move[2, 2] ~ dirichlet(2)
+orders ~ hidden_markov([1, 1], move, normal(level[1], noise), normal(level[2], noise))
+busy_days = sum(in_state(orders, 2))
+busy_adds = level[2] - level[1]
+"#
+priv fn busy() -> str {
+    let r = ppl.nuts.Rng.new(61)
+    let out = "day,orders\n"
+    let on = false
+    for day in 1..121 {
+        on = if on { r.uniform() < 0.85 } else { r.uniform() < 0.07 }
+        out.push("$day,${std.f64.round((if on { 58.0 } else { 40.0 }) + 6.0 * r.normal())}\n")
+    }
+    out
+}
+
+const LEVERS: str = r#"# Which of twelve things move sales, when most probably don't?
+usual ~ normal(100, 20)
+noise ~ half_normal(10)
+effect[12] ~ horseshoe(1, 10)
+X = [price, ads, email, rain, heat, staff, music, signs, hours, stock, web, rivals]
+sales ~ normal(usual + X @ effect, noise)
+"#
+priv fn levers() -> str {
+    let r = ppl.nuts.Rng.new(72)
+    let out = "price,ads,email,rain,heat,staff,music,signs,hours,stock,web,rivals,sales\n"
+    for _ in 0..60 {
+        let y = 100.0 + 5.0 * r.normal()
+        let line = ""
+        for j in 0..12 {
+            let x = r.normal()
+            y += if j == 0 { -6.0 * x } else if j == 1 { 5.0 * x } else if j == 8 { 3.0 * x } else { 0.0 }
+            line.push("${std.text.fmt_f64_fixed(x, 2)},")
+        }
+        out.push("$line${std.text.fmt_f64_fixed(y, 1)}\n")
+    }
+    out
+}
+
+pub fn all() -> Vec<Example> {
+    [
+        Example { name: "Eight schools", about: "Real data, from Rubin (1981). Eight noisy studies share strength.", model: SCHOOLS, data: SCHOOLS_DATA },
+        Example { name: "Straight line", about: "Simulated, 1,000 rows. True intercept 1.5, slope -0.8, noise 1.2.", model: LINE, data: line() },
+        Example { name: "Twenty clinics", about: "Simulated, 1,000 patients. True benefit 0.6 on the log odds scale.", model: CLINICS, data: clinics() },
+        Example { name: "Media mix", about: "Simulated, 104 weeks. True carryover 0.6, TV effect 3, search effect 1.2.", model: MEDIA, data: media() },
+        Example { name: "Uneven counts", about: "Simulated, 104 weeks. True level 2.2, growth 0.5, shape 4.", model: COUNTS, data: counts() },
+        Example { name: "Twenty stores", about: "Simulated, 300 rows. True lift 1.5, and a 0.6 correlation between a store's usual sales and its lift.", model: STORES, data: stores() },
+        Example { name: "Blank cells", about: "Simulated, 64 days. 8 temperatures and the last 4 visits are blank. True effect 2 visits per degree.", model: GAPS, data: gaps() },
+        Example { name: "Coal mines", about: "Real data, from Jarrett (1979): British mining disasters by year, 1851 to 1961. The change year is a discrete parameter. Two blank years are predicted.", model: MINES, data: MINES_DATA },
+        Example { name: "Smooth trend", about: "Simulated, 140 days, the last 20 blank. A Gaussian process follows the curve and shows how fast it stops knowing.", model: TREND, data: trend() },
+        Example { name: "Two outcomes", about: "Simulated, 200 rows. True effects of price -2 and -0.5, of ads 0.8 and 1.5, and a 0.7 correlation in what is left.", model: BASKET, data: basket() },
+        Example { name: "Two kinds", about: "Simulated, 300 customers. 65% spend about 18 and the rest about 45.", model: KINDS, data: kinds() },
+        Example { name: "School flu", about: "Real data, read from a graph in the British Medical Journal (1978, 1:578): boys in bed each day of an outbreak at an English boarding school. A differential equation follows who can still catch it.", model: FLU, data: FLU_DATA },
+        Example { name: "Six regions", about: "Simulated, 468 rows and 3 lift tests. TV carries over (true share 0.6) and levels off (half its effect at 40), and every region answers in its own way. The lift tests are a table of their own, open under Clean. It comes set to smaller steps.", model: REGIONS, data: regions(), tables: "tests ${TESTS.len()}\n$TESTS", target: 0.98, along: "week", by: "region" },
+        Example { name: "Lynx and hares", about: "Real data: thousands of pelts bought by the Hudson's Bay Company each year from 1900 to 1920. Two differential equations feed each other, and their starting points are unknown too.", model: LYNX, data: LYNX_DATA },
+        Example { name: "Exam questions", about: "Simulated, 60 students and 15 questions. Every answer says something about both. The true difficulties run evenly from -2 for q1 to 2 for q15.", model: EXAM, data: exam() },
+        Example { name: "Staying well", about: "Real data, from Freireich and others (1963): weeks until 42 leukemia patients relapsed, half on the drug 6-MP. Twelve had not relapsed when the study ended, so all we know is that they lasted at least that long.", model: REMISSION, data: REMISSION_DATA, by: "drug", view: lab.app.TOGETHER },
+        Example { name: "Leaning polls", about: "Simulated, 30 weeks and 6 pollsters. True support climbs from about 47% to 57%, and Pollster 4 leans low by about 5 points. It comes set to smaller steps.", model: POLLS, data: polls(), target: 0.98 },
+        Example { name: "A league", about: "Simulated, 90 matches between 10 numbered teams. Each score is one team's attack against the other's defence. The true home advantage is 1.35 times the goals.", model: LEAGUE, data: league() },
+        Example { name: "Busy spells", about: "Simulated, 120 days. Each day is quiet or busy and tends to stay that way, but only the orders were recorded. True levels 40 and 58, noise 6.", model: BUSY, data: busy() },
+        Example { name: "Twelve levers", about: "Simulated, 60 weeks, every column standardized. Only three of the twelve matter: price -6, ads 5 and hours 3. It comes set to smaller steps.", model: LEVERS, data: levers(), target: 0.99 },
+        Example { name: "Mundlak machine", about: "Simulated, 720 customers in 60 shops. Shops where people buy more also show more ads, but the true effect of an ad is 0. Each shop's average soaks up that difference. Delete + between * average[shop] from the last line and ads seem to work: about 0.4, when the truth is 0.", model: MUNDLAK, data: shops(), along: "ads" },
+        Example { name: "Latent Mundlak machine", about: "Simulated, the same 720 customers, and a true effect of 0. Twelve customers give only a rough average, so here each shop's usual number of ads is estimated along with everything else.", model: LATENT, data: shops(), along: "ads" },
+        Example { name: "Seat belt law", about: "Real data, from Harvey and Durbin (1986): people killed or badly hurt in British cars each month, 1969 to 1984. A law made front seat belts compulsory in 1983. It didn't cover the rear seats, so they show what would have happened anyway. It comes set to smaller steps.", model: BELTS, data: BELTS_DATA, target: 0.95, along: "month" },
+        Example { name: "Crash test", about: "Real data, from Silverman (1985): 133 readings of a crash dummy's head in a simulated motorcycle crash. Both the curve and the noise change as it goes. It comes set to smaller steps and takes a few seconds.", model: CRASH, data: CRASH_DATA, target: 0.95, along: "ms" },
+        Example { name: "Twelve patients", about: "Real data, from Boeckmann, Sheiner and Beal (1994): the asthma drug theophylline in the blood of 12 people over a day. Each absorbs and clears it at a speed of their own. The dose is in mg per kg of body weight. About 8 in 10 readings fall in the middle half of their ranges, so the ranges are too wide for most. Are its ranges honest, under Check, shows it.", model: THEO, data: THEO_DATA, along: "hours", by: "subject" },
+        Example { name: "Dark energy", about: "Real data, the Union2.1 set (Suzuki and others, 2012): 580 exploding stars, how stretched their light is and how faint they look. The theory of an expanding universe is the line through them. It comes set to smaller steps.", model: STARS, data: STARS_DATA, target: 0.97, along: "redshift" },
+        Example { name: "Restless Earth", about: "Real data, from the USGS catalogue: earthquakes of magnitude 7 or more each year, 1900 to 2024. The Earth is taken to be quiet or restless, and to stay that way for a while. Early magnitudes are less certain.", model: QUAKES, data: QUAKES_DATA, along: "year" },
+    ]
+}

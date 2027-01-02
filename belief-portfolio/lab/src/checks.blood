@@ -1,0 +1,165 @@
+/// Compares the data with data sets simulated from the fit, and lists predictions for blank rows.
+namespace lab.checks
+
+const SITES: u64 = 6
+const ROWS: u64 = 60
+/// A measure this far into either tail is called out.
+const RARE: f64 = 0.01
+
+/// One column of a flat table with `width` columns, sorted, without values too large to hold.
+priv fn column(xs: [f64], width: u64, at: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let i = at
+    while i < xs.len() {
+        if std.f64.is_finite(xs[i]) { out.push(xs[i]) }
+        i += width
+    }
+    std.slice.sort_f64(mut out)
+    out
+}
+
+/// How many neighbouring bars to join, so that a handful of rows does not become a row of spikes.
+priv fn join(rows: u64) -> u64 { if rows < 40 { 5 } else if rows < 200 { 2 } else { 1 } }
+
+/// A share's height in the chart, which is 120 units tall.
+priv fn up(v: f64, top: f64) -> f64 { 120.0 - v / top * 116.0 }
+
+/// The data's histogram as a line over the middle 94% of the simulated ones.
+priv fn chart(s: ppl.Site, seen: [f64], sets: [f64], width: u64, start: u64) -> str {
+    let data: Vec<f64> = []
+    let low: Vec<f64> = []
+    let high: Vec<f64> = []
+    let step = join(s.seen.len())
+    let joined: Vec<f64> = []
+    let bins = ppl.BINS / step
+    for b in 0..bins {
+        let own: f64 = 0.0
+        joined.clear()
+        for k in b * step..(b + 1) * step { own += seen[ppl.STATS + k] }
+        let at = start + ppl.STATS
+        while at < sets.len() {
+            let sum: f64 = 0.0
+            for k in b * step..(b + 1) * step { sum += sets[at + k] }
+            joined.push(sum)
+            at += width
+        }
+        std.slice.sort_f64(mut joined)
+        data.push(own)
+        low.push(ppl.diagnose.quantile(joined, 0.03))
+        high.push(ppl.diagnose.quantile(joined, 0.97))
+    }
+    let first = bins
+    let last: u64 = 0
+    let top: f64 = 0.0
+    for b in 0..bins {
+        let peak = std.f64.max(data[b], high[b])
+        top = std.f64.max(top, peak)
+        if peak > 0.0 {
+            first = std.num.min(first, b)
+            last = b + 1
+        }
+    }
+    if !(top > 0.0) { return "" }
+    let w = 420.0
+    let line = ""
+    let over = ""
+    let back = ""
+    for b in first..last {
+        let x0 = (b - first).to_f64() / (last - first).to_f64() * w
+        let x1 = (b + 1 - first).to_f64() / (last - first).to_f64() * w
+        line.push("${if b == first { "M" } else { "L" }}${lab.app.point(x0, up(data[b], top))}L${lab.app.point(x1, up(data[b], top))}")
+        over.push("${if b == first { "M" } else { "L" }}${lab.app.point(x0, up(high[b], top))}L${lab.app.point(x1, up(high[b], top))}")
+        back = "L${lab.app.point(x1, up(low[b], top))}L${lab.app.point(x0, up(low[b], top))}$back"
+    }
+    let from_x = s.low + (first * step).to_f64() * s.width
+    let to_x = s.low + (last * step).to_f64() * s.width
+    "<svg class=\"compare\" viewBox=\"0 0 420 120\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><path class=\"band\" d=\"${over}${back}Z\"/><path class=\"seen\" d=\"$line\"/></svg><p class=\"ends\" aria-hidden=\"true\"><span>${lab.app.figure(from_x)}</span><span>${lab.app.figure(to_x)}</span></p>"
+}
+
+/// How one column compares with its simulations.
+pub struct Measured {
+    pub site: u64
+    /// The measures that simulations rarely reach.
+    pub odd: Vec<str>
+    /// Whether some simulated values were too large to hold.
+    pub huge: bool
+    /// The chart and the table, or nothing past the first few.
+    pub body: str
+}
+
+/// `sets` holds what `Site.measure` kept, one row for each simulated data set.
+pub fn compare(sites: [ppl.Site], sets: [f64]) -> Vec<Measured> {
+    let each = ppl.STATS + ppl.BINS
+    let width = sites.len() * each
+    let out: Vec<Measured> = []
+    if width == 0 || sets.len() < width { return out }
+    for j in 0..sites.len() {
+        let s = sites[j]
+        if s.seen.len() < 2 { continue }
+        let odd: Vec<str> = []
+        let huge = false
+        let seen: Vec<f64> = []
+        s.measure(s.seen, mut seen)
+        let names = match s.support {
+            .Binary => ["Share of ones", "", "", ""],
+            .Count => ["Mean", "SD", "Share of zeros", "Highest"],
+            _ => ["Mean", "SD", "Lowest", "Highest"],
+        }
+        let rows = ""
+        for k in 0..ppl.STATS {
+            if names[k].len() == 0 { continue }
+            let xs = column(sets, width, j * each + k)
+            if xs.len() < sets.len() / width { huge = true }
+            if xs.len() == 0 { continue }
+            // A hair of slack, because a mean of equal numbers can round either way.
+            let slack = 0.000000000001 * std.f64.abs(seen[k])
+            let above: f64 = 0.0
+            let below: f64 = 0.0
+            for x in xs {
+                if x >= seen[k] - slack { above += 1.0 / xs.len().to_f64() }
+                if x <= seen[k] + slack { below += 1.0 / xs.len().to_f64() }
+            }
+            let rare = std.f64.min(above, below) < RARE
+            if rare { odd.push("the ${names[k].lower()} of ${s.name}") }
+            let class = if rare { " class=\"bad\"" } else { "" }
+            rows.push("<tr><th scope=\"row\">${names[k]}</th><td>${lab.app.figure(seen[k])}</td><td>${lab.app.figure(ppl.diagnose.quantile(xs, 0.03))} to ${lab.app.figure(ppl.diagnose.quantile(xs, 0.97))}</td><td$class>${std.text.fmt_f64_fixed(100.0 * above, 0)}%</td></tr>")
+        }
+        if out.len() >= SITES {
+            out.push(Measured { site: j, odd, huge, body: "" })
+            continue
+        }
+        let name = lab.app.escape(s.name)
+        let picture = if s.support == .Binary { "" } else { chart(s, seen, sets, width, j * each) }
+        out.push(Measured { site: j, odd, huge, body: "<div class=\"site\"><h3><code>$name</code></h3>$picture<div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"$name, data against simulation\"><table class=\"plain\"><thead><tr><th scope=\"col\">Measure</th><th scope=\"col\">Your data</th><th scope=\"col\">Simulated, 94%</th><th scope=\"col\">Simulated as high</th></tr></thead><tbody>$rows</tbody></table></div></div>" })
+    }
+    out
+}
+
+/// `draws` holds one row per draw and one column for each blank, statement by statement.
+pub fn predicted(sites: [ppl.Site], draws: [f64]) -> str {
+    let total: u64 = 0
+    for s in sites { total += s.blanks.len() }
+    let width = std.num.min(total, ppl.MAX_PREDICTED)
+    if width == 0 || draws.len() < width { return "" }
+    let rows = ""
+    let at: u64 = 0
+    for s in sites {
+        for row in s.blanks {
+            if at == std.num.min(width, ROWS) { break }
+            let xs = column(draws, width, at)
+            let mean: f64 = 0.0
+            for x in xs { mean += x / xs.len().to_f64() }
+            let cells = if xs.len() < draws.len() / width || xs.len() == 0 {
+                "<td colspan=\"2\" class=\"none\">Some predictions are undefined or too large</td>"
+            } else if s.support == .Binary {
+                "<td>${lab.app.figure(mean)}</td><td>chance of a 1</td>"
+            } else {
+                "<td>${lab.app.figure(mean)}</td><td>${lab.app.figure(ppl.diagnose.quantile(xs, 0.03))} to ${lab.app.figure(ppl.diagnose.quantile(xs, 0.97))}</td>"
+            }
+            rows.push("<tr><th scope=\"row\">${lab.app.escape(s.name)}[row ${row + 1}]</th>$cells</tr>")
+            at += 1
+        }
+    }
+    let more = if total > at { "<p class=\"note\">Showing the first $at of $total blank rows.</p>" } else { "" }
+    "<section class=\"check\"><h2>Predictions for the blank rows</h2><div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Predictions\"><table class=\"plain\"><thead><tr><th scope=\"col\">Row</th><th scope=\"col\">Mean</th><th scope=\"col\">94% interval</th></tr></thead><tbody>$rows</tbody></table></div>$more</section>"
+}

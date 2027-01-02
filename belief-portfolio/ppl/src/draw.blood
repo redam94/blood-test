@@ -1,0 +1,125 @@
+/// Random draws from every distribution. Work never grows with the size of the arguments, and arguments
+/// that make no sense give NaN.
+namespace ppl.draw
+
+/// One draw, with the arguments in the order the language writes them.
+pub fn one(d: ppl.dist.Dist, a: f64, b: f64, c: f64, mut r: ppl.nuts.Rng) -> f64 {
+    match d {
+        .Normal => a + scale(b) * r.normal(),
+        .HalfNormal => scale(a) * std.f64.abs(r.normal()),
+        .StudentT => b + scale(c) * r.normal() * std.f64.exp(0.5 * (std.f64.ln(a / 2.0) - log_gamma(a / 2.0, mut r))),
+        .Cauchy => a + scale(b) * cauchy(mut r),
+        .HalfCauchy => scale(a) * std.f64.abs(cauchy(mut r)),
+        .Laplace => {
+            let side: f64 = if r.uniform() < 0.5 { -1.0 } else { 1.0 }
+            a + side * scale(b) * exponential(mut r)
+        },
+        .LogNormal => std.f64.exp(a + scale(b) * r.normal()),
+        .Exponential => exponential(mut r) / scale(a),
+        .Gamma => std.f64.exp(log_gamma(a, mut r)) / scale(b),
+        .InvGamma => scale(b) * std.f64.exp(-log_gamma(a, mut r)),
+        .Beta => beta(a, b, mut r),
+        .Uniform => a + (b - a) * r.uniform(),
+        .UniformInt => a + std.f64.floor((b - a + 1.0) * r.uniform()),
+        .Weibull => scale(b) * std.f64.exp(std.f64.ln(exponential(mut r)) / scale(a)),
+        .Logistic => {
+            let u = chance(mut r)
+            a - scale(b) * std.f64.ln(1.0 / u - (if u < 1.0 { 1.0 } else { 0.9999999999999999 }))
+        },
+        .Point => a,
+        .Bernoulli => coin(a, mut r),
+        .BernoulliLogit => coin(ppl.special.logistic(a), mut r),
+        .Binomial => binomial(a, b, mut r),
+        .BinomialLogit => binomial(a, ppl.special.logistic(b), mut r),
+        .Poisson => poisson(a, mut r),
+        .PoissonLog => poisson(std.f64.exp(a), mut r),
+        .NegBinomial => poisson(std.f64.exp(log_gamma(b, mut r)) * (a / scale(b)), mut r),
+    }
+}
+
+@inline
+priv fn scale(x: f64) -> f64 { if x > 0.0 { x } else { std.f64.NAN } }
+
+/// Never exactly zero.
+@inline
+priv fn chance(mut r: ppl.nuts.Rng) -> f64 { 1.0 - r.uniform() }
+
+priv fn exponential(mut r: ppl.nuts.Rng) -> f64 { -std.f64.ln(chance(mut r)) }
+
+priv fn cauchy(mut r: ppl.nuts.Rng) -> f64 {
+    let top = r.normal()
+    top / r.normal()
+}
+
+priv fn coin(p: f64, mut r: ppl.nuts.Rng) -> f64 {
+    let u = r.uniform()
+    if !(p >= 0.0 && p <= 1.0) { return std.f64.NAN }
+    if u < p { 1.0 } else { 0.0 }
+}
+
+/// Log of a gamma draw with rate 1 (Marsaglia and Tsang 2000). Logs keep tiny shapes from rounding to zero.
+priv fn log_gamma(shape: f64, mut r: ppl.nuts.Rng) -> f64 {
+    if !(shape > 0.0) || !std.f64.is_finite(shape) { return std.f64.NAN }
+    let boost = if shape < 1.0 { std.f64.ln(chance(mut r)) / shape } else { 0.0 }
+    let d = (if shape < 1.0 { shape + 1.0 } else { shape }) - 1.0 / 3.0
+    let k = 1.0 / std.f64.sqrt(9.0 * d)
+    // Each try succeeds at least 95 times in 100.
+    for _ in 0..1000 {
+        let x = r.normal()
+        let v = 1.0 + k * x
+        if v <= 0.0 { continue }
+        let l = 3.0 * std.f64.ln(v)
+        if std.f64.ln(chance(mut r)) < 0.5 * x * x + d - d * v * v * v + d * l { return std.f64.ln(d) + l + boost }
+    }
+    std.f64.NAN
+}
+
+priv fn beta(a: f64, b: f64, mut r: ppl.nuts.Rng) -> f64 {
+    let x = log_gamma(a, mut r)
+    ppl.special.logistic(x - log_gamma(b, mut r))
+}
+
+/// Splits the trials at a random order statistic until few are left (Devroye 1986, X.4.3).
+priv fn binomial(trials: f64, p: f64, mut r: ppl.nuts.Rng) -> f64 {
+    if !(p >= 0.0 && p <= 1.0) || !(trials >= 0.0) || !std.f64.is_finite(trials) { return std.f64.NAN }
+    let n = trials
+    let q = p
+    let hits: f64 = 0.0
+    while n > 30.0 {
+        let i = std.f64.floor(n / 2.0) + 1.0
+        let cut = beta(i, n + 1.0 - i, mut r)
+        if cut > q {
+            n = i - 1.0
+            q = q / cut
+        } else {
+            hits += i
+            n -= i
+            q = (q - cut) / (1.0 - cut)
+        }
+    }
+    for _ in 0..n.to_u64() {
+        if r.uniform() < q { hits += 1.0 }
+    }
+    hits
+}
+
+/// Jumps ahead by gamma waiting times until the rate left is small (Ahrens and Dieter 1974).
+priv fn poisson(rate: f64, mut r: ppl.nuts.Rng) -> f64 {
+    if !(rate >= 0.0) || !std.f64.is_finite(rate) { return std.f64.NAN }
+    let left = rate
+    let k: f64 = 0.0
+    while left > 30.0 {
+        let m = std.f64.floor(left * 0.875)
+        let wait = std.f64.exp(log_gamma(m, mut r))
+        if wait > left { return k + binomial(m - 1.0, left / wait, mut r) }
+        k += m
+        left -= wait
+    }
+    let stop = std.f64.exp(-left)
+    let p = chance(mut r)
+    while p > stop {
+        p *= chance(mut r)
+        k += 1.0
+    }
+    k
+}

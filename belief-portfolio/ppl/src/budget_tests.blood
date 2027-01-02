@@ -1,0 +1,73 @@
+namespace ppl.budget_tests
+
+/// Sales from two channels with square-root returns, so that the best split is known.
+priv fn shop() -> str {
+    let r = ppl.nuts.Rng.new(8)
+    let out = "a,b,y\n"
+    for _ in 0..80 {
+        let (a, b) = (10.0 + 80.0 * r.uniform(), 5.0 + 20.0 * r.uniform())
+        out.push("${std.text.fmt_f64_fixed(a, 3)},${std.text.fmt_f64_fixed(b, 3)},${std.text.fmt_f64_fixed(5.0 + 1.0 * std.f64.sqrt(a) + 2.0 * std.f64.sqrt(b) + 0.1 * r.normal(), 4)}\n")
+    }
+    out
+}
+
+const SRC: str = "base ~ normal(0, 10)\np ~ normal(0, 5)\nq ~ normal(0, 5)\ns ~ half_normal(1)\ny ~ normal(base + p * sqrt(a) + q * sqrt(b), s)"
+
+test "the best split matches the one worked out by hand" {
+    let .Some(b) = ppl.budget(SRC, shop(), "y", ["a", "b"], ppl.nuts.Settings { seed: 2 })? else { return assert false }
+    // With total P sqrt(f) + Q sqrt(g), the best has P / (wa sqrt(f)) = Q / (wb sqrt(g)). P and Q come from the slopes as
+    // things were, which are half of them.
+    for size in [1.0f64, 1.2, 0.8] {
+        let plan = b.best(size, 5.0)
+        let (wa, wb) = (b.shares[0], b.shares[1])
+        let ratio = (plan.now[0] * wb) / (plan.now[1] * wa)
+        // f = ratio^2 g, and wa f + wb g = size.
+        let g = size / (wa * ratio * ratio + wb)
+        assert std.f64.abs(plan.dials[1] - g) < 0.02 && std.f64.abs(plan.dials[0] - ratio * ratio * g) < 0.02
+        assert std.f64.abs(wa * plan.dials[0] + wb * plan.dials[1] - size) < 0.000001
+        // At the best split the next bit of money does as much good in either.
+        assert std.f64.abs(plan.then[0] / wa / (plan.then[1] / wb) - 1.0) < 0.02
+        let want = 2.0 * (plan.now[0] * (std.f64.sqrt(plan.dials[0]) - 1.0) + plan.now[1] * (std.f64.sqrt(plan.dials[1]) - 1.0))
+        assert std.f64.abs(plan.gain - want) < 0.001 * std.f64.abs(want) && plan.low <= plan.gain && plan.high >= plan.gain
+    }
+    // Limits hold.
+    let held = b.best(1.0, 0.25)
+    for d in held.dials { assert d > 0.7499 && d < 1.2501 }
+    assert held.gain > 0.0 && held.gain < b.best(1.0, 5.0).gain && held.sure > 0.9
+    // The curves start at nothing and pass through what the channel brings now.
+    let c = b.curves()
+    assert c.len() == 2 * ppl.CURVE * 3 && c[0] == 0.0
+    let middle = c[(ppl.CURVE / 2) * 3]
+    assert std.f64.abs(middle - 2.0 * held.now[0]) < 0.05 * middle
+    let end = c[(ppl.CURVE - 1) * 3]
+    assert std.f64.abs(end / middle - std.f64.sqrt(2.0)) < 0.02
+}
+
+test "the expected outcome is read from its line" {
+    for t in [
+        ("y ~ normal(a + b * f(x, 2), s)", "y", "(a + b * f(x, 2))"),
+        ("s ~ half_normal(1)\ny ~ student_t(4, mu, s)\n", "y", "(mu)"),
+        ("y ~ poisson_log(a\n + b)", "y", "exp(a\n + b)"),
+        ("log(y) ~ normal(mu, s)", "log(y)", "exp((mu) + (s)^2 / 2)"),
+        ("y ~ lognormal(mu, s)", "y", "exp((mu) + (s)^2 / 2)"),
+        ("y ~ cauchy(mu, s)", "y", ""),
+        ("y / n ~ normal(mu, s)", "y / n", ""),
+        ("y ~ normal(mu, s)", "z", ""),
+    ] {
+        assert ppl.expected(t.0, t.1).unwrap_or("") == t.2
+    }
+}
+
+test "several things can be set at once" {
+    let csv = "x,z,y\n1,2,3\n2,5,4\n3,1,8\n"
+    let src = "a ~ normal(0, 1)\nb ~ normal(0, 1)\nw = b * z\nmu = a * x + w * x\ny ~ normal(mu, 1)\n"
+    let m = ppl.compile("${src}both = sum(do(x = 2, z = x + 1, mu))\nhand = sum(a * 2 + b * (x + 1) * 2)\nswap = sum(do(x = z, z = x, mu))\nother = sum(a * z + b * x * z)\nafter = sum(mu)", csv)?
+    let out: Vec<f64> = []
+    m.report([0.7, -0.4], mut out)
+    let n = out.len()
+    assert std.f64.abs(out[n - 5] - out[n - 4]) < 0.000000001 && std.f64.abs(out[n - 3] - out[n - 2]) < 0.000000001
+    // Nothing is left changed.
+    assert std.f64.abs(out[n - 1] - (0.7 * 6.0 - 0.4 * 15.0)) < 0.000000001
+    let twice = try { "${ppl.compile("${src}t = sum(do(x = 2, x = 3, mu))", csv)?.labels.len()}" } catch { ppl.Bad { message, .. } => message }
+    assert twice == "x is set twice."
+}

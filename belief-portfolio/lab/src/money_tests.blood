@@ -1,0 +1,20 @@
+namespace lab.app.money_tests
+
+test "a plan is offered only where money carries over from several channels" {
+    let a = lab.app.App.new()
+    let src = "k ~ beta(2, 2)\nb ~ half_normal(2)\nc ~ half_normal(2)\ny ~ normal(b * adstock(tv, k) + c * web, 1)"
+    let csv = "tv,web,day,y\n3,1,1,2\n5,2,2,4\n2,2,3,5\n6,1,4,3\n1,3,5,6\n4,1,6,4\n"
+    let _ = a.edit(src, csv)
+    // The day counts up, so it isn't taken for spend.
+    assert a.spends()
+    // Only what carries over is chosen to start with, and the outcome is never spend, even under a log.
+    a.show_money()
+    let _ = a.edit(std.text.replace(src, "y ~", "log(y) ~"), csv)
+    assert a.spends()
+    a.show_money()
+    let html = ""
+    for p in a.patches { if p.target == "#money" { html = p.value.clone() } }
+    assert std.text.contains(html, "aria-pressed=\"true\">tv<") && std.text.contains(html, "aria-pressed=\"false\">web<") && !std.text.contains(html, ">y</button>") && std.text.contains(html, "the most y,")
+    let _ = a.edit("m ~ normal(0, 1)\ny ~ normal(m + tv + web, 1)", csv)
+    assert !a.spends()
+}

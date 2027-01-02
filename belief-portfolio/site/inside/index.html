@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en" style="scroll-behavior: auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inside the engine | Blood Lab</title>
+  <meta name="description" content="How a probabilistic programming language written in Blood turns a model into fast sampling in the browser: automatic differentiation, the No-U-Turn sampler, WALNUTS and the work it avoids.">
+  <meta name="theme-color" content="#0a0a0a">
+  <link rel="icon" href="../favicon.png" sizes="48x48">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="../apple-touch-icon.png">
+  <link rel="canonical" href="https://redam94.github.io/blood-lab/inside/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood Lab">
+  <meta property="og:title" content="Inside the engine: how Blood Lab samples">
+  <meta property="og:description" content="How a probabilistic programming language written in Blood turns a model into fast sampling in the browser: automatic differentiation, the No-U-Turn sampler, WALNUTS and the work it avoids.">
+  <meta property="og:url" content="https://redam94.github.io/blood-lab/inside/">
+  <meta property="og:image" content="https://redam94.github.io/blood-lab/social.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Blood Lab. Bayesian models in your browser. Beside the words, a hill of dots made by a fitted model.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../theme.css">
+  <link rel="stylesheet" href="../tour.css">
+  <link rel="stylesheet" href="inside.css">
+  <link rel="preload" href="../lab/lab.wasm" as="fetch" crossorigin>
+  <script type="module" src="inside.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="rough" color-interpolation-filters="sRGB" x="-5%" y="-20%" width="110%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.09 0.2" numOctaves="2" seed="7"/><feDisplacementMap in="SourceGraphic" scale="3.5" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+  <a class="skip" href="#top">Skip to the text</a>
+  <header class="top">
+    <a class="brand" href="../"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M22 3H42Q44 3 44 5V7.5Q44 9.5 42 9.5H22Q20 9.5 20 7.5V5Q20 3 22 3Z"/><path fill-rule="evenodd" d="M24.5 9L23.8 22L22.7 25L21.5 28L20.5 31L19.4 34L18.2 37L17.1 40L15.8 43L14.5 46L12.9 49L11.1 52L8.8 55Q6.8 61 12.8 61H51.2Q57.2 61 55.2 55L55.2 55L52.9 52L51.1 49L49.5 46L48.2 43L46.9 40L45.8 37L44.6 34L43.5 31L42.5 28L41.3 25L40.2 22L39.5 9ZM29 10L29 21L28 24L26.9 27L25.8 30L24.7 33L23.6 36L22.5 39L21.3 42L19.9 45L18.5 48L17.1 50.5L18.6 49.4L20.1 48.2L21.6 46.7L23.1 44.9L24.6 42.9L26.1 40.8L27.6 38.9L29.1 37.3L30.6 36.3L32.1 36L33.6 36.4L35.1 37.5L36.6 39.1L38.1 41L39.6 43.1L41.1 45.1L42.6 46.9L44.1 48.4L45.6 49.6L46.9 50.5L45.5 48L44.1 45L42.7 42L41.5 39L40.4 36L39.3 33L38.2 30L37.1 27L36 24L35 21L35 10Z"/></svg>Blood Lab</a>
+    <nav class="pages" aria-label="Pages">
+      <a href="../">Tutorial</a>
+      <a href="../examples/">Examples</a>
+      <a href="./" aria-current="page">Engine</a>
+      <a href="../lab/">Lab</a>
+    </nav>
+  </header>
+  <p id="broken" role="alert" hidden>The engine could not start, so the figures on this page are empty. Reload the page, or try a current version of Chrome, Edge, Firefox or Safari.</p>
+  <div class="page">
+    <nav aria-label="On this page">
+      <ol>
+        <li><a href="#top">In short</a></li>
+        <li><a href="#list">A model is a list</a></li>
+        <li><a href="#back">Slopes, backwards</a></li>
+        <li><a href="#blood">What Blood does</a></li>
+        <li><a href="#saved">Work it skips</a></li>
+        <li><a href="#sampler">The sampler</a></li>
+        <li><a href="#walnuts">WALNUTS</a></li>
+        <li><a href="#mams">MAMS</a></li>
+        <li><a href="#race">Does it help?</a></li>
+        <li><a href="#more">Other shortcuts</a></li>
+        <li><a href="#sure">Is it right?</a></li>
+      </ol>
+    </nav>
+    <main>
+      <section id="top">
+        <div class="hero">
+        <h1>Inside <mark>the engine</mark></h1>
+        <p class="lede">A fit is the same sum done a few hundred thousand times: how well do these values explain the data, and which way is better? This page shows how the engine makes that sum quick, how it decides where to do it next, and what Blood has to do with it.</p>
+        <p class="after">The tables and charts here come from the engine, running on your device as you read. The code is quoted from its source.</p>
+          <div class="art engine" aria-hidden="true"></div>
+        </div>
+      </section>
+
+      <section id="list">
+        <h2>A model becomes a list</h2>
+        <p>The engine reads your model once. As it reads, it writes down each operation, and what the operation needs. A name can only use names above it, so the list is already in the right order. This is the model with six cafes from the tutorial. Point at a step to see the line it came from and the steps it is made from.</p>
+        <div class="controls"><button type="button" id="read">Read it line by line</button></div>
+        <div class="both">
+          <pre id="list-model" class="model"></pre>
+          <div class="scroll" tabindex="0" role="region" aria-label="The model as a list of operations"><table class="tape"><thead><tr><th scope="col">Step</th><th scope="col">Worked out as</th><th scope="col">Numbers</th></tr></thead><tbody id="steps-list"></tbody></table></div>
+        </div>
+        <p id="list-count" class="note"></p>
+        <p>One step covers a whole column. Sixty-three rows cost one trip through the list, with a plain loop at each stop, and not sixty-three trips. The scores then compare values with their distributions: one for each line with a <code>~</code>, and one for each unknown that is stretched onto a log scale to keep it positive.</p>
+        <p>Two things happen while the list is written. A step that is already there is used again, so a term you write twice is worked out once. And a step that depends only on data is worked out on the spot and never again.</p>
+      </section>
+
+      <section id="back">
+        <h2>One pass forward, one pass back</h2>
+        <p>The sampler needs to know which way is better for every unknown at once. Nudging them one at a time would take at least one extra pass for each. Instead, the engine goes through the list forwards to get the score, then backwards, handing each step's share of the blame to the steps it was made from. Two passes give every slope, however many unknowns there are. This is reverse-mode automatic differentiation.</p>
+        <pre class="maths" tabindex="0">forwards     value of a step  = op(values of its inputs)
+backwards    share of an input += share of the step * (d step / d input)</pre>
+        <p>Move the two unknowns of this small model, <code>sales ~ normal(typical + per_ad * (ads - 5), 9)</code>, and watch both passes.</p>
+        <div class="sliders">
+          <label for="slope0"><code>typical</code> <output id="slope0-now" for="slope0"></output></label><input id="slope0" type="range" min="30" max="70" step="0.5" value="50">
+          <label for="slope1"><code>per_ad</code> <output id="slope1-now" for="slope1"></output></label><input id="slope1" type="range" min="-5" max="5" step="0.1" value="0">
+        </div>
+        <div class="controls"><button type="button" id="walk">Play both passes</button><span id="walk-now"></span></div>
+        <div class="scroll" tabindex="0" role="region" aria-label="Both passes over the list"><table class="tape"><thead><tr><th scope="col">Step</th><th scope="col">Worked out as</th><th scope="col">Forwards: its value</th><th scope="col">Backwards: its slope</th></tr></thead><tbody id="slopes"></tbody></table></div>
+        <p id="nudge" class="note"></p>
+        <p>Step 9 is <code>ads - 5</code>. It is only data, so it was worked out while the list was written, and neither pass visits it.</p>
+        <p>When both slopes are zero, no small change helps. That is the most plausible pair of values.</p>
+      </section>
+
+      <section id="blood">
+        <h2>What Blood does for it</h2>
+        <p>The list and the two passes would work in any language. <a href="https://blood-lang.org">Blood</a> decides what they cost, and what can go wrong.</p>
+        <h3>Memory is lent, not copied</h3>
+        <p>In Blood a value has one owner. Others may read it, or one may write to it, and the compiler is there to refuse code that does both at once. So each step takes its own array out of the list, fills it while reading the arrays of others, and puts it back. What moves is an address and two lengths. The numbers stay where they are.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/graph.blood">let out = std.mem.take(mut g.v[id])
+...
+.Add =&gt; add(mut out, g.v[k.a], g.v[k.b]),
+...
+g.v[id] = move out</pre><figcaption>ppl/src/graph.blood</figcaption></figure>
+        <p>There is no garbage collector to pause a fit, and no hidden reference counting. Once it has warmed up, going from one draw to the next in a model like the one above asks for no new memory. A test counts the requests, and the count has to be zero. Some features do ask for memory as they run: summing out a discrete unknown, learned directions, guided effects and quantiles.</p>
+        <h3>Two numbers at a time</h3>
+        <p>Blood compiles to WebAssembly, which the browser turns into machine code. WebAssembly has instructions that work on two numbers together, and Blood can use them directly. The busiest loops are written that way: residuals, weighted sums and the linear algebra under Gaussian processes.</p>
+        <figure id="lanes" class="lanes">
+          <div><span>One at a time</span><p><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></p><output>8 steps</output></div>
+          <div><span>Two at a time</span><p><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></p><output>4 steps</output></div>
+          <figcaption class="note">Eight numbers going through one instruction. This is a drawing, not a timing. The timings are in the next section.</figcaption>
+        </figure>
+        <div class="controls"><button type="button" id="both-ways">Play it again</button></div>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/graph.blood">while i + 2 &lt;= n {
+    let r = std.simd.f64x2.load_slice(y, i) - std.simd.f64x2.load_slice(mean, i)
+    ss = ss + r * r
+    std.simd.f64x2.store_slice(r * w, mut out, i)
+    i += 2
+}</pre><figcaption>ppl/src/graph.blood</figcaption></figure>
+        <h3>Faults stop, and stay where they are</h3>
+        <p>Reading past the end of an array, or overflowing a whole number, stops the program instead of giving a wrong answer. That holds in the finished build too. The one place where overflow is wanted, the random numbers, has to say so. Each chain runs in its own worker with its own memory, so if one stops, the page carries on.</p>
+        <h3>The engine can't reach anything</h3>
+        <p>A Blood package lists what it may touch: files, the network, the clock. The engine's list is empty, and the compiler holds it to that. It can turn a model and a table into draws, and that is all it can do.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/package.blood">name: "ppl"
+...
+deps: []
+caps: []</pre><figcaption>ppl/package.blood</figcaption></figure>
+        <h3>What it costs</h3>
+        <p>Blood is young. Its compiler warns that the version of Clang used here can miscompile loops at the higher optimization settings, so this build stays at the lowest one that optimizes, and gives up a few percent of speed. Copies can also slip in unnoticed. While this page was being written, the test that counts memory requests found one in the sampler, on every second leap. It is gone now. It doesn't use the graphics card, and each chain keeps to one core.</p>
+      </section>
+
+      <section id="saved">
+        <h2>The quickest work is the work it skips</h2>
+        <p>These are the same slopes worked out twice, for <span class="whole">1,000</span> rows: as a textbook writes them, one row at a time, and as the engine does them. Both are written in Blood and built with the same settings, and a test holds them to the same answers. They are being timed on your device.</p>
+        <ul id="timed" class="timed"></ul>
+        <div class="controls"><button type="button" id="time">Time them again</button><span id="time-now" role="status"></span></div>
+        <h3>Yes or no: two logarithms instead of a thousand</h3>
+        <p>Each row adds the logarithm of a number between 1 and 2. A sum of logarithms is the logarithm of a product, and 512 such numbers can be multiplied before the product gets too large to store. So the engine multiplies, and takes a logarithm every 512 rows.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/graph.blood">product *= 1.0 + e
+if i % 512 == 511 {
+    sum -= std.f64.ln(product)
+    product = 1.0
+}</pre><figcaption>ppl/src/graph.blood</figcaption></figure>
+        <h3>Amounts: ask once, remember the answer</h3>
+        <p>Rows usually share one spread. Its logarithm is worked out for the first row and kept for the rest. The same trick covers the gamma functions in other distributions. The memory is one number long, and it is used only when the question is exactly the same.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/dist.blood">pub fn Log.of(mut m: Log, x: f64) -&gt; f64 {
+    if m.x != x {
+        m.x = x
+        m.ln = std.f64.ln(x)
+    }
+    m.ln
+}</pre><figcaption>ppl/src/dist.blood</figcaption></figure>
+        <h3>Counts: settle what the data settles</h3>
+        <p>The chance of a count includes the logarithm of a factorial, which is slow to work out. But it depends only on the count, and counts don't change during a fit. The engine adds them all up before the first draw, and then leaves them alone.</p>
+      </section>
+
+      <section id="sampler">
+        <h2>From slopes to draws</h2>
+        <p>The tutorial shows a ball rolling over a bowl. This is how it rolls. Give it a random push, then repeat three small moves: half a change of speed, a move, half a change of speed. Each round is a <dfn>leap</dfn>, and costs one trip through the list, forwards and back.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/nuts.blood">for i in 0..c.n {
+    c.walk.p[i] += 0.5 * step * c.walk.grad[i]
+    c.walk.q[i] += step * c.scale[i] * c.walk.p[i]
+}
+...
+c.walk.lp = g.gradient(c.walk.q, mut c.walk.grad)
+for i in 0..c.n { c.walk.p[i] += 0.5 * step * c.walk.grad[i] }</pre><figcaption>ppl/src/nuts.blood</figcaption></figure>
+        <pre class="maths" tabindex="0">energy = -log p(q) + (1/2) * sum of  scale * p * p</pre>
+        <p>A perfect roll would keep its energy, which is height plus speed. Leaps are straight lines over a curved surface, so a little energy is gained or lost. That error is how the sampler knows whether its leaps are short enough. When it runs away, the path has come off the surface. That is a <dfn>divergence</dfn>.</p>
+        <p>Push the ball yourself. Drag the ring at the end of the arrow, then make the leaps longer until the path flies off.</p>
+        <figure class="dish">
+          <div class="arena"><div id="dish-path"></div><button type="button" id="dish-tip" class="tip" data-arena="1" aria-label="Push over the dish. Arrow keys change it"></button></div>
+          <p id="dish-told" class="note"></p>
+        </figure>
+        <div class="sliders"><label for="leap">Leap length <output id="leap-now" for="leap"></output></label><input id="leap" type="range" min="0.05" max="1.2" step="0.05" value="0.25"></div>
+        <div class="controls"><button type="button" id="push">Push it another way</button></div>
+        <p class="note">The sampler would end this path when it started to come back. Here it rolls on for a full swing, so you can see whether it holds. One unknown is twice as spread out as the other, so the dish is an oval.</p>
+        <h3>When to stop rolling</h3>
+        <p>Too short a path stays near where it began. Too long a path rolls back. The No-U-Turn Sampler (<a href="https://arxiv.org/abs/1111.4246">Hoffman and Gelman, 2014</a>) keeps doubling the path, forwards or backwards at random, until its two ends start to approach each other, or it has made 1,023 leaps. The draw is then picked from the places along the path, with likelier places picked more often.</p>
+        <p>In symbols, with <code>a</code> and <code>b</code> the speeds at the two ends, <code>total</code> the sum of every speed along the way, and <code>scale</code> the scales from warm-up, the path stops as soon as either of these is zero or less:</p>
+        <pre class="maths" tabindex="0">way = total - (a + b) / 2
+sum of  a * scale * way
+sum of  b * scale * way</pre>
+        <p>It must also check that no shorter stretch inside the path had already turned back. Written plainly, that needs every place along the way. The engine keeps at most ten, using the numbering of <a href="https://arxiv.org/abs/1912.11554">Phan, Pradhan and Jankowiak (2019)</a>: the binary digits of a leap's number say which stretches end there.</p>
+        <h3>What warm-up is for</h3>
+        <p>The first 500 draws are practice, and are thrown away. They set two things. One is the length of a leap, moved up or down until the errors match the target. The other is a scale for each unknown, so that one leap suits them all. The scale compares how much the draws vary with how much the slopes vary, which settles sooner than looking at the draws alone. The idea comes from <a href="https://github.com/pymc-devs/nutpie">nutpie</a>.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/nuts.blood">let v = std.f64.sqrt(s.qq[i] / s.gg[i])</pre><figcaption>ppl/src/nuts.blood</figcaption></figure>
+        <p>The length of a leap is set by dual averaging. After draw <code>n</code>, <code>error</code> is a running average of how far acceptance fell short of the target, and:</p>
+        <pre class="maths" tabindex="0">log(leap) = log(10 * first leap) - error * sqrt(n) / 0.05</pre>
+        <p>It swings widely at first and settles as <code>n</code> grows. The length used for the draws that count is an average over warm-up that gives later values more weight.</p>
+      </section>
+
+      <section id="walnuts">
+        <h2>WALNUTS: short steps only where they are needed</h2>
+        <p>One length of leap has to suit the whole surface. Some surfaces won't allow it. In a model where a spread is itself unknown, the plausible region can look like a funnel: wide at the top, and narrower and narrower towards the neck. Leaps that suit the top fly out of the neck. Leaps that suit the neck take forever at the top.</p>
+        <p>WALNUTS (<a href="https://arxiv.org/abs/2506.18746">Bou-Rabee, Carpenter, Kleppe and Liu, 2025</a>) keeps the path's rhythm but lets each <dfn>stride</dfn> be split. Both paths below set off from the same place with the same push. The lines join places that are equally plausible. Drag either ring to push them somewhere else.</p>
+        <div class="paths">
+          <figure><figcaption>One size of step</figcaption><div class="arena"><div id="fixed-path"></div><button type="button" id="fixed-tip" class="tip" data-arena="0" aria-label="Push in the funnel, with one size of step. Arrow keys change it"></button></div><p id="fixed-told" class="note"></p></figure>
+          <figure><figcaption>Steps that adapt</figcaption><div class="arena"><div id="local-path"></div><button type="button" id="local-tip" class="tip" data-arena="0" aria-label="Push in the funnel, with steps that adapt. Arrow keys change it"></button></div><p id="local-told" class="note"></p></figure>
+        </div>
+        <p class="key"><i class="k-begin"></i>start <i class="k-large"></i>end of a stride <i class="k-small"></i>leap inside a stride</p>
+        <div class="sliders"><label for="stride">Stride length <output id="stride-now" for="stride"></output></label><input id="stride" type="range" min="0.1" max="1.5" step="0.05" value="0.9"></div>
+        <div class="controls"><button type="button" id="flick">Flick it another way</button></div>
+        <p class="note">To keep the picture simple, both paths only go forwards, for up to 16 strides. In a fit they grow in both directions.</p>
+        <h3>The same two paths, with depth</h3>
+        <p>Here the funnel is the ground. Its floor drops into a trench at the neck, where the plausible places are packed together. Red is one size of step and blue adapts. Push the rings above, and both balls set off again here.</p>
+        <div class="scene"><canvas id="funnel" tabindex="0" role="img" aria-label="The funnel as a valley that narrows to a trench, with the two paths running over it. Arrow keys turn it."></canvas><span id="funnel-x" class="axis" aria-hidden="true"></span><span id="funnel-y" class="axis" aria-hidden="true"></span><p class="flat">This picture needs WebGL, which this browser has turned off. The numbers beside it still work.</p></div>
+        <div class="controls"><button type="button" data-of="funnel" data-turn="0">Roll them again</button><button type="button" id="funnel-tilt" data-of="funnel" data-turn="1">See it from above</button></div>
+        <h3>Splitting a stride</h3>
+        <p>First the stride is tried as one leap. If the energy changes by more than the limit, it is thrown away and tried as two half leaps, then four, and so on up to 1,024. The first split that stays within the limit is kept. At a target acceptance of 0.9 the limit is 0.53. Raising the target tightens it.</p>
+        <pre class="maths" tabindex="0">limit = -5 * log(target)</pre>
+        <h3>Looking back</h3>
+        <p>There is a catch. Draws are only fair if every path could have been walked the other way with the same steps. Going into the neck, a stride may need eight leaps. Coming out, from its far end, perhaps four would have passed. Then the way back is a different path, and the neck would be visited too often or not enough.</p>
+        <p>So after every split stride the engine turns round and tries each coarser split from the far end. If one of them would have been accepted, this stretch is dropped and the path ends with what it had.</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/nuts.blood">let after = c.cross(mut g, step, k)
+if !(std.f64.abs(after - before) &lt;= c.slack) { continue }
+if k == 0 { return after }
+c.goal.set(c.walk)
+for j in 0..k {
+    c.walk.set(c.goal)
+    if std.f64.abs(c.cross(mut g, -step, j) - after) &lt;= c.slack {
+        c.one_way = true
+        break
+    }
+}
+c.walk.set(c.goal)
+return after</pre><figcaption>ppl/src/nuts.blood</figcaption></figure>
+        <h3>What it costs, and when to use it</h3>
+        <p>Tries that fail are thrown away, and so is the look back, so a split stride is expensive. Warm-up therefore picks a stride that needs no splitting about 80% of the time. On an easy model that makes WALNUTS slower than the usual sampler, which is why it is a setting in the lab and not the default. Turn it on when draws diverge and you can't write the model another way.</p>
+        <p>One difference from the paper: it lets the number of leaps be drawn at random near the smallest that works. This one always takes the smallest.</p>
+      </section>
+
+      <section id="mams">
+        <h2>MAMS: one speed, and only the direction changes</h2>
+        <p>The ball you have seen so far speeds up downhill and slows down on the way up. MAMS (<a href="https://arxiv.org/abs/2503.01707">Robnik, Cohn-Gordon and Seljak, 2025</a>) takes that away. Its ball always goes at the same speed, and the slope can only turn it. A cliff that would fling an ordinary ball out of the picture can't make this one any faster.</p>
+        <p>Both balls below get the same push on the same ground, and every leap takes the same time. Watch the red one rush through the bottom and crawl at the edges while the white one keeps its pace. Drag the ring to push them another way, or drag the ground to turn it.</p>
+        <div class="scene"><canvas id="speeds" tabindex="0" role="img" aria-label="A smooth dish with two balls rolling over it. One changes speed and the other never does. Arrow keys turn it."></canvas><span id="speeds-x" class="axis" aria-hidden="true"></span><span id="speeds-y" class="axis" aria-hidden="true"></span><button type="button" id="speeds-tip" class="tip" aria-label="Push for both balls. Arrow keys change it"></button><p class="flat">This picture needs WebGL, which this browser has turned off. The numbers beside it still work.</p></div>
+        <dl id="speeds-now" class="speeds" aria-live="off"></dl>
+        <div class="sliders"><label for="pace">Length of a leap <output id="speeds-leap-now" for="pace"></output></label><input id="pace" type="range" min="0.05" max="1.4" step="0.05" value="0.25"></div>
+        <div class="controls"><button type="button" data-of="speeds" data-turn="0">Roll them again</button><button type="button" id="shove">Push them another way</button><button type="button" id="speeds-tilt" data-of="speeds" data-turn="1">See it from above</button></div>
+        <p class="note">The bars show how far each ball went in its last leap. Make the leaps longer than 1, which is twice the spread of <code>b</code>, and the red ball flies off. The energy of the white one goes wrong too, so its path would be turned down, but it never gets any faster.</p>
+        <h3>How it turns</h3>
+        <p>A leap has three parts: turn for half a step, go straight, and turn for the other half. The turn leans the direction <code>u</code> towards uphill, <code>e</code>. It leans further where the slope is steep, and less when there are many unknowns, <code>n</code>.</p>
+        <pre class="maths" tabindex="0">d   = half a step * |slope| / (n - 1)
+u   = u + e * (sinh(d) + (u . e) * (cosh(d) - 1)),  then back to length 1
+W   = (n - 1) * log(cosh(d) + (u . e) * sinh(d))     added up over the path,
+      less the rise in log density</pre>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/nuts.blood">let sum = error + c.steer(0.5 * step)
+c.coast(step)
+c.walk.lp = g.gradient(c.walk.q, mut c.walk.grad)
+c.gradients += 1
+sum + (c.steer(0.5 * step) + before - c.walk.lp)</pre><figcaption>ppl/src/nuts.blood</figcaption></figure>
+        <p>With no speed there is no kinetic energy, but <code>W</code> does its job. It says how much the finite steps bent the path. The end of the path is kept with probability <code>exp(-W)</code>, or for certain if <code>W</code> is below zero. Otherwise the ball stays where it was. That test is what makes the draws fair.</p>
+        <h3>When it stops</h3>
+        <p>NUTS watches for a path that turns back, and picks a place along the way. MAMS decides on the length before it sets off, at random between nothing and twice the average, and only the end can be kept. So it never pays for the doubling back that NUTS does, but a badly chosen length costs it dearly. The engine learns the average during warm-up, from how long each unknown remembers where it was.</p>
+        <p>The paper tunes everything with MAMS itself. This engine lets NUTS do the first half of the warm-up, because a single speed is slow to come in from far away. The paper also has a version that nudges the direction at every leap, which isn't built here. With only one unknown there is no direction to turn, so the engine uses NUTS.</p>
+        <h3>Is it better?</h3>
+        <p>In the paper it is, by two to seven times. This engine was measured on two shapes of increasing size, counting the effective draws for every 1,000 slopes. More is better.</p>
+        <div class="scroll" tabindex="0" role="region" aria-label="Effective draws for every 1,000 slopes"><table class="tape small-tape measured"><thead><tr><th scope="col">Unknowns</th><th scope="col">Normal, NUTS</th><th scope="col">Normal, MAMS</th><th scope="col">Heavy tails, NUTS</th><th scope="col">Heavy tails, MAMS</th></tr></thead><tbody><tr><th scope="row">2</th><td><b>116</b></td><td>104</td><td>61</td><td><b>77</b></td></tr><tr><th scope="row">10</th><td>58</td><td><b>59</b></td><td><b>33</b></td><td>14</td></tr><tr><th scope="row">50</th><td>20</td><td><b>37</b></td><td><b>17</b></td><td>15</td></tr><tr><th scope="row">200</th><td><b>22</b></td><td>21</td><td><b>9.9</b></td><td>1.7</td></tr><tr><th scope="row">450</th><td><b>21</b></td><td>14</td><td><b>3.9</b></td><td>0.4</td></tr></tbody></table></div>
+        <p class="note">Measured once, outside the browser, with four chains of 1,000 draws. Heavy tails are <code>student_t(4)</code>. The paper's tests have other shapes and another way of counting, so this doesn't contradict it. It may also be this version of MAMS that falls short.</p>
+        <p>So it wins in places and loses badly in others, above all where tails are heavy. That is why it is a choice in the lab, under Method, and not the default.</p>
+      </section>
+
+      <section id="race">
+        <h2>Does it help?</h2>
+        <p>A funnel makes a good test, because the right answer is known. Here <code>v</code> comes from <code>normal(0, 3)</code>, and five other unknowns have a spread of <code>exp(v / 2)</code>. However hard the shape, 2.3% of draws should have <code>v</code> below -6, deep in the neck. Each sampler runs four chains of 4,000 draws, all but the second with a target acceptance of 0.9.</p>
+        <ul id="racers" class="race" aria-live="off"></ul>
+        <p class="key"><i class="k-bars"></i>share of draws <i class="k-truth"></i>the right answer</p>
+        <div class="controls"><button type="button" id="again">Run it again</button><span id="race-now" role="status"></span></div>
+        <p>With one size of step, the sampler hardly ever gets into the neck. Asking for smaller steps costs more work and still misses most of it. Steps that adapt find it.</p>
+        <p>Look at R-hat for the first one. It is close to 1, which usually means all is well. All four chains missed the same place, so they agree with each other, and they are all wrong. The divergences are what give it away. That is why the lab never hides them.</p>
+        <p>The third is not finished either. Its R-hat is above 1.01, so its chains still disagree a little and should run for longer. It is the only one of the four that is heading for the right answer.</p>
+        <p>The last one, MAMS, is the one to remember. It misses the neck as badly as the first, and <b>not one draw diverges</b>. At a single speed the ball can't be flung away, so the usual alarm hardly ever rings. Only its R-hat hints that something is wrong. If you use MAMS, take a high R-hat seriously.</p>
+      </section>
+
+      <section id="more">
+        <h2>Other shortcuts</h2>
+        <p>Each of these changes how the answer is found. All but the quick look aim at the same answer.</p>
+        <ul class="jump">
+          <li><a href="#rewrite"><i class="icon" style="--at:6"></i>Write it another way</a></li>
+          <li><a href="#directions"><i class="icon" style="--at:7"></i>Learned directions</a></li>
+          <li><a href="#summing"><i class="icon" style="--at:8"></i>Summing out</a></li>
+          <li><a href="#guided"><i class="icon" style="--at:9"></i>Guided effects</a></li>
+          <li><a href="#quick"><i class="icon" style="--at:10"></i>Quick look</a></li>
+        </ul>
+
+        <h3 id="rewrite">Write it another way</h3>
+        <p>The funnel is not in the model. It is in the choice of what to move. Write <code>noncentered</code> after a <code>normal</code>, and the sampler moves <code>z</code>, which says how many spreads from the middle a level is. The level is worked out from it.</p>
+        <pre class="maths" tabindex="0">as written     x ~ normal(mean, sd)
+noncentered    z ~ normal(0, 1),   x = mean + sd * z</pre>
+        <p>In the funnel the curvature across is <code>exp(-v)</code>, so it changes without limit as <code>v</code> falls. Over <code>v</code> and <code>z</code> it is 1 everywhere, and one size of leap suits the whole surface. Here is one path, seen both ways. Drag the ring.</p>
+        <div class="paths">
+          <figure><figcaption>What the sampler moves: v and z</figcaption><div class="arena"><div id="twin-bowl"></div><button type="button" id="twin-tip" class="tip" data-arena="2" aria-label="Push in the bowl. Arrow keys change it"></button></div></figure>
+          <figure><figcaption>What it means: v and x</figcaption><div class="arena"><div id="twin-funnel"></div></div></figure>
+        </div>
+        <p id="twin-told" class="note"></p>
+        <div class="controls"><button type="button" id="twin-again">Push it another way</button></div>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/model.blood">let z = p.g.input(n)
+let zero = p.g.number(0.0)
+let one = p.g.number(1.0)
+p.g.density(.Normal, z, zero, one, ppl.graph.NONE)
+let spread = p.g.binary(.Mul, b, z)
+p.g.binary(.Add, spread, a)</pre><figcaption>ppl/src/model.blood</figcaption></figure>
+        <p>It isn't always better. When a group has many rows, the rows pin its level down, and then <code>z</code> has to change whenever the mean or the spread does. That ties the unknowns together, and the trouble moves to the other form (<a href="https://arxiv.org/abs/1312.0906">Betancourt and Girolami, 2013</a>). Below, the same eight groups are fitted with more and more rows.</p>
+        <ul id="forms" class="forms"></ul>
+        <p class="note">A score, and longer is better. It is the effective draws for every 1,000 slopes, for whichever unknown does worst, from two short chains. It is divided by one more than the number of divergences, and by ten if the chains disagree. The data are simulated. The seeds are fixed, so the numbers are the same each time.</p>
+        <p id="forms-now" class="note" role="status"></p>
+        <p><b>Look for an easier form</b> in the lab runs this same measurement on your model. It goes line by line, tries the other form, and keeps it only if it is at least 1.4 times as good, because short runs are noisy. The idea of leaving the choice to a program is from <a href="https://arxiv.org/abs/1906.03028">Gorinova, Moore and Hoffman (2019)</a>, who do it in a different way.</p>
+
+        <h3 id="directions">Learned directions</h3>
+        <p>Warm-up gives each unknown a scale of its own. That fixes a bowl that is long along one axis. It can't fix one that is long at an angle, which is what you get when two unknowns rise and fall together. The leap has to suit the narrow way, and the path has to cover the long way.</p>
+        <p>The engine can also learn a few directions, and stretch along those. The variance it believes in is a scale for each unknown, <code>D</code> squared, and then a few unit vectors <code>U</code> with a stretch <code>L</code> for each:</p>
+        <pre class="maths" tabindex="0">variance = D (I + U (L - I) U') D</pre>
+        <p>With <code>k</code> directions and <code>n</code> unknowns, that costs about <code>k * n</code> sums for each leap. A full matrix would cost <code>n * n</code>.</p>
+        <figure class="dish wayside">
+          <div id="way-picture"></div>
+          <p class="key"><i class="k-truth-ring"></i>the truth <i class="k-alone"></i>from draws alone <i class="k-learned"></i>from draws and slopes</p>
+          <p id="way-told" class="note"></p>
+        </figure>
+        <div class="sliders">
+          <label for="together">How closely they go together <output id="together-now" for="together"></output></label><input id="together" type="range" min="0" max="0.99" step="0.01" value="0.9">
+          <label for="seen">Draws seen <output id="seen-now" for="seen"></output></label><input id="seen" type="range" min="5" max="90" step="1" value="5">
+        </div>
+        <div class="controls"><button type="button" id="redraw">New draws</button></div>
+        <div class="scroll"><table class="tape small-tape"><thead><tr><th scope="col">What the sampler corrects with</th><th scope="col">Longest to shortest, after</th></tr></thead><tbody id="way-table"></tbody></table></div>
+        <p class="note">1.00 is a round bowl. The number of leaps in a path grows roughly in step with this ratio. Each short line on a draw points uphill.</p>
+        <p>The slopes are what make a handful of draws enough. For a normal posterior with variance <code>S</code>, a draw at <code>q</code> has the slope <code>-(q - mean) / S</code>, so slopes vary most where draws vary least. The engine takes the spread of the draws, <code>X</code>, and the spread of the slopes, <code>G</code>, and finds the one matrix that turns one into the other:</p>
+        <pre class="maths" tabindex="0">S G S = X
+S = G^(-1/2) (G^(1/2) X G^(1/2))^(1/2) G^(-1/2)</pre>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/shape.blood">let (mv, mw) = eigen(times(times(g_up, sides[0], r), g_up, r), r)
+let roots: Vec&lt;f64&gt; = []
+for l in mv { roots.push(std.f64.sqrt(std.f64.max(l, 0.0))) }
+let (sv, sw) = eigen(times(times(g_down, rebuilt(roots, mw, r), r), g_down, r), r)</pre><figcaption>ppl/src/shape.blood</figcaption></figure>
+        <p>This is the method of <a href="https://arxiv.org/abs/2603.18845">Seyboldt, Carlson and Carpenter (2026)</a>, which nutpie uses. The matrices are never <code>n</code> by <code>n</code>. They only cover the directions that the draws and slopes reach. A direction is kept if its variance is more than twice, or less than half, of what the scales already say. Milder ones are dropped, which is why the last row isn't always 1.00. </p>
+        <p>Directions don't always help. With few draws and many unknowns, some of what they show is chance. So each chain puts them on trial: it learns them from some of its warm-up draws, then asks the others. It takes them up only if they remove at least 65% of what the scales alone get wrong, and there are no more than ten. If paths start to diverge afterwards, it goes back.</p>
+        <p>On a real posterior, which isn't exactly normal, the answer is an approximation. That costs speed and never correctness, because the scales only decide how the ball moves. <b>Scaling</b> in the lab can also force them on or off.</p>
+
+        <h3 id="summing">Summing out</h3>
+        <p>When did something change? That is a whole number, and a whole number has no slope. One way is to take turns: roll the ball with the year held still, then draw a new year. The two can hold each other back. Marked <code>summed</code>, the year is never held at all. Every value is tried, and the surface is the total:</p>
+        <pre class="maths" tabindex="0">log p(rates) = log( p(rates, 1) + p(rates, 2) + ... + p(rates, 24) )
+weight of k  = p(rates, k) / total
+slope        = sum over k of  weight of k * slope with the change at k</pre>
+        <p>Move the two rates and watch the weights. Then let it climb.</p>
+        <figure class="dish">
+          <div id="sum-picture"></div>
+          <p class="key"><i class="k-counts"></i>count each year <i class="k-truth"></i>the two rates <i class="k-bars"></i>weight of a change in that year</p>
+          <p id="sum-told" class="note"></p>
+        </figure>
+        <div class="sliders">
+          <label for="rate0">Rate before <output id="rate0-now" for="rate0"></output></label><input id="rate0" type="range" min="0.2" max="9.8" step="0.01" value="3">
+          <label for="rate1">Rate after <output id="rate1-now" for="rate1"></output></label><input id="rate1" type="range" min="0.2" max="9.8" step="0.01" value="3">
+        </div>
+        <div class="controls"><button type="button" id="uphill">Follow the slopes</button><button type="button" id="level-rates">Start again</button></div>
+        <div class="scroll"><table class="tape small-tape"><thead><tr><th scope="col">Slope of the log rate</th><th scope="col">24 models, averaged</th><th scope="col">One pass, summed</th></tr></thead><tbody id="sum-table"></tbody></table></div>
+        <p class="note">The counts are made up. The middle column holds the change at each year in turn and averages the slopes by weight. The last is the engine's own pass.</p>
+        <p>Only the steps that depend on the year are worked out again for each value. Everything else is done once. On the way back, slopes from different years land in the same place, and each has to count by its weight. So the engine goes from the least likely value to the most, and before each one it shrinks what is already there:</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/graph.blood">if !(lp &gt; whole - 35.0) { continue }
+g.fade(leans, std.f64.exp(last - lp))
+last = lp
+g.v[source][0] = x</pre><figcaption>ppl/src/graph.blood</figcaption></figure>
+        <p>Going in that order means the numbers only ever shrink, so nothing overflows. A value more than 35 below the total on the log scale has a weight under one in a thousand million million, and is skipped. The limits: one <code>summed</code> unknown in a model, a single number, with at most 500 values, because every slope goes through them all.</p>
+
+        <h3 id="guided">Guided effects</h3>
+        <p>Noncentered suits groups with few rows, and the plain form suits groups with many. Real data have both. A guided effect asks, for each group, what its rows and its prior say together. It finds the most likely effect, and how sharp that peak is, and measures from there:</p>
+        <pre class="maths" tabindex="0">peak   = the u that maximises
+         log p(u | mean, sd) + log p(rows | u)
+sharp  = minus the second slope there
+effect = peak + z / sqrt(sharp)</pre>
+        <p>Give this group more rows, or let groups differ more. The left picture moves about. The right one is what the sampler has to deal with. The counts are made up.</p>
+        <div class="paths">
+          <figure><figcaption>The effect itself</figcaption><div id="guide-effect"></div><p class="ends"><span>-3</span><span>effect</span><span>3</span></p></figure>
+          <figure><figcaption>What the sampler moves: z</figcaption><div id="guide-unit"></div><p class="ends"><span>-4</span><span>z</span><span>4</span></p></figure>
+        </div>
+        <p class="key"><i class="k-bars"></i>exact <i class="k-dashed"></i>the normal at the peak</p>
+        <p id="guide-told" class="note"></p>
+        <div class="sliders">
+          <label for="rows">Rows in the group <output id="rows-now" for="rows"></output></label><input id="rows" type="range" min="1" max="60" step="1" value="1">
+          <label for="spread">Spread between groups <output id="spread-now" for="spread"></output></label><input id="spread" type="range" min="0.1" max="3" step="0.05" value="1">
+        </div>
+        <p>The dashed line is a Laplace approximation. Using it as the answer would be quick and slightly wrong, and you can see how wrong where the two lines part. The engine only measures from it. The density is the exact one, with a term for the change of units:</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/custom.blood">let root = p.g.unary(.Sqrt, sharp)
+let off = p.g.binary(.Div, z, root)
+let effect = p.g.binary(.Add, middle, off)
+let size = p.g.unary(.Log, sharp)
+p.g.plain(size, -0.5)
+p.g.density(.Normal, effect, c.args[0], c.args[1], none)</pre><figcaption>ppl/src/custom.blood</figcaption></figure>
+        <p>The peak is found by Newton's method, starting from the last one, and stops when a step is under a hundred thousand millionth of the peak's width. The hard part is the way back: the peak moves when the mean or the spread does, so it has slopes too. They don't need the search to be replayed. At the peak the slope <code>f</code> is zero, and it stays zero, which fixes how the peak must move:</p>
+        <pre class="maths" tabindex="0">d peak / d sd = (d f / d sd) / sharp</pre>
+        <p>The sharpness moves as well, and that takes third derivatives of the likelihood. They are written out for the four kinds of outcome that <code>guided</code> accepts: <code>poisson_log</code>, <code>bernoulli_logit</code>, <code>binomial_logit</code> and <code>normal</code>. Stan's embedded Laplace approximation (<a href="https://arxiv.org/abs/2004.12550">Margossian and others, 2020</a>) goes further and takes the effects out of the sampler altogether. This keeps them in, and approximates nothing.</p>
+
+        <h3 id="quick">Quick look</h3>
+        <p>Sampling follows the whole surface. Pathfinder (<a href="https://arxiv.org/abs/2108.03782">Zhang and others, 2021</a>) climbs towards the peak once, and uses what it learns on the way. Each move changes the slope by some amount, and that says how curved the surface is in that direction. The last eight moves give a guess at the whole shape, by the formula behind L-BFGS, so every stop on the climb suggests a normal.</p>
+        <p>Step through a climb. The peak itself isn't always the best place to stop.</p>
+        <figure class="dish">
+          <div id="look-picture"></div>
+          <p id="look-told" class="note"></p>
+        </figure>
+        <div class="sliders"><label for="stage">Stop <output id="stage-now" for="stage"></output></label><input id="stage" type="range" min="0" max="1" step="1" value="0"></div>
+        <div class="controls"><button type="button" data-look="0">Climb a bell</button><button type="button" data-look="1">Climb a funnel</button></div>
+        <p class="note">Both rings of the red normal are drawn, at one and two standard deviations. The funnel has five effects, and the picture shows the first.</p>
+        <p>Each normal is scored with eight draws. The score is how much more plausible the model finds them than the normal does, on average, which is the ELBO up to a constant. The best one is kept:</p>
+        <figure class="source"><pre tabindex="0" data-from="ppl/src/path.blood">let lq = throw(to, shape, mut r, mut at)
+let there = g.gradient(at, mut slope)
+gradients += 1
+let gain = if std.f64.is_nan(there) { -std.f64.INFINITY } else { there - lq }
+score += gain / TRIES.to_f64()</pre><figcaption>ppl/src/path.blood</figcaption></figure>
+        <p>Then come the draws. Each gets a weight, <code>p(draw) / normal(draw)</code>, and is picked that often. If a few draws carry nearly all the weight, the normal missed something. Pareto smoothing (<a href="https://arxiv.org/abs/1507.02646">Vehtari and others, 2015</a>) evens out the largest weights, and its shape <code>k</code> says how bad it was. Above 0.7 the lab tells you to run the full fit.</p>
+        <p>Even a good <code>k</code> only speaks for places the normal reached. It can't warn you about a second peak that the climb never saw. That is why this is a preview.</p>
+
+        <h3 id="others">Two more, in brief</h3>
+        <p><b>Integrated effects.</b> When an outcome and its group effects are both normal, the effects can be removed with algebra. What is left is a surface over the few unknowns they share, and the effects are drawn exactly afterwards. Their number no longer changes how hard the surface is (<a href="https://arxiv.org/abs/2410.24079">Lai and others, 2024</a>). It is written <code>integrated(...)</code>.</p>
+        <p><b>Hidden states.</b> With two states and 120 days there are about 10<sup>36</sup> possible histories. They don't have to be listed: each day only needs to know how likely each state was the day before. One pass forwards adds them all up, and one pass back gives the slopes.</p>
+      </section>
+
+      <section id="sure">
+        <h2>Is it right?</h2>
+        <p>Fast and wrong is worse than slow. These are the checks on the engine itself.</p>
+        <ul class="plain">
+          <li>Answers have been compared with exact ones for models that have them, and with PyMC and nutpie for others.</li>
+          <li>Changes that shouldn't alter the arithmetic, like the remembered logarithms, were compared with the version before them. The worked examples gave the same draws, to the last digit.</li>
+          <li>Chrome, Firefox and WebKit have to give the same draws as each other.</li>
+          <li>Random text is thrown at the parser. Nonsense has to get an error message, never a crash.</li>
+          <li>The claims on this page are tests too: the zero in the memory count, the slopes, the textbook answers, and who wins the race.</li>
+        </ul>
+        <p>None of this says your model is right. For that the lab simulates data from your fit and sets it beside yours. This page doesn't compare speed with Stan or PyMC either, because it hasn't been measured.</p>
+        <p class="ends"><a class="go" href="../lab/">Open the lab</a> <a class="back" href="../">Back to the tutorial</a></p>
+      </section>
+      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Lab is written in <a href="https://blood-lang.org">Blood</a>, and is not made by the people who make Blood.</p></footer>
+    </main>
+  </div>
+</body>
+</html>

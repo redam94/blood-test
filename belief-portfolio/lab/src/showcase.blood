@@ -1,0 +1,172 @@
+/// The page that explains the examples: one at a time, fitted as it is read, with a change to try.
+///
+/// Every example is opened, compiled, fitted and judged by the lab's own `App`, so what it says here is what the lab says.
+namespace lab.showcase
+
+const CHAINS: u64 = 4
+
+/// What a fit said of one quantity.
+priv struct Found {
+    name: str
+    mean: f64
+    low: f64
+    high: f64
+}
+
+pub struct Showcase {
+    pub patches: Vec<lab.app.Patch> = []
+    app: lab.app.App
+    guides: Vec<lab.guide.Guide>
+    pub at: u64 = 0
+    pub changed: bool = false
+    /// What the example gave as it stands, to set a change against.
+    first: Vec<Found> = []
+    model: str = ""
+}
+
+pub fn new() -> Showcase {
+    let s = Showcase { app: lab.app.App.new(), guides: lab.guide.all() }
+    let list = ""
+    for (name, items) in lab.app.shelves() {
+        list.push("<li><b>$name</b><ul>")
+        for (k, hint) in items { list.push("<li><a href=\"#${slug(s.app.examples[k].name)}\" data-n=\"$k\">${s.app.examples[k].name} <span>$hint</span></a></li>") }
+        list.push("</ul></li>")
+    }
+    s.send("html", "#list", move list)
+    s
+}
+
+/// A name as it goes in an address.
+pub fn slug(name: str) -> str { std.text.replace(name.lower(), " ", "-") }
+
+priv fn Showcase.send(mut s: Showcase, op: str, target: str, move value: str) { s.patches.push(lab.app.Patch { op: op.clone(), target: target.clone(), value }) }
+
+/// Show an example as it stands, or with its change made.
+pub fn Showcase.open(mut s: Showcase, i: u64, changed: bool) {
+    if i >= s.guides.len() { return }
+    if i != s.at || !changed { s.first = if i == s.at { s.first.clone() } else { [] } }
+    s.at = i
+    s.changed = changed
+    let g = s.guides[i].clone()
+    let e = s.app.examples[i].clone()
+    let model = e.model.clone()
+    if changed { if g.changed(e.model) is .Some(m) { model = m.clone() } }
+    s.app.open(i)
+    s.app.patches.clear()
+    let data = e.data.clone()
+    let _ = s.app.edit(model, data)
+    s.app.as_example()
+    let ink = ""
+    for p in s.app.patches { if p.op == "html" && p.target == "#ink" { ink = p.value.clone() } }
+    s.app.patches.clear()
+    s.model = model.clone()
+    s.send("text", "#name", e.name.clone())
+    s.send("text", "#about", e.about.clone())
+    s.send("html", "#question", lab.guide.marked(g.question))
+    s.send("html", "#how", lab.guide.marked(g.how))
+    s.send("html", "#read", lab.guide.marked(g.read))
+    s.send("text", "#change-name", g.change.clone())
+    s.send("html", "#why", lab.guide.marked(g.why))
+    s.send("text", "#change", if changed { "Put it back" } else { "Make this change and fit again" })
+    s.send("@data-changed", "#example", "$changed")
+    s.send("html", "#code", move ink)
+    let picture = s.app.picture(false)
+    s.send("html", "#drawn", move picture)
+    s.send("@href", "#open-lab", "../lab/#example-$i")
+}
+
+/// What the workers need: the model, the data with any second table, and the settings it comes with.
+pub fn Showcase.hand(mut s: Showcase) {
+    let e = s.app.examples[s.at].clone()
+    let (model, data) = (s.model.clone(), e.together())
+    s.send("model", "", move model)
+    s.send("hand", "${e.target}", move data)
+}
+
+pub fn Showcase.begin(mut s: Showcase) {
+    s.app.begin()
+    s.app.patches.clear()
+}
+
+pub fn Showcase.chain(mut s: Showcase, draws: [f64], checks: [f64], predictions: [f64], fits: [f64], lost: [f64], capped: u64, gradients: u64, records: [f64], reach: f64) {
+    s.app.chain(draws, checks, predictions, fits, lost, capped, gradients, records, reach)
+}
+
+pub fn Showcase.finish(mut s: Showcase, ms: f64) {
+    s.app.finish(ms)
+    s.app.patches.clear()
+    if !s.app.whole() { return }
+    let (good, words) = s.app.short_verdict()
+    s.send("html", "#verdict", "<b data-state=\"${if good { "ok" } else { "bad" }}\">${if good { "The sampler checks pass." } else { "Don't trust these numbers yet." }}</b> $words")
+    let found = s.found()
+    if !s.changed { s.first = found.clone() }
+    let table = s.table(found)
+    s.send("html", "#keys", move table)
+    let picture = s.app.plain_fit()
+    s.send("html", "#fitted", move picture)
+    s.send("text", "#took", "${s.app.kept_draws()} draws from $CHAINS chains in ${if ms < 1000.0 { "${std.text.fmt_f64_fixed(std.f64.max(ms, 1.0), 0)} ms" } else { "${std.text.fmt_f64_fixed(ms / 1000.0, 1)} seconds" }}, just now, on this device.")
+}
+
+/// Draw the fit another way.
+pub fn Showcase.view(mut s: Showcase, n: u64) {
+    s.app.act("fit-view", n, "")
+    s.app.patches.clear()
+    let picture = s.app.plain_fit()
+    s.send("html", "#fitted", move picture)
+}
+
+priv fn Showcase.found(s: Showcase) -> Vec<Found> {
+    let out: Vec<Found> = []
+    for k in s.guides[s.at].keys {
+        let j = s.app.labelled(k)
+        if j >= s.app.labels.len() { continue }
+        let b = ppl.diagnose.summarize(s.app.quantity(j), CHAINS)
+        out.push(Found { name: k.clone(), mean: b.mean, low: b.low, high: b.high })
+    }
+    out
+}
+
+priv fn said(found: [Found], name: str) -> str {
+    for f in found { if f.name == name { return "<b>${lab.app.figure(f.mean)}</b> <span>${if f.low == f.high { "fixed" } else { "${lab.app.figure(f.low)} to ${lab.app.figure(f.high)}" }}</span>" } }
+    "<span>not in this model</span>"
+}
+
+/// The quantities worth reading first. After a change, beside what they were.
+priv fn Showcase.table(s: Showcase, now: [Found]) -> str {
+    let both = s.changed && s.first.len() > 0
+    let rows = ""
+    for k in s.guides[s.at].keys {
+        let here = s.app.labelled(k) < s.app.labels.len()
+        let was = false
+        for f in s.first { was = was || f.name == k }
+        if !here && !(both && was) { continue }
+        rows.push("<tr><th scope=\"row\"><code>${lab.app.escape(k)}</code></th>${if both { "<td>${said(s.first, k)}</td>" } else { "" }}<td>${said(now, k)}</td></tr>")
+    }
+    "<table><thead><tr><th scope=\"col\">Quantity</th>${if both { "<th scope=\"col\">As it was</th><th scope=\"col\">With the change</th>" } else { "<th scope=\"col\">Average and 94% range</th>" }}</tr></thead><tbody>$rows</tbody></table>"
+}
+
+/// The hill of two quantities. If a change took one of them away, it stands on others that are left.
+pub fn Showcase.hill(mut s: Showcase, still: bool) -> Option<lab.scene.Scene> {
+    if !s.app.whole() { return .None }
+    let pair = s.guides[s.at].hill.clone()
+    let picks: Vec<u64> = []
+    for k in [pair.0, pair.1] { if s.app.moves(k) { picks.push(s.app.labelled(k)) } }
+    for k in s.guides[s.at].keys {
+        if picks.len() < 2 && s.app.moves(k) && !picks.contains(s.app.labelled(k)) { picks.push(s.app.labelled(k)) }
+    }
+    if picks.len() < 2 { return .None }
+    s.app.hill_of("hill", picks[0], picks[1], still)
+}
+
+/// What the page says of an example, folded up for the lab.
+pub fn story(i: u64, name: str) -> str {
+    let g = lab.guide.all()[i].clone()
+    """
+    <details><summary>About this example</summary>
+    <p>${lab.guide.marked(g.question)}</p>
+    <h3>How the model answers it</h3><p>${lab.guide.marked(g.how)}</p>
+    <h3>What to look at after the fit</h3><p>${lab.guide.marked(g.read)}</p>
+    <h3>Try this: ${g.change}</h3><p>${lab.guide.marked(g.why)}</p>
+    <p><a href="../examples/#${slug(name)}">See it explained, with the change ready to make</a></p></details>
+    """
+}

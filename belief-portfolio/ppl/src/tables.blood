@@ -1,0 +1,276 @@
+/// Steps that bring in another table or turn a long one into a wide one.
+namespace ppl
+
+/// A table beside the main one, to join to it.
+pub struct Other {
+    pub name: str
+    pub sheet: Sheet
+    /// Why it can't be used yet. Empty if it can.
+    pub trouble: str = ""
+}
+
+/// A name for a file that a step can use: `Prices 2024.csv` becomes `Prices_2024`.
+pub fn table_name(file: str, taken: [Other]) -> str {
+    let parts = std.text.split(file, ".")
+    let stem = if parts.len() > 1 { parts[0].clone() } else { file.clone() }
+    let name = short_name(clean(stem.trim()))
+    if std.text.replace(name, "_", "").len() == 0 { name = "table" }
+    let out = name.clone()
+    let n: u64 = 2
+    loop {
+        let used = false
+        for t in taken { used = used || t.name == out }
+        if !used { return out }
+        out = "${name}_$n"
+        n += 1
+    }
+}
+
+/// What has to agree for two cells to match. Numbers match however they are written. Empty if there is nothing to match.
+priv fn matching(c: str) -> str {
+    if is_blank(c) { return "" }
+    let x = number_in(c)
+    // Past 15 digits different numbers can look the same, and 1E5 is more likely a code.
+    let digits: u64 = 0
+    let power = false
+    let bytes = std.bytes.of_str(c)
+    for b in bytes.view_of() {
+        if is_digit(b) { digits += 1 }
+        power = power || b == 101 || b == 69
+    }
+    if std.f64.is_nan(x) || digits > 15 || power { "t${squeezed(c)}" } else { "n${written(x)}" }
+}
+
+priv fn Sheet.match_key(s: Sheet, by: [u64], r: u64) -> str {
+    let out = ""
+    for k in by {
+        let m = matching(s.cells[k][r])
+        if m.len() == 0 { return "" }
+        out.push("${m.len()}:$m")
+    }
+    out
+}
+
+/// The other table that a step takes from, or nothing.
+pub fn lender(step: str) -> str {
+    try {
+        let r = Reader { chips: chips(step)?, i: 0, depth: 0 }
+        if r.chips.len() > 1 && r.chips[1].kind == .Sign && r.chips[1].text == "=" { return "" }
+        if r.take("join") { return r.name()? }
+        if r.take("add") && r.take("rows") && r.take("of") { return r.name()? }
+        ""
+    } catch { Bad { .. } => "" }
+}
+
+priv fn free_name(names: [str], want: str, tail: str) -> str {
+    let out = want.clone()
+    if has_word(names, out) { out = "${want}_$tail" }
+    let n: u64 = 2
+    while has_word(names, out) {
+        out = "${want}_${tail}_$n"
+        n += 1
+    }
+    out
+}
+
+priv fn the_other(r: Reader, name: str, tables: [Other]) -> u64 fails { Bad } {
+    for i in 0..tables.len() {
+        if tables[i].name != name { continue }
+        if tables[i].trouble.len() > 0 { fail wrong("$name isn't ready to be used. ${tables[i].trouble}") }
+        return i
+    }
+    if tables.len() == 0 { fail wrong("There is no other table called $name. Add its file under Sources first.") }
+    let names: Vec<str> = []
+    for t in tables { names.push(t.name.clone()) }
+    fail wrong("There is no other table called $name. There is ${listed(names)}.")
+}
+
+/// `join prices by store, week` or `join prices by store = shop only matches`. Returns what to say about it.
+/// Every row stays, once: a row that matches two in the other table would have to be doubled, and that is refused.
+pub fn Sheet.join(mut s: Sheet, mut r: Reader, tables: [Other]) -> str fails { Bad } {
+    let name = r.name()?
+    let t = the_other(r, name, tables)?
+    let other = tables[t].sheet
+    r.need("by", "after the other table's name")?
+    let (mine, theirs): (Vec<u64>, Vec<u64>) = ([], [])
+    loop {
+        let i = r.column(s)?
+        let there = if r.take("=") { r.name()? } else { s.names[i].clone() }
+        let .Some(j) = other.find(there) else { fail wrong("$name has no column called $there. It has ${listed(other.names)}.${if there == s.names[i] { " If it goes by another name there, write ${s.names[i]} = its name." } else { "" }}") }
+        mine.push(i)
+        theirs.push(j)
+        if !r.take(",") { break }
+    }
+    let only = r.take("only")
+    if only { r.need("matches", "after \"only\"")? }
+    r.finish()?
+    let at: Map<str, u64> = Map.new()
+    let twice: Map<str, u64> = Map.new()
+    for i in 0..other.from.len() {
+        let key = other.match_key(theirs, i)
+        if key.len() == 0 { continue }
+        if at.get_cloned(key).is_none() {
+            at.insert(key, i)
+            continue
+        }
+        let n: u64 = if twice.get_cloned(key) is .Some(x) { x + 1 } else { 2 }
+        twice.insert(key, n)
+    }
+    let to: Vec<u64> = []
+    let hits: u64 = 0
+    for i in 0..s.from.len() {
+        let key = s.match_key(mine, i)
+        if key.len() > 0 {
+            if twice.get_cloned(key) is .Some(m) {
+                let what: Vec<str> = []
+                for k in mine { what.push("${s.names[k]} ${s.cells[k][i]}") }
+                fail wrong("$name has $m rows for ${std.text.join(what, ", ")}, so it isn't clear which one to take. Join by more columns, or sum that table up first so that each has one row.")
+            }
+            if at.get_cloned(key) is .Some(j) {
+                to.push(j)
+                hits += 1
+                continue
+            }
+        }
+        to.push(NOWHERE)
+    }
+    if hits == 0 {
+        let (a, b) = (s.example_of(mine[0]), other.example_of(theirs[0]))
+        fail wrong("No row has a match in $name. ${s.names[mine[0]]} holds values such as \"$a\" here and \"$b\" there.")
+    }
+    for j in 0..other.names.len() {
+        if theirs.contains(j) { continue }
+        if s.names.len() >= MAX_COLUMNS { fail wrong("That would make more than $MAX_COLUMNS columns.") }
+        let col: Vec<str> = []
+        for i in to { col.push(if i == NOWHERE { "" } else { other.cells[j][i].clone() }) }
+        let named = free_name(s.names, other.names[j], name)
+        s.names.push(named)
+        s.cells.push(move col)
+    }
+    let all = s.from.len()
+    let said = if hits == all { "Every row has a match" } else { "$hits of $all rows have a match, the rest are blank" }
+    if only {
+        if hits == all { return said }
+        let yes: Vec<bool> = []
+        for i in to { yes.push(i != NOWHERE) }
+        s.keep(yes)
+        return ""
+    }
+    said
+}
+
+const NOWHERE: u64 = 0xffffffffffff
+
+/// The first value in a column, to show what they look like.
+priv fn Sheet.example_of(s: Sheet, k: u64) -> str {
+    for c in s.cells[k] { if !is_blank(c) { return c.clone() } }
+    ""
+}
+
+/// `add rows of february`: the other table's rows after this one's, matched by column name.
+pub fn Sheet.append(mut s: Sheet, mut r: Reader, tables: [Other]) -> str fails { Bad } {
+    r.need("rows", "after \"add\"")?
+    r.need("of", "after \"rows\"")?
+    let name = r.name()?
+    let t = the_other(r, name, tables)?
+    let other = tables[t].sheet
+    r.finish()?
+    let shared: u64 = 0
+    for n in other.names { if s.find(n).is_some() { shared += 1 } }
+    if shared == 0 { fail wrong("$name has none of the same columns. It has ${listed(other.names)}.") }
+    let (had, more) = (s.from.len(), other.from.len())
+    if had + more > MAX_ROWS { fail wrong("That would make more than $MAX_ROWS rows.") }
+    let extra: Vec<str> = []
+    for n in other.names {
+        if s.find(n).is_some() { continue }
+        if s.names.len() >= MAX_COLUMNS { fail wrong("That would make more than $MAX_COLUMNS columns.") }
+        extra.push(n.clone())
+        s.names.push(n.clone())
+        s.cells.push(Vec.filled<str>(had, ""))
+    }
+    let missing: Vec<str> = []
+    for k in 0..s.names.len() {
+        if other.find(s.names[k]) is .Some(j) { for c in other.cells[j] { s.cells[k].push(c.clone()) } } else {
+            missing.push(s.names[k].clone())
+            for _ in 0..more { s.cells[k].push("") }
+        }
+    }
+    let last: u64 = 0
+    for x in s.from { last = std.num.max(last, x) }
+    for i in 0..more { s.from.push(last + i + 1) }
+    let out = "$more more ${if more == 1 { "row" } else { "rows" }}"
+    if extra.len() > 0 { out.push(". Only $name has ${listed(extra)}") }
+    if missing.len() > 0 { out.push(". It has no ${listed(missing)}") }
+    out
+}
+
+/// `spread spend by channel`: a column for each channel, in place of a row for each. The opposite of `stack`.
+/// Rows that agree on everything else become one.
+pub fn Sheet.spread(mut s: Sheet, mut r: Reader) fails { Bad } {
+    let values = r.columns(s)?
+    r.need("by", "after the columns with the values")?
+    let by = r.column(s)?
+    r.finish()?
+    if values.contains(by) { fail wrong("The values and the new columns' names have to come from different columns.") }
+    let rest: Vec<u64> = []
+    for k in 0..s.names.len() { if k != by && !values.contains(k) { rest.push(k) } }
+    if rest.len() == 0 { fail wrong("Nothing would be left to tell the rows apart.") }
+    let labels: Vec<str> = []
+    let which: Map<str, u64> = Map.new()
+    let groups: Map<str, u64> = Map.new()
+    let firsts: Vec<u64> = []
+    let (row, col): (Vec<u64>, Vec<u64>) = ([], [])
+    for i in 0..s.from.len() {
+        let c = s.cells[by][i].clone()
+        if c.trim().len() == 0 { fail wrong("${s.names[by]} is blank in row ${s.from[i]}, so its value has no column to go to.") }
+        if which.get_cloned(c) is .Some(j) { col.push(j) } else {
+            if rest.len() + (labels.len() + 1) * values.len() > MAX_COLUMNS { fail wrong("${s.names[by]} has so many different values that this would make more than $MAX_COLUMNS columns.") }
+            which.insert(c.clone(), labels.len())
+            col.push(labels.len())
+            labels.push(c)
+        }
+        let key = s.key(rest, i)
+        if groups.get_cloned(key) is .Some(g) { row.push(g) } else {
+            groups.insert(key, firsts.len())
+            row.push(firsts.len())
+            firsts.push(i)
+        }
+    }
+    let names: Vec<str> = []
+    let cells: Vec<Vec<str>> = []
+    for k in rest {
+        names.push(s.names[k].clone())
+        let c: Vec<str> = []
+        for i in firsts { c.push(s.cells[k][i].clone()) }
+        cells.push(move c)
+    }
+    let many = labels.len()
+    let filled = Vec.filled<u64>(firsts.len() * many, NOWHERE)
+    for i in 0..s.from.len() {
+        let at = row[i] * many + col[i]
+        if filled[at] != NOWHERE { fail wrong("Rows ${s.from[filled[at]]} and ${s.from[i]} are both ${labels[col[i]]} and agree on everything else. Sum them up first, so that there is one of each.") }
+        filled[at] = i
+    }
+    for v in values {
+        for j in 0..many {
+            let label = clean(labels[j])
+            // A name can't start with a digit, and two sets of values need telling apart.
+            let digit = is_digit(std.bytes.of_str(labels[j]).view_of()[0])
+            if values.len() > 1 || digit { label = "${s.names[v]}_${clean(labels[j].trim())}" }
+            if digit { label = std.text.replace(label, "__", "_") }
+            let named = free_name(names, label, s.names[v])
+            names.push(named)
+            let c: Vec<str> = []
+            for g in 0..firsts.len() {
+                let i = filled[g * many + j]
+                c.push(if i == NOWHERE { "" } else { s.cells[v][i].clone() })
+            }
+            cells.push(move c)
+        }
+    }
+    let from: Vec<u64> = []
+    for i in firsts { from.push(s.from[i]) }
+    s.names = move names
+    s.cells = move cells
+    s.from = move from
+}

@@ -1,0 +1,1018 @@
+/// The No-U-Turn sampler (Hoffman and Gelman 2014) with multinomial trajectories (Betancourt 2017).
+///
+/// Trees are built without recursion, using the checkpoint scheme of Phan, Pradhan and Jankowiak
+/// (2019). Each coordinate is scaled by the ratio of draw to gradient spread, as nutpie does, which
+/// settles in fewer warm-up steps than draws alone.
+namespace ppl.nuts
+
+const DEPTH: u64 = 10
+/// Halvings allowed inside one stride of a path that adapts as it goes.
+const HALVINGS: u64 = 10
+/// The share of strides that should need no halving. Halving costs more than it saves when it is common.
+const SMOOTH: f64 = 0.8
+/// An energy error this large means the trajectory has left the posterior.
+const LOST: f64 = 1000.0
+
+pub struct Settings {
+    pub seed: u64 = 1
+    pub warmup: u64 = 500
+    pub draws: u64 = 1000
+    pub target: f64 = 0.9
+    /// Let the step shrink where the path gets rough, as WALNUTS does. See `Chain.stride`.
+    pub local: bool = false
+    /// Learn directions the posterior is long or thin in, as well as a scale for each coordinate.
+    pub joint: bool = false
+    /// Start with a scale for each coordinate, and go over to directions if they prove better on the way.
+    pub choose: bool = false
+    /// Keep one speed and only change direction, as MAMS does. See `Chain.glide`.
+    pub micro: bool = false
+    /// Skip the sampling and draw from the closest normal instead. See `ppl.path`.
+    pub quick: bool = false
+    /// Doublings allowed for each path, up to 10. Each one can double its length.
+    pub depth: u64 = DEPTH
+    /// Transitions after warm-up whose whole path is kept.
+    pub traced: u64 = 0
+}
+
+pub struct Run {
+    /// One row per draw, one column per reported quantity.
+    pub draws: Vec<f64>
+    pub divergences: u64
+    /// Which draws those were, counted from 0.
+    pub lost: Vec<f64>
+    /// Draws whose trajectory was cut off at the longest allowed.
+    pub capped: u64
+    pub gradients: u64
+    pub step: f64
+    /// With `quick`, the Pareto tail shape of its weights.
+    pub reach: f64 = 0.0
+    /// With `choose`, whether this chain went over to directions.
+    pub turned: bool = false
+    /// For each simulated data set, what `Site.measure` makes of every observed statement in turn.
+    pub checks: Vec<f64>
+    /// One row per draw, one column per predicted blank, up to `MAX_PREDICTED` of them.
+    pub predictions: Vec<f64>
+    /// Simulated outcomes row by row, for drawing. See `ppl.Watch`.
+    pub fits: Vec<f64>
+    /// Log prior, log likelihood and each observed value's share, every few draws. See `ppl.Model.tell`.
+    pub records: Vec<f64>
+    /// Every position the traced transitions passed through on the way to their draws.
+    pub path: Vec<f64>
+}
+
+/// Splitmix64.
+@derive(Copy)
+pub struct Rng { state: u64 }
+
+pub fn Rng.new(seed: u64) -> Rng { Rng { state: seed } }
+
+@overflow(wrap)
+pub fn Rng.uniform(mut r: Rng) -> f64 {
+    r.state = r.state + 0x9e3779b97f4a7c15
+    let z = r.state
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z = z ^ (z >> 31)
+    (z >> 11).to_f64() / 9007199254740992.0
+}
+
+pub fn Rng.normal(mut r: Rng) -> f64 {
+    let a = r.uniform()
+    let b = r.uniform()
+    std.f64.sqrt(-2.0 * std.f64.ln(1.0 - a)) * std.f64.cos(std.f64.TAU * b)
+}
+
+/// A point in position and momentum, with the gradient there.
+priv struct Place {
+    q: Vec<f64>
+    p: Vec<f64>
+    grad: Vec<f64>
+    lp: f64 = 0.0
+}
+
+priv fn Place.new(n: u64) -> Place { Place { q: Vec.filled<f64>(n, 0.0), p: Vec.filled<f64>(n, 0.0), grad: Vec.filled<f64>(n, 0.0) } }
+
+priv fn Place.set(mut to: Place, from_place: Place) {
+    let _ = std.slice.copy_from(mut to.q, from_place.q)
+    let _ = std.slice.copy_from(mut to.p, from_place.p)
+    let _ = std.slice.copy_from(mut to.grad, from_place.grad)
+    to.lp = from_place.lp
+}
+
+/// Running spread of positions and gradients.
+priv struct Spread {
+    n: f64
+    q: Vec<f64>
+    qq: Vec<f64>
+    g: Vec<f64>
+    gg: Vec<f64>
+}
+
+priv fn Spread.new(n: u64) -> Spread {
+    Spread { n: 0.0, q: Vec.filled<f64>(n, 0.0), qq: Vec.filled<f64>(n, 0.0), g: Vec.filled<f64>(n, 0.0), gg: Vec.filled<f64>(n, 0.0) }
+}
+
+priv fn Spread.clear(mut s: Spread) {
+    s.n = 0.0
+    std.slice.fill(mut s.q, 0.0)
+    std.slice.fill(mut s.qq, 0.0)
+    std.slice.fill(mut s.g, 0.0)
+    std.slice.fill(mut s.gg, 0.0)
+}
+
+priv fn Spread.add(mut s: Spread, at: Place) {
+    s.n += 1.0
+    for i in 0..at.q.len() {
+        let d = at.q[i] - s.q[i]
+        s.q[i] += d / s.n
+        s.qq[i] += d * (at.q[i] - s.q[i])
+        let e = at.grad[i] - s.g[i]
+        s.g[i] += e / s.n
+        s.gg[i] += e * (at.grad[i] - s.g[i])
+    }
+}
+
+/// Nesterov dual averaging of the log step size.
+@derive(Copy)
+priv struct Tuner {
+    mu: f64
+    n: f64 = 0.0
+    error: f64 = 0.0
+    log: f64 = 0.0
+    mean: f64 = 0.0
+}
+
+priv fn Tuner.start(step: f64) -> Tuner { Tuner { mu: std.f64.ln(10.0 * step), log: std.f64.ln(step) } }
+
+priv fn Tuner.learn(mut t: Tuner, gap: f64) {
+    t.n += 1.0
+    let w = 1.0 / (t.n + 10.0)
+    t.error = (1.0 - w) * t.error + w * gap
+    t.log = t.mu - t.error * std.f64.sqrt(t.n) / 0.05
+    let keep = std.f64.pow(t.n, -0.75)
+    t.mean = keep * t.log + (1.0 - keep) * t.mean
+}
+
+priv struct Chain {
+    n: u64
+    rng: Rng
+    /// Estimated posterior variance of each coordinate.
+    scale: Vec<f64>
+    /// With `joint`, the scales again and the directions that go with them.
+    shape: Option<ppl.shape.Shape> = .None
+    speed: Vec<f64>
+    /// Recent draws and gradients to learn that from.
+    seen_q: Vec<f64> = []
+    seen_g: Vec<f64> = []
+    step: f64 = 1.0
+    here: Place
+    walk: Place
+    left: Place
+    right: Place
+    /// The draw a trajectory has settled on so far, and its rival from the newest half.
+    pick: Place
+    rival: Place
+    /// Where a stride began and ended, while its halvings are tried.
+    base: Place
+    goal: Place
+    rho: Vec<f64>
+    half: Vec<f64>
+    marks_p: Vec<Vec<f64>>
+    marks_rho: Vec<Vec<f64>>
+    gradients: u64 = 0
+    accept: f64 = 0.0
+    diverged: bool = false
+    capped: bool = false
+    depth: u64 = DEPTH
+    /// Whether strides are halved where they need to be, and the energy error one may make.
+    local: bool = false
+    slack: f64 = 0.0
+    halved: bool = false
+    /// Whether paths keep one speed, how long they are on average, and draws to set that from.
+    micro: bool = false
+    span: f64 = 1.0
+    seen_far: Vec<f64> = []
+    one_way: bool = false
+    /// While tracing: positions ahead of the start and behind it, nearest first, and which way the
+    /// last stretch went.
+    tracing: bool = false
+    ahead: Vec<f64> = []
+    behind: Vec<f64> = []
+    /// Leaps from the start to the draw. Negative is behind.
+    pick_at: i64 = 0
+    rival_at: i64 = 0
+}
+
+priv fn Chain.new(n: u64, seed: u64) -> Chain {
+    let c = Chain {
+        n
+        rng: Rng.new(seed)
+        scale: Vec.filled<f64>(n, 1.0)
+        speed: Vec.filled<f64>(n, 0.0)
+        here: Place.new(n)
+        walk: Place.new(n)
+        left: Place.new(n)
+        right: Place.new(n)
+        pick: Place.new(n)
+        rival: Place.new(n)
+        base: Place.new(n)
+        goal: Place.new(n)
+        rho: Vec.filled<f64>(n, 0.0)
+        half: Vec.filled<f64>(n, 0.0)
+        marks_p: []
+        marks_rho: []
+    }
+    for _ in 0..DEPTH {
+        c.marks_p.push(Vec.filled<f64>(n, 0.0))
+        c.marks_rho.push(Vec.filled<f64>(n, 0.0))
+    }
+    c
+}
+
+/// Remember a draw, and learn the shape again once enough are new.
+priv fn Chain.study(mut c: Chain, every: u64) {
+    for x in c.here.q { c.seen_q.push(x) }
+    for x in c.here.grad { c.seen_g.push(x) }
+    let kept = c.seen_q.len() / c.n
+    if kept < every { return }
+    if ppl.shape.learn(c.seen_q, c.seen_g, c.n) is .Some(s) {
+        let _ = std.slice.copy_from(mut c.scale, s.scale)
+        c.shape = .Some(move s)
+    }
+    c.seen_q.clear()
+    c.seen_g.clear()
+}
+
+priv fn Chain.kinetic(c: Chain, p: [f64]) -> f64 {
+    let k: f64 = 0.0
+    if c.shape is .Some(s) { return 0.5 * s.energy(p) }
+    for i in 0..c.n { k += c.scale[i] * p[i] * p[i] }
+    0.5 * k
+}
+
+priv fn Chain.kick(mut c: Chain) {
+    if c.shape is .Some(s) {
+        for i in 0..c.n { c.here.p[i] = c.rng.normal() }
+        s.bend(mut c.here.p, true, true)
+        for i in 0..c.n { c.here.p[i] /= std.f64.sqrt(s.scale[i]) }
+        return
+    }
+    for i in 0..c.n { c.here.p[i] = c.rng.normal() / std.f64.sqrt(c.scale[i]) }
+}
+
+/// One leapfrog step of `walk`. Returns its energy.
+priv fn Chain.leap(mut c: Chain, mut g: ppl.graph.Graph, step: f64) -> f64 {
+    if c.shape is .Some(s) {
+        for i in 0..c.n { c.walk.p[i] += 0.5 * step * c.walk.grad[i] }
+        s.apply(c.walk.p, mut c.speed)
+        for i in 0..c.n { c.walk.q[i] += step * c.speed[i] }
+    } else {
+        for i in 0..c.n {
+            c.walk.p[i] += 0.5 * step * c.walk.grad[i]
+            c.walk.q[i] += step * c.scale[i] * c.walk.p[i]
+        }
+    }
+    c.walk.lp = g.gradient(c.walk.q, mut c.walk.grad)
+    for i in 0..c.n { c.walk.p[i] += 0.5 * step * c.walk.grad[i] }
+    c.gradients += 1
+    let energy = c.kinetic(c.walk.p) - c.walk.lp
+    if std.f64.is_nan(energy) { std.f64.INFINITY } else { energy }
+}
+
+/// Cross one stride of `walk` in 2^k equal leaps. Returns the energy at the end.
+priv fn Chain.cross(mut c: Chain, mut g: ppl.graph.Graph, step: f64, k: u64) -> f64 {
+    let n = 1u64 << k
+    let energy: f64 = 0.0
+    for _ in 0..n {
+        energy = c.leap(mut g, step / n.to_f64())
+        if energy == std.f64.INFINITY { break }
+    }
+    energy
+}
+
+/// One stride of a path that adapts as it goes: the fewest halvings that keep the energy error small
+/// (WALNUTS; Bou-Rabee, Carpenter, Kleppe and Liu 2026).
+///
+/// A draw is only fair if the path could be walked back the same way. The way back can always use as
+/// many halvings, so what must be ruled out is that it would have settled for fewer. When it would,
+/// `one_way` is set and the caller drops this stretch, as it does for one that doubles back.
+priv fn Chain.stride(mut c: Chain, mut g: ppl.graph.Graph, step: f64) -> f64 {
+    c.halved = false
+    c.one_way = false
+    c.base.set(c.walk)
+    let before = c.kinetic(c.walk.p) - c.walk.lp
+    for k in 0..HALVINGS + 1 {
+        if k > 0 {
+            c.halved = true
+            c.walk.set(c.base)
+        }
+        let after = c.cross(mut g, step, k)
+        if !(std.f64.abs(after - before) <= c.slack) { continue }
+        if k == 0 { return after }
+        c.goal.set(c.walk)
+        for j in 0..k {
+            c.walk.set(c.goal)
+            if std.f64.abs(c.cross(mut g, -step, j) - after) <= c.slack {
+                c.one_way = true
+                break
+            }
+        }
+        c.walk.set(c.goal)
+        return after
+    }
+    std.f64.INFINITY
+}
+
+/// Whether the way from one place to another runs against the momentum at either end.
+priv fn against(a: [f64], b: [f64], from_q: [f64], to_q: [f64], forward: bool) -> bool {
+    let left: f64 = 0.0
+    let right: f64 = 0.0
+    for i in 0..a.len() {
+        let way = to_q[i] - from_q[i]
+        left += a[i] * way
+        right += b[i] * way
+    }
+    if forward { left <= 0.0 || right <= 0.0 } else { left >= 0.0 || right >= 0.0 }
+}
+
+/// Whether a stretch with these end momenta and total momentum has started to double back.
+priv fn turning(scale: [f64], shape: Option<ppl.shape.Shape>, a: [f64], b: [f64], rho: [f64], less: [f64], plus: [f64]) -> bool {
+    let left: f64 = 0.0
+    let right: f64 = 0.0
+    if shape is .Some(s) {
+        let way: Vec<f64> = []
+        for i in 0..scale.len() { way.push(rho[i] - less[i] + plus[i] - 0.5 * (a[i] + b[i])) }
+        let v = Vec.filled<f64>(scale.len(), 0.0)
+        s.apply(way, mut v)
+        for i in 0..scale.len() {
+            left += a[i] * v[i]
+            right += b[i] * v[i]
+        }
+        return left <= 0.0 || right <= 0.0
+    }
+    for i in 0..scale.len() {
+        let r = scale[i] * (rho[i] - less[i] + plus[i] - 0.5 * (a[i] + b[i]))
+        left += a[i] * r
+        right += b[i] * r
+    }
+    left <= 0.0 || right <= 0.0
+}
+
+/// Move `here` to the next draw.
+priv fn Chain.advance(mut c: Chain, mut g: ppl.graph.Graph) {
+    c.kick()
+    let start = c.kinetic(c.here.p) - c.here.lp
+    c.left.set(c.here)
+    c.right.set(c.here)
+    c.pick.set(c.here)
+    let _ = std.slice.copy_from(mut c.rho, c.here.p)
+    let weight: f64 = 0.0
+    let leaps: u64 = 0
+    let accept: f64 = 0.0
+    c.diverged = false
+    c.capped = true
+    c.ahead.clear()
+    c.behind.clear()
+    c.pick_at = 0
+    let front: i64 = 0
+    let back: i64 = 0
+    let went = true
+    for depth in 0..c.depth {
+        let forward = c.rng.uniform() < 0.5
+        went = forward
+        if forward { c.walk.set(c.right) } else { c.walk.set(c.left) }
+        let step = if forward { c.step } else { -c.step }
+        std.slice.fill(mut c.half, 0.0)
+        let gain = -std.f64.INFINITY
+        let stop = false
+        for leaf in 0..1u64 << depth {
+            let loss = (if c.local { c.stride(mut g, step) } else { c.leap(mut g, step) }) - start
+            leaps += 1
+            if forward { front += 1 } else { back -= 1 }
+            if c.tracing {
+                for x in c.walk.q {
+                    if forward { c.ahead.push(x) } else { c.behind.push(x) }
+                }
+            }
+            accept += if !c.local { std.f64.min(1.0, std.f64.exp(-loss)) } else if c.halved { 0.0 } else { 1.0 }
+            if !(loss < LOST) {
+                c.diverged = true
+                stop = true
+                break
+            }
+            if c.one_way {
+                stop = true
+                break
+            }
+            gain = ppl.special.log_add(gain, -loss)
+            if std.f64.ln(c.rng.uniform()) < -loss - gain {
+                c.rival.set(c.walk)
+                c.rival_at = if forward { front } else { back }
+            }
+            for i in 0..c.n { c.half[i] += c.walk.p[i] }
+            // Leaf numbers in binary say which finished stretches end here.
+            let top = std.u64.popcount(leaf >> 1)
+            if leaf % 2 == 0 {
+                let _ = std.slice.copy_from(mut c.marks_p[top], c.walk.p)
+                // Choosing inside the call would copy the chosen one first.
+                if c.local { let _ = std.slice.copy_from(mut c.marks_rho[top], c.walk.q) } else { let _ = std.slice.copy_from(mut c.marks_rho[top], c.half) }
+            } else {
+                let ends = std.u64.trailing_zeros(leaf + 1)
+                for k in 0..ends {
+                    let at = top - k
+                    let back_again = if c.local { against(c.marks_p[at], c.walk.p, c.marks_rho[at], c.walk.q, forward) } else { turning(c.scale, c.shape, c.marks_p[at], c.walk.p, c.half, c.marks_rho[at], c.marks_p[at]) }
+                    if back_again {
+                        stop = true
+                        break
+                    }
+                }
+                if stop { break }
+            }
+        }
+        if forward { c.right.set(c.walk) } else { c.left.set(c.walk) }
+        if stop {
+            c.capped = false
+            break
+        }
+        if std.f64.ln(c.rng.uniform()) < gain - weight {
+            c.pick.set(c.rival)
+            c.pick_at = c.rival_at
+        }
+        weight = ppl.special.log_add(weight, gain)
+        for i in 0..c.n { c.rho[i] += c.half[i] }
+        if (if c.local { against(c.left.p, c.right.p, c.left.q, c.right.q, true) } else { turning(c.scale, c.shape, c.left.p, c.right.p, c.rho, c.half, c.half) }) {
+            c.capped = false
+            break
+        }
+    }
+    c.accept = accept / leaps.to_f64()
+    c.here.set(c.pick)
+    // A path that went nowhere shows where it tried to go.
+    if c.pick_at == 0 { c.pick_at = if went { front } else { back } }
+}
+
+/// The path of the last transition, ending on its draw.
+priv fn Chain.trail(c: Chain, mut out: Vec<f64>) {
+    let n = (if c.pick_at < 0 { 0 - c.pick_at } else { c.pick_at }).to_u64() * c.n
+    for x in (if c.pick_at < 0 { c.behind[0..n] } else { c.ahead[0..n] }) { out.push(x) }
+    for x in c.here.q { out.push(x) }
+}
+
+/// Double or halve the step until one leap changes the energy by a sensible amount.
+priv fn Chain.first_step(mut c: Chain, mut g: ppl.graph.Graph) {
+    c.step = 0.1
+    let grow = false
+    for i in 0..40 {
+        c.kick()
+        c.walk.set(c.here)
+        let start = c.kinetic(c.here.p) - c.here.lp
+        let step = c.step
+        let good = c.leap(mut g, step) - start < 0.2231435513142097
+        if i == 0 { grow = good }
+        if good != grow { break }
+        c.step *= if grow { 2.0 } else { 0.5 }
+    }
+    // Momentum grows with the number of coordinates and a fixed speed doesn't.
+    if c.micro { c.step *= std.f64.sqrt(c.n.to_f64()) }
+}
+
+/// Find somewhere the density is finite. False if a hundred tries all fail.
+priv fn Chain.begin(mut c: Chain, mut g: ppl.graph.Graph) -> bool {
+    for attempt in 0..100 {
+        g.scatter(mut c.rng, attempt)
+        for i in 0..c.n { c.here.q[i] = 4.0 * c.rng.uniform() - 2.0 }
+        c.here.lp = g.gradient(c.here.q, mut c.here.grad)
+        c.gradients += 1
+        if g.held.len() > 0 && !std.f64.is_finite(c.here.lp) {
+            // The discrete values can often find their own way in.
+            for _ in 0..3 { g.sweep(mut c.rng, false) }
+            c.here.lp = g.gradient(c.here.q, mut c.here.grad)
+        }
+        let good = std.f64.is_finite(c.here.lp)
+        for x in c.here.grad { good = good && std.f64.is_finite(x) }
+        if !good { continue }
+        for i in 0..c.n { c.scale[i] = std.f64.clamp(1.0 / std.f64.abs(c.here.grad[i]), 0.00001, 1.0) }
+        return true
+    }
+    false
+}
+
+/// One draw of everything: a trajectory, then the discrete parameters given where it ended.
+priv fn Chain.turn(mut c: Chain, mut g: ppl.graph.Graph, learn: bool) {
+    if c.micro { c.glide(mut g) } else if c.n > 0 { c.advance(mut g) }
+    if g.held.len() == 0 { return }
+    // The buffers hold the last leap, not the draw.
+    let _ = g.gradient(c.here.q, mut c.here.grad)
+    g.sweep(mut c.rng, learn)
+    c.here.lp = g.gradient(c.here.q, mut c.here.grad)
+}
+
+priv fn Chain.rescale(mut c: Chain, s: Spread) {
+    if s.n < 3.0 { return }
+    for i in 0..c.n {
+        let v = std.f64.sqrt(s.qq[i] / s.gg[i])
+        if std.f64.is_finite(v) && v > 0.0 { c.scale[i] = std.f64.clamp(v, 0.000000000001, 1000000000000.0) }
+    }
+}
+
+/// One chain in progress, so that whoever runs it can look in on the way.
+pub struct Sampler {
+    chain: Chain
+    tuner: Tuner
+    // Two overlapping estimates. The older one is in use while the newer one fills, so early draws
+    // are forgotten without ever starting from nothing.
+    old: Spread
+    new: Spread
+    s: Settings
+    watch: ppl.Watch
+    pub out: Run
+    /// With `choose`, whether the directions have been taken up, and the diverged steps since.
+    pub turned: bool = false
+    stumbles: u64 = 0
+    /// Draws already made, with `quick`.
+    ready: Vec<f64> = []
+    /// Transitions made, warm-up included.
+    pub done: u64 = 0
+}
+
+/// Where the chain is now, on the scale the sampler moves on.
+pub fn Sampler.place(a: Sampler) -> Vec<f64> { a.chain.here.q.clone() }
+
+/// Returns nothing if no starting point has a finite density.
+pub fn start(mut m: ppl.Model, move s: Settings) -> Option<Sampler> {
+    let n = m.graph.size
+    m.graph.shake(s.seed)
+    let c = Chain.new(n, s.seed)
+    if !c.begin(mut m.graph) { return .None }
+    c.depth = std.num.min(s.depth, DEPTH)
+    c.local = s.local && !(s.micro && n > 1)
+    c.span = std.f64.sqrt(n.to_f64())
+    // A stricter target means less error is let through, here in every stride.
+    c.slack = -5.0 * std.f64.ln(s.target)
+    let ready: Vec<f64> = []
+    let reach: f64 = 0.0
+    if s.quick {
+        if n == 0 || m.graph.held.len() > 0 { return .None }
+        let found = ppl.path.find(mut m.graph, c.here.q, s.draws, mut c.rng)
+        if found is .Some(f) {
+            for x in f.draws { ready.push(x) }
+            reach = f.reach
+            c.gradients += f.gradients
+        } else { return .None }
+    } else if n > 0 { c.first_step(mut m.graph) }
+    let tuner = Tuner.start(c.step)
+    let out = Run { draws: Vec.with_capacity<f64>(m.labels.len() * s.draws), divergences: 0, lost: [], capped: 0, gradients: 0, step: 0.0, reach, checks: [], predictions: [], fits: [], records: [], path: [] }
+    let watch = ppl.Watch.new(m, s.seed, s.draws)
+    .Some(Sampler { chain: move c, tuner, old: Spread.new(n), new: Spread.new(n), s: move s, watch: move watch, out: move out, ready: move ready })
+}
+
+/// Make one transition. Returns false once there is nothing left to do.
+pub fn Sampler.advance(mut a: Sampler, mut m: ppl.Model) -> bool {
+    let t = a.done
+    if a.s.quick {
+        if t >= a.s.draws { return false }
+        let n = a.chain.n
+        let _ = std.slice.copy_from(mut a.chain.here.q, a.ready[t * n..(t + 1) * n])
+        m.graph.shake(a.dice(t))
+        m.report(a.chain.here.q, mut a.out.draws)
+        a.watch.add(m, t)
+        a.done += 1
+        return true
+    }
+    if t < a.s.warmup {
+        let early = a.s.warmup * 3 / 10
+        let settle = a.s.warmup - a.s.warmup * 15 / 100
+        // The usual sampler finds the way in and the first scales, as in the paper.
+        if a.s.micro && a.chain.n > 1 && t == a.s.warmup / 2 {
+            a.chain.micro = true
+            a.chain.step *= std.f64.sqrt(a.chain.n.to_f64())
+            a.tuner = Tuner.start(a.chain.step)
+        }
+        a.chain.turn(mut m.graph, true)
+        a.tuner.learn((if a.chain.local { SMOOTH } else { a.s.target }) - a.chain.accept)
+        if t < settle {
+            // The first few draws are still travelling and say little about the spread.
+            if a.s.joint && a.chain.n > 1 && (!a.chain.diverged || t > early) { a.chain.study(if t < early { 30 } else { ppl.shape.KEPT }) }
+            if !a.chain.diverged || t > early {
+                a.old.add(a.chain.here)
+                a.new.add(a.chain.here)
+            }
+            if a.new.n >= (if t < early { 10.0 } else { 80.0 }) {
+                std.mem.swap(mut a.old, mut a.new)
+                a.new.clear()
+            }
+            if a.chain.shape.is_none() { a.chain.rescale(a.old) }
+            if a.chain.micro && t >= a.s.warmup * 3 / 5 {
+                for x in a.chain.here.q { a.chain.seen_far.push(x) }
+                if t + 1 == settle { a.chain.pace() }
+            }
+        }
+        a.chain.step = std.f64.exp(a.tuner.log)
+        if a.s.choose && a.chain.n > 1 { a.weigh_up(mut m.graph, t) }
+    } else if t < a.s.warmup + a.s.draws {
+        if t == a.s.warmup { a.settle() }
+        let i = t - a.s.warmup
+        a.chain.tracing = i < a.s.traced
+        a.chain.turn(mut m.graph, false)
+        if a.chain.tracing { a.chain.trail(mut a.out.path) }
+        if a.chain.diverged {
+            a.out.divergences += 1
+            a.out.lost.push(i.to_f64())
+        }
+        if a.chain.capped { a.out.capped += 1 }
+        m.graph.shake(a.dice(i))
+        m.report(a.chain.here.q, mut a.out.draws)
+        a.watch.add(m, i)
+    } else {
+        return false
+    }
+    a.done += 1
+    true
+}
+
+/// With `choose`: gather draws on the way, and take up the directions they show if draws that were not used to find them
+/// agree. Up to then nothing differs from a chain that scales each coordinate by itself.
+priv fn Sampler.weigh_up(mut a: Sampler, mut g: ppl.graph.Graph, t: u64) {
+    let (early, half, late) = (a.s.warmup * 3 / 10, a.s.warmup / 2, a.s.warmup * 17 / 20)
+    if t < early || t >= late { return }
+    if a.turned && a.chain.diverged && t >= half + SETTLING { a.stumbles += 1 }
+    if a.stumbles > STUMBLES {
+        // Worse than before, so go back for good.
+        a.turned = false
+        a.s.choose = false
+        a.chain.shape = .None
+        a.chain.rescale(a.old)
+        a.chain.first_step(mut g)
+        a.tuner = Tuner.start(a.chain.step)
+        return
+    }
+    if !a.chain.diverged && (t < half || t >= half + SETTLING) {
+        for x in a.chain.here.q { a.chain.seen_q.push(x) }
+        for x in a.chain.here.grad { a.chain.seen_g.push(x) }
+    }
+    if t + 1 != half && (t + 1 != late || !a.turned) { return }
+    if ppl.shape.proven(a.chain.seen_q, a.chain.seen_g, a.chain.n) is .Some(found) {
+        if found.gap < CLEAR * found.plain && found.shape.stretch.len() <= FEW {
+            let _ = std.slice.copy_from(mut a.chain.scale, found.shape.scale)
+            a.chain.shape = .Some(found.shape.clone())
+            a.turned = true
+            a.chain.first_step(mut g)
+            a.tuner = Tuner.start(a.chain.step)
+        }
+    }
+    a.chain.seen_q.clear()
+    a.chain.seen_g.clear()
+}
+
+/// Directions have to close this much of the gap that scales alone leave.
+const CLEAR: f64 = 0.35
+/// More directions than this cost more than they give, and are more than so few draws can pin down.
+const FEW: u64 = 10
+/// Steps to settle in after a change, and how many may then diverge before it is undone.
+const SETTLING: u64 = 25
+const STUMBLES: u64 = 1
+
+/// Fix the step size for the draws that count.
+priv fn Sampler.settle(mut a: Sampler) {
+    if a.s.warmup > 0 { a.chain.step = std.f64.exp(a.tuner.mean) }
+}
+
+/// The seed for what is drawn after draw `i` is made.
+@overflow(wrap)
+priv fn Sampler.dice(a: Sampler, i: u64) -> u64 { (a.s.seed ^ 0x2545f4914f6cdd1d) + (i + 1) * 0xd1342543de82ef95 }
+
+/// What the chain reports where it stands now.
+pub fn Sampler.now(a: Sampler, mut m: ppl.Model, mut out: Vec<f64>) { m.report(a.chain.here.q, mut out) }
+
+/// Slopes worked out so far, warm-up included.
+pub fn Sampler.worked(a: Sampler) -> u64 { a.chain.gradients }
+
+pub fn Sampler.finish(move a: Sampler) -> Run {
+    std.mem.swap(mut a.out.checks, mut a.watch.checks)
+    std.mem.swap(mut a.out.predictions, mut a.watch.predictions)
+    std.mem.swap(mut a.out.fits, mut a.watch.fits)
+    std.mem.swap(mut a.out.records, mut a.watch.records)
+    a.out.gradients = a.chain.gradients
+    a.out.turned = a.turned
+    a.out.step = a.chain.step
+    a.out
+}
+
+/// Run one chain from start to end.
+pub fn run(mut m: ppl.Model, move s: Settings) -> Option<Run> {
+    let .Some(a) = start(mut m, move s) else { return .None }
+    while a.advance(mut m) {}
+    .Some(a.finish())
+}
+
+// One path, looked at closely: every stride, and the small steps inside it. Fits never come here.
+
+pub struct Glimpse {
+    /// Where every leap that counted ended, the start first.
+    pub leaps: Vec<f64>
+    /// How many of those leaps make up each stride.
+    pub pieces: Vec<u64>
+    /// How far the energy at the end of each stride is from where the path began.
+    pub errors: Vec<f64>
+    /// Slopes worked out, including those for tries that were thrown away.
+    pub gradients: u64
+    pub diverged: bool
+    /// The way back would have taken longer steps, so the path ends here.
+    pub one_way: bool
+    pub turned: bool
+}
+
+/// Follow one path from `from_q` with momentum `push`, in one direction, for up to `most` strides. The strides are the
+/// sampler's own. Small steps are found by walking each stride again. With `turns` the path ends when it starts to come back,
+/// as the sampler's do.
+pub fn glimpse(mut m: ppl.Model, from_q: [f64], push: [f64], step: f64, target: f64, local: bool, most: u64, turns: bool) -> Glimpse {
+    let c = Chain.new(m.graph.size, 1)
+    c.local = local
+    c.slack = -5.0 * std.f64.ln(target)
+    let _ = std.slice.copy_from(mut c.walk.q, from_q)
+    let _ = std.slice.copy_from(mut c.walk.p, push)
+    c.walk.lp = m.graph.gradient(from_q, mut c.walk.grad)
+    let start = c.kinetic(c.walk.p) - c.walk.lp
+    let out = Glimpse { leaps: from_q.to_vec(), pieces: [], errors: [], gradients: 0, diverged: false, one_way: false, turned: false }
+    let energy = start
+    for _ in 0..most {
+        c.goal.set(c.walk)
+        let from_here = Place.new(c.n)
+        from_here.set(c.walk)
+        let after = if local { c.stride(mut m.graph, step) } else { c.leap(mut m.graph, step) }
+        let spent = c.gradients
+        let pieces: u64 = 1
+        if local {
+            // The fewest halvings that were good enough, or as many as are allowed.
+            for k in 0..HALVINGS + 1 {
+                pieces = 1u64 << k
+                c.walk.set(from_here)
+                if std.f64.abs(c.cross(mut m.graph, step, k) - energy) <= c.slack { break }
+            }
+        }
+        c.walk.set(from_here)
+        for _ in 0..pieces {
+            let _ = c.leap(mut m.graph, step / pieces.to_f64())
+            for x in c.walk.q { out.leaps.push(x) }
+        }
+        c.gradients = spent
+        out.pieces.push(pieces)
+        out.errors.push(after - start)
+        if !(after - start < LOST) {
+            out.diverged = true
+            break
+        }
+        if c.one_way {
+            out.one_way = true
+            break
+        }
+        energy = after
+        if turns && against(push, c.walk.p, from_q, c.walk.q, true) {
+            out.turned = true
+            break
+        }
+    }
+    out.gradients = c.gradients
+    out
+}
+
+const FUNNEL: str = "v ~ normal(0, 3)\nx ~ normal(0, exp(v / 2))\n"
+
+test "a path looked at closely is the sampler's own" {
+    let m = ppl.compile(FUNNEL, "g\na\n")?
+    // One size of step: each stride is one leap.
+    let a = glimpse(mut m, [1.0, 0.5], [-1.0, 0.4], 0.2, 0.9, false, 12, true)
+    assert a.pieces.len() > 3 && a.leaps.len() == 2 * (a.pieces.len() + 1) && a.gradients == a.pieces.len()
+    for k in a.pieces { assert k == 1 }
+    // Steps that adapt: the leaps of each stride end where the sampler's stride does, to the last digit.
+    let b = glimpse(mut m, [1.0, 1.5], [-2.0, 0.4], 0.8, 0.9, true, 12, true)
+    let c = Chain.new(2, 1)
+    c.local = true
+    c.slack = -5.0 * std.f64.ln(0.9f64)
+    c.walk.q = [1.0, 1.5]
+    c.walk.p = [-2.0, 0.4]
+    c.walk.lp = m.graph.gradient([1.0, 1.5], mut c.walk.grad)
+    let at: u64 = 0
+    let small = false
+    for k in b.pieces {
+        let _ = c.stride(mut m.graph, 0.8)
+        at += k
+        small = small || k > 1
+        assert b.leaps[2 * at] == c.walk.q[0] && b.leaps[2 * at + 1] == c.walk.q[1]
+    }
+    assert small && b.gradients == c.gradients && b.leaps.len() == 2 * (at + 1)
+}
+
+test "neither a gradient nor a whole draw asks for memory once warm" {
+    let m = ppl.compile("typical ~ normal(0, 5)\nbetween ~ half_normal(5)\nlevel[g] ~ normal(typical, between)\nnoise ~ half_normal(5)\ny ~ normal(level[g] + x, noise)", "g,x,y\na,1,2\na,2,3\nb,3,3\nb,1,2\nc,2,5\n")?
+    let c = Chain.new(m.graph.size, 3)
+    assert c.begin(mut m.graph)
+    c.step = 0.1
+    c.advance(mut m.graph)
+    let before = std.perf.heap_allocs()
+    let copies = std.perf.buffer_copies()
+    for _ in 0..50 { c.advance(mut m.graph) }
+    assert c.gradients > 200
+    assert std.perf.heap_allocs() == before && std.perf.buffer_copies() == copies
+}
+
+/// Follow one path of the kind MAMS makes: one speed, set off along `push`, for `leaps` leaps of length `step`. Only the
+/// direction of `push` counts. The leaps are the sampler's own.
+pub fn cruise(mut m: ppl.Model, from_q: [f64], push: [f64], step: f64, leaps: u64) -> Glimpse {
+    let c = Chain.new(m.graph.size, 1)
+    let _ = std.slice.copy_from(mut c.walk.q, from_q)
+    c.walk.lp = m.graph.gradient(from_q, mut c.walk.grad)
+    let out = Glimpse { leaps: from_q.to_vec(), pieces: [], errors: [], gradients: 0, diverged: false, one_way: false, turned: false }
+    let norm: f64 = 0.0
+    for x in push { norm += x * x }
+    // Nowhere in particular is as good as any way.
+    for i in 0..c.n { c.walk.p[i] = if norm > 0.0 { push[i] / std.f64.sqrt(norm) } else if i == 0 { 1.0 } else { 0.0 } }
+    if c.n < 2 { return out }
+    let error: f64 = 0.0
+    for _ in 0..leaps {
+        error = c.onward(mut m.graph, step, error)
+        for x in c.walk.q { out.leaps.push(x) }
+        out.pieces.push(1)
+        out.errors.push(error)
+        if !(error < LOST) {
+            out.diverged = true
+            break
+        }
+    }
+    out.gradients = c.gradients
+    out
+}
+
+// Metropolis-adjusted microcanonical sampling (MAMS; Robnik, Cohn-Gordon and Seljak 2025), as an experiment. The ball keeps one
+// speed and only its direction changes: slopes turn it. Each path has a length drawn beforehand, and its end is kept or dropped
+// as a whole.
+
+/// The most leaps in one path.
+const LONGEST: u64 = 1024
+
+/// The slope as the scaled coordinates see it, left in `half`.
+priv fn Chain.felt(mut c: Chain) {
+    for i in 0..c.n { c.half[i] = std.f64.sqrt(c.scale[i]) * c.walk.grad[i] }
+    if c.shape is .Some(s) { s.bend(mut c.half, true, false) }
+}
+
+/// Turn the direction of travel towards higher ground for a time of `step`. Returns the change in the energy of motion.
+priv fn Chain.steer(mut c: Chain, step: f64) -> f64 {
+    c.felt()
+    let size: f64 = 0.0
+    for x in c.half { size += x * x }
+    size = std.f64.sqrt(size)
+    if !(size > 0.0) { return if size == 0.0 { 0.0 } else { std.f64.NAN } }
+    let along: f64 = 0.0
+    for i in 0..c.n { along += c.walk.p[i] * c.half[i] / size }
+    // cosh and sinh over e^turn / 2, which stays finite however steep it is.
+    let rest = (c.n - 1).to_f64()
+    let turn = step * size / rest
+    let z = std.f64.exp(-turn)
+    let push = (1.0 - z) * (1.0 + z + along * (1.0 - z)) / size
+    let norm: f64 = 0.0
+    for i in 0..c.n {
+        c.walk.p[i] = 2.0 * z * c.walk.p[i] + push * c.half[i]
+        norm += c.walk.p[i] * c.walk.p[i]
+    }
+    norm = std.f64.sqrt(norm)
+    for i in 0..c.n { c.walk.p[i] /= norm }
+    rest * (turn - ppl.dist.LN_2 + std.f64.ln(1.0 + z * z + along * (1.0 - z * z)))
+}
+
+/// Move straight ahead.
+priv fn Chain.coast(mut c: Chain, step: f64) {
+    let _ = std.slice.copy_from(mut c.speed, c.walk.p)
+    if c.shape is .Some(s) { s.bend(mut c.speed, true, false) }
+    for i in 0..c.n { c.walk.q[i] += step * std.f64.sqrt(c.scale[i]) * c.speed[i] }
+}
+
+/// One leap: turn for half of it, move, and turn for the other half. Adds what it got wrong to `error`.
+priv fn Chain.onward(mut c: Chain, mut g: ppl.graph.Graph, step: f64, error: f64) -> f64 {
+    let before = c.walk.lp
+    let sum = error + c.steer(0.5 * step)
+    c.coast(step)
+    c.walk.lp = g.gradient(c.walk.q, mut c.walk.grad)
+    c.gradients += 1
+    sum + (c.steer(0.5 * step) + before - c.walk.lp)
+}
+
+/// Move `here` to the next draw.
+priv fn Chain.glide(mut c: Chain, mut g: ppl.graph.Graph) {
+    c.walk.set(c.here)
+    let norm: f64 = 0.0
+    for i in 0..c.n {
+        c.walk.p[i] = c.rng.normal()
+        norm += c.walk.p[i] * c.walk.p[i]
+    }
+    for i in 0..c.n { c.walk.p[i] /= std.f64.sqrt(norm) }
+    let want = std.f64.ceil(2.0 * c.rng.uniform() * c.span / c.step)
+    c.capped = want > LONGEST.to_f64()
+    let leaps = if c.capped { LONGEST } else if want >= 1.0 { want.to_u64() } else { 1 }
+    c.ahead.clear()
+    c.behind.clear()
+    c.pick_at = 0
+    c.diverged = false
+    let (step, error): (f64, f64) = (c.step, 0.0)
+    for _ in 0..leaps {
+        error = c.onward(mut g, step, error)
+        if c.tracing {
+            for x in c.walk.q { c.ahead.push(x) }
+            c.pick_at += 1
+        }
+        if !(error < LOST) {
+            c.diverged = true
+            break
+        }
+    }
+    c.accept = if c.diverged { 0.0 } else { std.f64.min(1.0, std.f64.exp(-error)) }
+    if c.rng.uniform() < c.accept { c.here.set(c.walk) }
+}
+
+/// Set the length of the paths from how long the chain takes to forget where it was, as the paper does.
+priv fn Chain.pace(mut c: Chain) {
+    let rows = c.seen_far.len() / c.n
+    if rows < 20 { return }
+    let pull: f64 = 0.0
+    for i in 0..c.n {
+        let xs: Vec<f64> = []
+        for t in 0..rows { xs.push(c.seen_far[t * c.n + i]) }
+        pull += 1.0 / memory(xs) / c.n.to_f64()
+    }
+    c.span = std.f64.clamp(0.3 * c.span / pull, 0.3 * c.span, 30.0 * c.span)
+    c.seen_far.clear()
+}
+
+/// How much draws `k` apart go together.
+priv fn alike(xs: [f64], mean: f64, k: u64) -> f64 {
+    let sum: f64 = 0.0
+    for t in 0..xs.len() - k { sum += (xs[t] - mean) * (xs[t + k] - mean) }
+    sum
+}
+
+/// How many draws in a row are worth one that is independent, at least one. Geyer's rule says where to stop.
+priv fn memory(xs: [f64]) -> f64 {
+    let n = xs.len()
+    let mean: f64 = 0.0
+    for x in xs { mean += x / n.to_f64() }
+    let all = alike(xs, mean, 0)
+    if !(all > 0.0) { return n.to_f64() }
+    let out: f64 = -1.0
+    let k: u64 = 0
+    while k + 1 < n {
+        let pair = (alike(xs, mean, k) + alike(xs, mean, k + 1)) / all
+        if !(pair > 0.0) { break }
+        out += 2.0 * pair
+        k += 2
+    }
+    std.f64.max(1.0, out)
+}
+
+test "paths of one speed draw fairly, however rough the steps" {
+    // Six normals with known spreads, two of them linked. The step is so long that many paths are turned down.
+    let m = ppl.compile("a ~ normal(1, 2)\nb ~ normal(0.9 * a, 0.5)\nc ~ normal(0, 1)\nd ~ normal(0, 3)\ne ~ normal(-2, 0.5)\nf ~ student_t(5, 0, 1)\n", "g\na\n")?
+    for step in [0.5f64, 1.6] {
+        let c = Chain.new(m.graph.size, 4)
+        assert c.begin(mut m.graph)
+        for i in 0..6 { c.scale[i] = [1.0f64, 1.0, 1.0, 9.0, 0.25, 1.5][i] }
+        c.step = step
+        c.span = 4.0
+        let n: f64 = 60000.0
+        let (mean, square, both, kept) = (Vec.filled<f64>(6, 0.0), Vec.filled<f64>(6, 0.0), 0.0f64, 0.0f64)
+        for _ in 0..60000 {
+            c.glide(mut m.graph)
+            kept += c.accept / n
+            for i in 0..6 {
+                mean[i] += c.here.q[i] / n
+                square[i] += c.here.q[i] * c.here.q[i] / n
+            }
+            both += c.here.q[0] * c.here.q[1] / n
+        }
+        for i in 0..6 {
+            let (m0, v0) = [(1.0f64, 4.0f64), (0.9, 3.49), (0.0, 1.0), (0.0, 9.0), (-2.0, 0.25), (0.0, 5.0 / 3.0)][i]
+            assert std.f64.abs(mean[i] - m0) < 0.05 * std.f64.sqrt(v0)
+            assert std.f64.abs((square[i] - mean[i] * mean[i]) / v0 - 1.0) < 0.07
+        }
+        assert std.f64.abs(both - mean[0] * mean[1] - 3.6) < 0.25
+        if step > 1.0 { assert kept < 0.85 } else { assert kept > 0.9 }
+    }
+}
+
+test "the whole sampler works on paths of one speed" {
+    let m = ppl.compile("a ~ normal(0, 1)\nb ~ normal(a, 0.1)\nc ~ half_normal(2)\n", "g\na\n")?
+    for way in 0..3 {
+        let .Some(r) = run(mut m, Settings { seed: 5, draws: 4000, micro: true, joint: way == 1, choose: way == 2 }) else { return assert false }
+        let (mean, square, half): (f64, f64, f64) = (0.0, 0.0, 0.0)
+        for t in 0..4000 {
+            mean += r.draws[t * 3] / 4000.0
+            square += r.draws[t * 3 + 1] * r.draws[t * 3 + 1] / 4000.0
+            half += r.draws[t * 3 + 2] / 4000.0
+        }
+        assert r.divergences == 0 && std.f64.abs(mean) < 0.1 && std.f64.abs(square - 1.01) < 0.12 && std.f64.abs(half - 1.596) < 0.1
+    }
+    // With a single unknown there is only ahead and back, so it takes the usual way.
+    let one = ppl.compile("a ~ normal(0, 1)\n", "g\na\n")?
+    let .Some(x) = run(mut one, Settings { seed: 5, draws: 200, micro: true }) else { return assert false }
+    let .Some(y) = run(mut one, Settings { seed: 5, draws: 200 }) else { return assert false }
+    assert x.draws == y.draws
+}

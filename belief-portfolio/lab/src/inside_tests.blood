@@ -1,0 +1,116 @@
+namespace lab.inside
+
+priv fn sent(s: Inside, target: str) -> str {
+    let out = ""
+    for p in s.patches { if p.target == target { out = p.value.clone() } }
+    out
+}
+
+test "the list shows every step, by the names in the model" {
+    let s = Inside.new()
+    let list = sent(s, "#steps-list")
+    for word in ["<code>typical</code>", "<code>log of between</code>", "<code>exp(log of between)</code>", "<code>level, looked up for each row</code>", "<code>per_ad * ads</code>"] { assert std.text.contains(list, word) }
+    assert sent(s, "#list-count") == "10 steps and 8 scores, for 63 rows and 10 unknowns."
+}
+
+test "the slopes agree with nudging, wherever the reader goes" {
+    let s = Inside.new()
+    for (a, b) in [(30.0f64, -5.0f64), (57.0, 1.5), (70.0, 5.0)] {
+        s.patches.clear()
+        s.slopes(a, b)
+        let parts = std.text.split(sent(s, "#nudge"), "<b>")
+        let after = std.text.split(parts[3], " gives ")[1].trim()
+        let back = "${std.text.split(parts[2], "</b>")[0]} and ${std.text.split(parts[3], "</b>")[0]}."
+        assert back == after
+    }
+}
+
+test "the first flick is lost with one size of step, and not with steps that adapt" {
+    let s = Inside.new()
+    assert std.text.contains(sent(s, "#fixed-told"), "Diverged.")
+    assert std.text.contains(sent(s, "#local-told"), "Turned back.") && std.text.contains(sent(s, "#local-told"), "split")
+    // Short strides see both home, and every flick can be drawn at every length on offer.
+    s.stretch(0.1)
+    assert !std.text.contains(sent(s, "#fixed-told"), "Diverged.")
+    for _ in 0..FLICKS.len() {
+        for step in [0.1f64, 0.9, 1.5] { s.stretch(step) }
+        s.again()
+    }
+    for p in s.patches { assert !std.text.contains(p.value, "NaN") && !std.text.contains(p.value, "inf") }
+}
+
+test "in the race, only the steps that adapt find the neck" {
+    let s = Inside.new()
+    s.race()
+    while s.tick() {}
+    assert s.runners.len() == 4
+    let parts: Vec<f64> = []
+    for r in s.runners {
+        let xs = r.seen()
+        assert xs.len() == CHAINS * DRAWS
+        let deep: f64 = 0.0
+        for v in xs { if v < -6.0 { deep += 1.0 } }
+        parts.push(deep / xs.len().to_f64())
+    }
+    // The right answer is 0.0228.
+    assert parts[0] < 0.005 && parts[1] < 0.012 && parts[2] > 0.015 && parts[2] < 0.035
+    // MAMS misses the neck as well, and nothing diverges to say so.
+    assert parts[3] < 0.005
+    let lost: Vec<u64> = [0, 0, 0, 0]
+    for i in 0..4u64 { for c in s.runners[i].chains { lost[i] += c.out.divergences } }
+    assert lost[0] > 0 && lost[1] > 0 && lost[2] == 0 && lost[3] == 0
+    // What the page says about R-hat: it passes for the one that misses.
+    assert ppl.diagnose.summarize(s.runners[0].seen(), CHAINS).rhat < 1.01
+    s.board()
+    assert !std.text.contains(sent(s, "#racers"), "NaN")
+}
+
+test "every step knows its line and what it is made from" {
+    let s = Inside.new()
+    let rows = std.text.split(sent(s, "#steps-list"), "<tr ")
+    assert rows.len() == 11
+    // The log of a spread and the spread itself come from the spread's own line.
+    for (word, line) in [("<code>typical</code></th>", 1u64), ("<code>log of between</code></th>", 2), ("<code>between</code></th>", 2), ("<code>level</code></th>", 3), ("<code>per_ad</code></th>", 4), ("<code>noise</code></th>", 5), ("per_ad * ads", 6)] {
+        let found = false
+        for r in rows { if std.text.contains(r, word) { found = std.text.contains(r, "data-line=\"$line\"") } }
+        if !found { let _ = dbg(word.clone()) }
+        assert found
+    }
+    assert std.text.contains(sent(s, "#list-model"), "<span data-line=\"6\">sales")
+}
+
+test "a push can be aimed anywhere, and the handle follows it" {
+    let s = Inside.new()
+    for arena in 0..2u64 {
+        let tip = if arena == 0 { "#fixed-tip" } else { "#dish-tip" }
+        s.patches.clear()
+        s.aim(arena, 0.5, 0.5)
+        assert sent(s, tip) == "left:50.00%;top:50.00%"
+        for (x, y) in [(0.0f64, 0.0f64), (1.0, 1.0), (-7.0, 9.0), (std.f64.NAN, std.f64.INFINITY)] { s.aim(arena, x, y) }
+        for _ in 0..60 { s.nudge(arena, 0.5, -0.5) }
+        for p in s.patches { assert !std.text.contains(p.value, "NaN") && !std.text.contains(p.value, "inf") }
+    }
+}
+
+test "short leaps stay on the dish, and long ones fly off" {
+    let s = Inside.new()
+    assert std.text.contains(sent(s, "#dish-told"), "The energy held</b> over 26 leaps")
+    s.leap(1.15)
+    assert std.text.contains(sent(s, "#dish-told"), "Diverged")
+    s.leap(0.05)
+    assert !std.text.contains(sent(s, "#dish-told"), "Diverged")
+    // Whichever way it is pushed, and as hard as it can be.
+    for n in 0..24u64 {
+        if n < 12 { s.push_again() } else { s.aim(1, (n % 4).to_f64() / 3.0, (n % 3).to_f64() / 2.0) }
+        s.leap(1.2)
+        assert std.text.contains(sent(s, "#dish-told"), "Diverged")
+        s.leap(1.0)
+        assert !std.text.contains(sent(s, "#dish-told"), "held")
+        s.leap(0.25)
+        assert std.text.contains(sent(s, "#dish-told"), "The energy held")
+        // Every place it reaches is in the picture.
+        let m = ppl.compile("a ~ normal(0, 1)\nb ~ normal(0, 0.5)\n", "g\na\n")?
+        let g = ppl.nuts.glimpse(mut m, [-1.6, 0.35], s.dish_push, 0.25, 0.9, false, 26, false)
+        for i in 0..g.leaps.len() / 2 { assert std.f64.abs(g.leaps[2 * i]) < 3.5 && std.f64.abs(g.leaps[2 * i + 1]) < 1.92 }
+    }
+}

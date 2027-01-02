@@ -1,0 +1,681 @@
+/// The edge between the lab and the browser.
+///
+/// The page holds one instance for the editor and the results. Each chain runs in a worker with an
+/// instance of its own, which only ever calls `fit`.
+namespace labweb
+
+extern service Page {
+    fn patch(op: [u8], target: [u8], value: [u8]) = "lab_patch"
+    /// Hand a finished chain back to whoever asked for it.
+    fn drawn(draws: [f64], checks: [f64], predictions: [f64], fits: [f64], lost: [f64], capped: f64, gradients: f64, records: [f64], reach: f64) = "lab_drawn"
+    /// Asked after every transition: is it time to show how far this chain has got?
+    fn wants() -> u32 = "lab_wants"
+    /// The newest values of every quantity, one row for each transition.
+    /// Also which kept draws have diverged since it last spoke, counting from 0.
+    fn moved(rows: [f64], done: f64, lost: [f64]) = "lab_moved"
+    /// Draw this strip of triangles, five words to a corner, on this background.
+    fn draw(words: [u32], background: u32) = "lab_draw"
+}
+
+priv fn send(op: str, target: str, value: str) needs { Page } {
+    let o = std.bytes.of_str(op)
+    let t = std.bytes.of_str(target)
+    let v = std.bytes.of_str(value)
+    Page.patch(o.view_of(), t.view_of(), v.view_of())
+}
+
+priv fn flush(mut a: lab.app.App) needs { Page } {
+    for p in a.patches { send(p.op, p.target, p.value) }
+    a.patches.clear()
+}
+
+@export("lab_new")
+pub fn new() -> u64 needs { Page } {
+    let a = lab.app.App.new()
+    flush(mut a)
+    std.hot.box_new(move a)
+}
+
+@export("lab_open")
+pub fn open(app: u64, i: u32) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a =>
+        a.open(i.to_u64())
+        flush(mut a)
+    })
+}
+
+/// Check the editor's text. Returns whether it can be fitted.
+@export("lab_edit")
+pub fn edit(app: u64, model: [u8], data: [u8]) -> bool needs { Page } {
+    std.hot.try_with_box_mut<lab.app.App, bool>(app, { mut a =>
+        let ready = a.edit(std.text.from_utf8_lossy(model), std.text.from_utf8_lossy(data))
+        // The same text again leaves a finished fit as it was, draws and all.
+        if !a.settled() { a.begin() }
+        flush(mut a)
+        ready
+    }).unwrap_or(false)
+}
+
+/// Put the visitor's own work in the editor.
+@export("lab_bring")
+pub fn bring(app: u64, model: [u8], data: [u8]) -> bool needs { Page } {
+    std.hot.try_with_box_mut<lab.app.App, bool>(app, { mut a =>
+        let ready = a.bring(std.text.from_utf8_lossy(model), std.text.from_utf8_lossy(data))
+        a.begin()
+        flush(mut a)
+        ready
+    }).unwrap_or(false)
+}
+
+/// A button, menu or box on the page was used.
+@export("lab_act")
+pub fn act(app: u64, name: [u8], value: [u8], n: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a =>
+        a.act(std.text.from_utf8_lossy(name), n.to_u64(), std.text.from_utf8_lossy(value))
+        flush(mut a)
+    })
+}
+
+/// Set out the live view.
+@export("lab_live")
+pub fn live(app: u64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a =>
+        a.open_live()
+        flush(mut a)
+    })
+}
+
+/// News from a chain that is still running.
+@export("lab_news")
+pub fn news(app: u64, rows: [f64], chain: f64, done: f64, lost: [f64]) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a => a.moved(chain.to_u64(), rows, done.to_u64(), lost) })
+}
+
+@export("lab_paint")
+pub fn paint(app: u64, ms: f64, warmup: f64, total: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a =>
+        a.paint(ms, warmup.to_u64(), total.to_u64())
+        flush(mut a)
+    })
+}
+
+@export("lab_begin")
+pub fn begin(app: u64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a =>
+        a.sampling()
+        flush(mut a)
+    })
+}
+
+@export("lab_chain")
+pub fn chain(app: u64, draws: [f64], checks: [f64], predictions: [f64], fits: [f64], lost: [f64], capped: f64, gradients: f64, records: [f64], reach: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a =>
+        a.chain(draws, checks, predictions, fits, lost, capped.to_u64(), gradients.to_u64(), records, reach)
+        flush(mut a)
+    })
+}
+
+@export("lab_finish")
+pub fn finish(app: u64, ms: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a =>
+        a.finish(ms)
+        flush(mut a)
+    })
+}
+
+@export("lab_failed")
+pub fn failed(app: u64, crashed: bool) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a =>
+        a.failed(crashed)
+        flush(mut a)
+    })
+}
+
+/// Draws sent at a time while a chain runs.
+const NEWEST: u64 = 40
+
+/// Draws from the priors alone. `alone` when nobody has asked for a fit yet.
+@export("lab_priors")
+pub fn priors(app: u64, draws: [f64], fits: [f64], lost: [f64], alone: bool) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a =>
+        a.priors(draws, fits, lost.len(), alone)
+        flush(mut a)
+    })
+}
+
+/// Run one chain, on the priors alone if asked. Returns false if the model does not compile or has
+/// nowhere to start.
+@export("lab_fit")
+pub fn fit(model: [u8], data: [u8], seed: u32, warmup: u32, draws: u32, target: f64, depth: u32, prior: bool, ways: u32) -> bool needs { Page } {
+    let (src, csv) = (std.text.from_utf8_lossy(model), std.text.from_utf8_lossy(data))
+    let made = try { Option.Some<ppl.Model>(if prior { ppl.compile_prior(src, csv)? } else { ppl.compile(src, csv)? }) } catch { ppl.Bad { .. } => Option.None<ppl.Model> }
+    let .Some(m) = made else { return false }
+    let settings = settings_of(seed, warmup, draws, target, depth, ways)
+    let .Some(chain) = ppl.nuts.start(mut m, settings) else { return false }
+    let width = m.labels.len()
+    let sent: u64 = 0
+    let told: u64 = 0
+    while chain.advance(mut m) {
+        if width == 0 || Page.wants() == 0 { continue }
+        let have = chain.out.draws.len() / width
+        if have == 0 {
+            let here: Vec<f64> = []
+            chain.now(mut m, mut here)
+            Page.moved(here, chain.done.to_f64(), [])
+        } else {
+            // A fast chain makes more than anyone could see, so skip to the newest.
+            let from = std.num.max(sent, if have > NEWEST { have - NEWEST } else { 0 })
+            Page.moved(chain.out.draws[from * width..have * width], chain.done.to_f64(), chain.out.lost[told..chain.out.lost.len()])
+            sent = have
+            told = chain.out.lost.len()
+        }
+    }
+    let run = chain.finish()
+    Page.drawn(run.draws, run.checks, run.predictions, run.fits, run.lost, run.capped.to_f64(), run.gradients.to_f64(), run.records, if run.turned { 1.0 } else { run.reach })
+    true
+}
+
+/// Test whether the model can recover the truth, a round at a time. See `ppl.recover`.
+@export("lab_recover")
+pub fn recover(model: [u8], data: [u8], seed: u32, warmup: u32, draws: u32, target: f64, depth: u32, ways: u32, rounds: u32) needs { Page } {
+    let (src, csv) = (std.text.from_utf8_lossy(model), std.text.from_utf8_lossy(data))
+    let made = try { ppl.recover.begin(src, csv, settings_of(seed, warmup, draws, target, depth, ways), rounds.to_u64())? } catch { ppl.Bad { .. } => Option.None<ppl.recover.Rounds> }
+    let .Some(r) = made else {
+        for _ in 0..rounds { Page.moved([], 0.0, []) }
+        return
+    }
+    for i in 0..rounds {
+        if r.next() is .Some(one) { Page.moved(one.ranks, one.diverged.to_f64(), []) } else { Page.moved([], 0.0, []) }
+    }
+}
+
+priv fn settings_of(seed: u32, warmup: u32, draws: u32, target: f64, depth: u32, ways: u32) -> ppl.nuts.Settings {
+    ppl.nuts.Settings { seed: seed.to_u64() * 7919, warmup: warmup.to_u64(), draws: draws.to_u64(), target, depth: depth.to_u64(), local: ways & 1 != 0, joint: ways & 2 != 0, choose: ways & 8 != 0, micro: ways & 16 != 0, quick: ways & 4 != 0 }
+}
+
+/// Get ready to plan a budget. `names` has the outcome and then the channels, a line each. Returns 0 if it can't be done.
+@export("lab_budget_open")
+pub fn budget_open(model: [u8], data: [u8], names: [u8], seed: u32, warmup: u32, draws: u32, target: f64, depth: u32, ways: u32) -> u64 needs { Page } {
+    let (src, csv) = (std.text.from_utf8_lossy(model), std.text.from_utf8_lossy(data))
+    let all = std.text.lines(std.text.from_utf8_lossy(names))
+    if all.len() < 2 { return 0 }
+    let words = "The sampler found nowhere to start."
+    let made = try { ppl.budget(src, csv, all[0], all[1..all.len()], settings_of(seed, warmup, draws, target, depth, ways))? } catch { ppl.Bad { message, .. } => {
+        words = message.clone()
+        Option.None<ppl.Budget>
+    } }
+    let .Some(b) = made else {
+        Page.patch("stuck", words, "")
+        return 0
+    }
+    Page.moved(b.curves(), 0.0, [])
+    std.hot.box_new(move b)
+}
+
+/// The best split of a budget this many times what was spent.
+@export("lab_budget_best")
+pub fn budget_best(budget: u64, size: f64, reach: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<ppl.Budget, ()>(budget, { mut b =>
+        let s = b.best(size, reach)
+        let out: Vec<f64> = [s.before, s.gain, s.low, s.high, s.sure]
+        for list in [s.dials.clone(), s.now.clone(), s.then.clone()] { for x in list { out.push(x) } }
+        Page.moved(out, 1.0, [])
+    })
+}
+
+/// What the planner said.
+@export("lab_planned")
+pub fn planned(app: u64, curves: [f64], plan: [f64], trouble: [u8]) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a =>
+        a.planned(curves, plan, std.text.from_utf8_lossy(trouble))
+        flush(mut a)
+    })
+}
+
+/// A round of that is in, or with `over` the last of them was.
+@export("lab_trial")
+pub fn trial(app: u64, ranks: [f64], diverged: f64, over: bool) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a =>
+        if over { a.recovered() } else { a.trial(ranks, diverged.to_u64()) }
+        flush(mut a)
+    })
+}
+
+/// Look for a form of this model that is easier to sample, and pass it on. See `ppl.rewrite`.
+@export("lab_ease")
+pub fn ease(model: [u8], data: [u8]) needs { Page } {
+    let r = ppl.rewrite.easier(std.text.from_utf8_lossy(model), std.text.from_utf8_lossy(data))
+    let what = std.text.join(r.changes, "\n")
+    Page.patch("eased", r.model, what)
+}
+
+/// The page's words for what came of that.
+@export("lab_eased")
+pub fn eased(app: u64, changes: [u8]) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.app.App, ()>(app, { mut a =>
+        a.eased(std.text.from_utf8_lossy(changes))
+        flush(mut a)
+    })
+}
+
+priv fn pass(mut t: lab.tour.Tour) needs { Page } {
+    for p in t.patches { send(p.op, p.target, p.value) }
+    t.patches.clear()
+}
+
+/// The tutorial. `still` leaves out the animation.
+@export("lab_tour")
+pub fn tour(still: bool) -> u64 needs { Page } {
+    let t = lab.tour.Tour.new(still)
+    pass(mut t)
+    std.hot.box_new(move t)
+}
+
+/// A lesson's model was changed. Returns whether it can be fitted.
+@export("lab_tour_edit")
+pub fn tour_edit(tour: u64, model: [u8], i: u32) -> bool needs { Page } {
+    std.hot.try_with_box_mut<lab.tour.Tour, bool>(tour, { mut t =>
+        let ready = t.edit(i.to_u64(), std.text.from_utf8_lossy(model))
+        pass(mut t)
+        ready
+    }).unwrap_or(false)
+}
+
+/// Write change `k` into a lesson, or what it opened with.
+@export("lab_tour_change")
+pub fn tour_change(tour: u64, i: u32, k: u32) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.tour.Tour, ()>(tour, { mut t =>
+        t.change(i.to_u64(), k.to_u64())
+        pass(mut t)
+    })
+}
+
+/// Hand over a lesson's name and data.
+@export("lab_tour_hand")
+pub fn tour_hand(tour: u64, i: u32) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.tour.Tour, ()>(tour, { mut t =>
+        t.hand(i.to_u64())
+        pass(mut t)
+    })
+}
+
+/// A fit comes back in one go: begin, each chain in turn, the priors and finish.
+@export("lab_tour_begin")
+pub fn tour_begin(tour: u64, model: [u8], i: u32) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.tour.Tour, ()>(tour, { mut t => t.begin(i.to_u64(), std.text.from_utf8_lossy(model)) })
+}
+
+@export("lab_tour_chain")
+pub fn tour_chain(tour: u64, draws: [f64], checks: [f64], predictions: [f64], fits: [f64], lost: [f64], records: [f64], capped: f64, gradients: f64, reach: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.tour.Tour, ()>(tour, { mut t => t.chain(draws, checks, predictions, fits, lost, capped.to_u64(), gradients.to_u64(), records, reach) })
+}
+
+@export("lab_tour_priors")
+pub fn tour_priors(tour: u64, draws: [f64]) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.tour.Tour, ()>(tour, { mut t => t.priors(draws) })
+}
+
+@export("lab_tour_finish")
+pub fn tour_finish(tour: u64, i: u32, ms: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.tour.Tour, ()>(tour, { mut t =>
+        t.finish(i.to_u64(), ms)
+        pass(mut t)
+    })
+}
+
+/// Paint the sampler at work. Returns whether it is still moving.
+@export("lab_tour_frame")
+pub fn tour_frame(tour: u64, dt: f64, w: f64, h: f64) -> bool needs { Page } {
+    std.hot.try_with_box_mut<lab.tour.Tour, bool>(tour, { mut t =>
+        let moving = t.frame(dt, w, h)
+        pass(mut t)
+        let words = t.drawn()
+        Page.draw(words, lab.bowl.background())
+        moving
+    }).unwrap_or(false)
+}
+
+/// Four chains, drawn as they run.
+@export("lab_tour_meet")
+pub fn tour_meet(tour: u64, split: bool) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.tour.Tour, ()>(tour, { mut t =>
+        t.meet(split)
+        pass(mut t)
+    })
+}
+
+@export("lab_tour_follow")
+pub fn tour_follow(tour: u64, steps: u32) -> bool needs { Page } {
+    std.hot.try_with_box_mut<lab.tour.Tour, bool>(tour, { mut t =>
+        let more = t.follow(steps.to_u64())
+        pass(mut t)
+        more
+    }).unwrap_or(false)
+}
+
+/// The pointer over that picture: 0 moved, 1 pressed, 2 let go.
+@export("lab_tour_touch")
+pub fn tour_touch(tour: u64, kind: u32, x: f64, y: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.tour.Tour, ()>(tour, { mut t => t.touch(kind.to_u64(), x, y) })
+}
+
+@export("lab_tour_turn")
+pub fn tour_turn(tour: u64, what: u32) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.tour.Tour, ()>(tour, { mut t =>
+        t.turn(what.to_u64())
+        pass(mut t)
+    })
+}
+
+priv fn show(mut s: lab.inside.Inside) needs { Page } {
+    for p in s.patches { send(p.op, p.target, p.value) }
+    s.patches.clear()
+}
+
+/// The page about how the engine works.
+@export("lab_inside")
+pub fn inside() -> u64 needs { Page } {
+    let s = lab.inside.Inside.new()
+    show(mut s)
+    std.hot.box_new(move s)
+}
+
+/// Work out the slopes at another place.
+@export("lab_inside_slopes")
+pub fn inside_slopes(inside: u64, a: f64, b: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.inside.Inside, ()>(inside, { mut s =>
+        s.slopes(a, b)
+        show(mut s)
+    })
+}
+
+/// Draw the paths with strides of this length, or with another flick when it is 0.
+@export("lab_inside_path")
+pub fn inside_path(inside: u64, step: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.inside.Inside, ()>(inside, { mut s =>
+        if step > 0.0 { s.stretch(step) } else { s.again() }
+        show(mut s)
+    })
+}
+
+/// Push the ball towards a place in a picture, given as shares of its width and height. Picture 0 is the funnel, 1 the dish.
+@export("lab_inside_aim")
+pub fn inside_aim(inside: u64, arena: u32, x: f64, y: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.inside.Inside, ()>(inside, { mut s =>
+        s.aim(arena.to_u64(), x, y)
+        show(mut s)
+    })
+}
+
+/// Turn the push a little, for the arrow keys.
+@export("lab_inside_nudge")
+pub fn inside_nudge(inside: u64, arena: u32, x: f64, y: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.inside.Inside, ()>(inside, { mut s =>
+        s.nudge(arena.to_u64(), x, y)
+        show(mut s)
+    })
+}
+
+/// Roll the ball over the dish with leaps of this length, or with another push when it is 0.
+@export("lab_inside_dish")
+pub fn inside_dish(inside: u64, step: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.inside.Inside, ()>(inside, { mut s =>
+        if step > 0.0 { s.leap(step) } else { s.push_again() }
+        show(mut s)
+    })
+}
+
+/// The figures about the other shortcuts. What `a` and `b` mean depends on the figure. Returns what the page needs next:
+/// whether there is more to do, or how many stages there are.
+@export("lab_inside_more")
+pub fn inside_more(inside: u64, figure: u32, a: f64, b: f64) -> f64 needs { Page } {
+    std.hot.try_with_box_mut<lab.inside.Inside, f64>(inside, { mut s =>
+        let more: f64 = 0.0
+        let whole = if a > 0.0 && a < 100000.0 { a.to_u64() } else { 0 }
+        match figure.to_u64() {
+            0 => { if a > 0.0 { s.twin_again() } else { s.twins() } },
+            1 => { if s.form(a > 0.0) { more = 1.0 } },
+            2 => { let _ = s.learn(b, whole, false) },
+            3 => { let _ = s.learn(b, whole, true) },
+            4 => { let _ = s.shares(std.f64.ln(a), std.f64.ln(b)) },
+            5 => { if s.uphill() { more = 1.0 } },
+            6 => { let _ = s.guide(whole, b) },
+            7 => { more = s.look(whole, if b > 0.0 && b < 1000.0 { b.to_u64() } else { 0 }).to_f64() },
+            _ => { s.stage(whole) },
+        }
+        show(mut s)
+        more
+    }).unwrap_or(0.0)
+}
+
+/// Do sum `i` this many times, for the page to time.
+@export("lab_inside_work")
+pub fn inside_work(inside: u64, i: u32, engine: bool, times: u32) -> f64 needs { Page } {
+    std.hot.try_with_box_mut<lab.inside.Inside, f64>(inside, { mut s => s.work(i.to_u64(), engine, times.to_u64()) }).unwrap_or(0.0)
+}
+
+@export("lab_inside_took")
+pub fn inside_took(inside: u64, i: u32, textbook: f64, engine: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.inside.Inside, ()>(inside, { mut s =>
+        s.took(i.to_u64(), textbook, engine)
+        show(mut s)
+    })
+}
+
+/// Line the samplers up.
+@export("lab_inside_race")
+pub fn inside_race(inside: u64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.inside.Inside, ()>(inside, { mut s =>
+        s.race()
+        show(mut s)
+    })
+}
+
+/// A little further for every chain. Returns whether any are still running.
+@export("lab_inside_tick")
+pub fn inside_tick(inside: u64) -> bool needs { Page } {
+    std.hot.try_with_box_mut<lab.inside.Inside, bool>(inside, { mut s => s.tick() }).unwrap_or(false)
+}
+
+/// Show how far they have got.
+@export("lab_inside_board")
+pub fn inside_board(inside: u64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.inside.Inside, ()>(inside, { mut s =>
+        s.board()
+        show(mut s)
+    })
+}
+
+priv fn say(mut s: lab.scene.Scene) needs { Page } {
+    for p in s.patches { send(p.op, p.target, p.value) }
+    s.patches.clear()
+}
+
+/// Keep a scene for the page, or 0 if there is none.
+priv fn keep(move scene: Option<lab.scene.Scene>) -> u64 needs { Page } {
+    let .Some(s) = scene else { return 0 }
+    let mine = s.clone()
+    say(mut mine)
+    std.hot.box_new(move mine)
+}
+
+/// A picture to turn: 0 the two speeds, 1 the funnel, 2 belief.
+@export("lab_scene")
+pub fn scene(kind: u32, still: bool) -> u64 needs { Page } {
+    keep(match kind.to_u64() { 0 => lab.scene.speeds(still), 1 => lab.scene.funnel(still), _ => lab.scene.belief(still) })
+}
+
+/// Paint it. Returns whether it is still moving.
+@export("lab_scene_frame")
+pub fn scene_frame(scene: u64, dt: f64, w: f64, h: f64) -> bool needs { Page } {
+    std.hot.try_with_box_mut<lab.scene.Scene, bool>(scene, { mut s =>
+        let moving = s.frame(dt, w, h)
+        say(mut s)
+        Page.draw(s.land.painter.words, lab.land.background())
+        moving
+    }).unwrap_or(false)
+}
+
+/// The pointer over it: 0 moved, 1 pressed, 2 let go.
+@export("lab_scene_touch")
+pub fn scene_touch(scene: u64, kind: u32, x: f64, y: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.scene.Scene, ()>(scene, { mut s => s.land.touch(kind.to_u64(), x, y) })
+}
+
+@export("lab_scene_turn")
+pub fn scene_turn(scene: u64, way: u32) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.scene.Scene, ()>(scene, { mut s =>
+        s.turn(way.to_u64())
+        say(mut s)
+    })
+}
+
+@export("lab_scene_aim")
+pub fn scene_aim(scene: u64, x: f64, y: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.scene.Scene, ()>(scene, { mut s =>
+        s.aim(x, y)
+        say(mut s)
+    })
+}
+
+@export("lab_scene_set")
+pub fn scene_set(scene: u64, what: u32, a: f64, b: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.scene.Scene, ()>(scene, { mut s =>
+        s.set(what.to_u64(), a, b)
+        say(mut s)
+    })
+}
+
+@export("lab_scene_free")
+pub fn scene_free(scene: u64) needs { Page } { let _ = std.hot.try_box_drop<lab.scene.Scene>(scene) }
+
+/// Lay the two paths of WALNUTS over the funnel.
+@export("lab_inside_show")
+pub fn inside_show(inside: u64, scene: u64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.inside.Inside, ()>(inside, { mut i =>
+        let _ = std.hot.try_with_box_mut<lab.scene.Scene, ()>(scene, { mut s => i.show(mut s) })
+    })
+}
+
+/// The hill of the two quantities that the lab has side by side.
+@export("lab_hill")
+pub fn hill(app: u64, still: bool) -> u64 needs { Page } {
+    let made = std.hot.try_with_box_mut<lab.app.App, Option<lab.scene.Scene>>(app, { mut a => a.hill_of("hill", a.focus, a.against, still) }).unwrap_or(.None)
+    keep(made)
+}
+
+priv fn tell(mut s: lab.showcase.Showcase) needs { Page } {
+    for p in s.patches { send(p.op, p.target, p.value) }
+    s.patches.clear()
+}
+
+/// The page that explains the examples.
+@export("lab_cases")
+pub fn cases() -> u64 needs { Page } {
+    let s = lab.showcase.new()
+    tell(mut s)
+    std.hot.box_new(move s)
+}
+
+@export("lab_cases_open")
+pub fn cases_open(cases: u64, i: u32, changed: bool) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.showcase.Showcase, ()>(cases, { mut s =>
+        s.open(i.to_u64(), changed)
+        s.hand()
+        tell(mut s)
+    })
+}
+
+/// A fit comes back in one go: begin, each chain in turn, and finish.
+@export("lab_cases_begin")
+pub fn cases_begin(cases: u64) needs { Page } { let _ = std.hot.try_with_box_mut<lab.showcase.Showcase, ()>(cases, { mut s => s.begin() }) }
+
+@export("lab_cases_chain")
+pub fn cases_chain(cases: u64, draws: [f64], checks: [f64], predictions: [f64], fits: [f64], lost: [f64], records: [f64], capped: f64, gradients: f64, reach: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.showcase.Showcase, ()>(cases, { mut s => s.chain(draws, checks, predictions, fits, lost, capped.to_u64(), gradients.to_u64(), records, reach) })
+}
+
+@export("lab_cases_finish")
+pub fn cases_finish(cases: u64, ms: f64) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.showcase.Showcase, ()>(cases, { mut s =>
+        s.finish(ms)
+        tell(mut s)
+    })
+}
+
+@export("lab_cases_view")
+pub fn cases_view(cases: u64, n: u32) needs { Page } {
+    let _ = std.hot.try_with_box_mut<lab.showcase.Showcase, ()>(cases, { mut s =>
+        s.view(n.to_u64())
+        tell(mut s)
+    })
+}
+
+@export("lab_cases_hill")
+pub fn cases_hill(cases: u64, still: bool) -> u64 needs { Page } {
+    keep(std.hot.try_with_box_mut<lab.showcase.Showcase, Option<lab.scene.Scene>>(cases, { mut s => s.hill(still) }).unwrap_or(.None))
+}
+
+/// Keeps every export in the library.
+pub fn root() needs { Page } {
+    let app = new()
+    open(app, 0)
+    let _ = edit(app, [], [])
+    begin(app)
+    let _ = bring(app, [], [])
+    act(app, [], [], 0.0)
+    live(app)
+    news(app, [], 0.0, 0.0, [])
+    paint(app, 0.0, 0.0, 0.0)
+    chain(app, [], [], [], [], [], 0.0, 0.0, [], 0.0)
+    priors(app, [], [], [], false)
+    finish(app, 0.0)
+    failed(app, false)
+    let _ = fit([], [], 0, 0, 0, 0.9, 10, false, 0)
+    recover([], [], 0, 0, 0, 0.9, 10, 0, 0)
+    trial(app, [], 0.0, true)
+    budget_best(budget_open([], [], [], 0, 0, 0, 0.9, 10, 0), 1.0, 1.0)
+    planned(app, [], [], [])
+    ease([], [])
+    eased(app, [])
+    let t = tour(true)
+    let _ = tour_edit(t, [], 0)
+    tour_change(t, 0, 0)
+    tour_hand(t, 0)
+    tour_begin(t, [], 0)
+    tour_chain(t, [], [], [], [], [], [], 0.0, 0.0, 0.0)
+    tour_priors(t, [])
+    tour_finish(t, 0, 0.0)
+    let _ = tour_frame(t, 0.0, 1.0, 1.0)
+    tour_touch(t, 0, 0.0, 0.0)
+    tour_meet(t, false)
+    let _ = tour_follow(t, 0)
+    tour_turn(t, 0)
+    let s = inside()
+    inside_slopes(s, 0.0, 0.0)
+    inside_path(s, 1.0)
+    inside_aim(s, 0, 0.5, 0.5)
+    inside_nudge(s, 0, 0.0, 0.0)
+    inside_dish(s, 1.0)
+    let _ = inside_more(s, 0, 0.0, 0.0)
+    let _ = inside_work(s, 0, true, 0)
+    inside_took(s, 0, 0.0, 0.0)
+    inside_race(s)
+    let _ = inside_tick(s)
+    inside_board(s)
+    let c = scene(0, true)
+    let _ = scene_frame(c, 0.0, 1.0, 1.0)
+    scene_touch(c, 0, 0.0, 0.0)
+    scene_turn(c, 0)
+    scene_aim(c, 0.0, 0.0)
+    scene_set(c, 0, 0.0, 0.0)
+    inside_show(s, c)
+    scene_free(c)
+    let _ = hill(app, true)
+    let e = cases()
+    cases_open(e, 0, false)
+    cases_begin(e)
+    cases_chain(e, [], [], [], [], [], [], 0.0, 0.0, 0.0)
+    cases_finish(e, 0.0)
+    let _ = cases_hill(e, true)
+}

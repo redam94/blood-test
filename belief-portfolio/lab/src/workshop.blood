@@ -1,0 +1,759 @@
+/// The data workspace: steps that turn the original into the table a model gets.
+///
+/// The original is never changed. Everything after this file sees only what the steps make of it.
+namespace lab.app
+
+/// Which view of the data is the workspace.
+const CLEAN: u64 = 3
+/// Rows of the table to show beside the steps.
+const SEEN_ROWS: u64 = 100
+/// Suggestions to show at a time.
+const AT_ONCE: u64 = 4
+
+pub struct Stage {
+    pub text: str
+    pub on: bool
+}
+
+/// A step that is being put together in the form.
+pub struct Draft {
+    tool: u64 = 0
+    column: str = ""
+    choice: u64 = 0
+    one: str = ""
+    two: str = ""
+    /// The step as text, which is what gets added.
+    text: str = ""
+}
+
+const KEEP: u64 = 0
+const REMOVE: u64 = 1
+const UNBLANK: u64 = 2
+const UNIQUE: u64 = 3
+const SORT: u64 = 4
+const FILL: u64 = 5
+const BLANK: u64 = 6
+const REPLACE: u64 = 7
+const TIDY: u64 = 8
+const MERGE: u64 = 9
+const NUMBER: u64 = 10
+const DATE: u64 = 11
+const LIMIT: u64 = 12
+const RENAME: u64 = 13
+const DROP: u64 = 14
+const DERIVE: u64 = 15
+const FORMULA: u64 = 16
+const SUMMARISE: u64 = 17
+const STACK: u64 = 18
+const SPREAD: u64 = 19
+const JOIN: u64 = 20
+const APPEND: u64 = 21
+
+priv fn tools() -> Vec<(str, Vec<(u64, str)>)> {
+    let rows: Vec<(u64, str)> = [(KEEP, "Keep rows where"), (REMOVE, "Remove rows where"), (UNBLANK, "Remove rows with blanks"), (UNIQUE, "Remove copies"), (SORT, "Sort")]
+    let values: Vec<(u64, str)> = [(BLANK, "Treat a value as blank"), (FILL, "Fill blanks"), (REPLACE, "Replace a value"), (TIDY, "Use one spelling"), (MERGE, "Merge rare values"), (NUMBER, "Read as numbers"), (DATE, "Read as dates"), (LIMIT, "Limit extremes")]
+    let columns: Vec<(u64, str)> = [(DERIVE, "New column from another"), (FORMULA, "New column by formula"), (RENAME, "Rename a column"), (DROP, "Drop a column")]
+    let shape: Vec<(u64, str)> = [(SUMMARISE, "Sum up by group"), (STACK, "Stack columns into rows"), (SPREAD, "Spread rows into columns")]
+    let others: Vec<(u64, str)> = [(JOIN, "Join another table"), (APPEND, "Add another table's rows")]
+    [("Rows", move rows), ("Values", move values), ("Columns", move columns), ("Shape", move shape), ("Other tables", move others)]
+}
+
+/// What to know before using a tool.
+priv fn tip(tool: u64) -> str {
+    match tool {
+        KEEP => "A row where the column is blank isn't kept.",
+        REMOVE => "A row where the column is blank stays.",
+        UNBLANK => "The model can predict blank outcomes and estimate blank predictors. Removing rows gives that up, and can mislead if the blanks aren't there by chance.",
+        FILL => "The model will take filled cells for real measurements, and come out too sure. Consider leaving blanks for it to estimate.",
+        SORT => "Models with lag, adstock or random_walk go by the order of the rows. Each column can have its own direction, as in <code>sort by store, week descending</code>.",
+        LIMIT => "This changes real measurements. An outcome with a few wild values may be better served by student_t.",
+        BLANK => "For codes that stand for nothing, such as -999.",
+        TIDY => "Values that differ only in capitals and spaces take the commonest spelling.",
+        MERGE => "Groups with few rows can also be left to the model, which lets them lean on the others.",
+        NUMBER => "Takes currency signs, marks between thousands, brackets for minus, and percentages. 12% becomes 0.12.",
+        DATE => "Dates come out year first. Then make a column of days, months or weekdays from them.",
+        DERIVE => "The column it is made from stays.",
+        FORMULA => "Blanks stay blank. A second value in mean, sum or lag works within groups, as in mean(sales, store).",
+        SUMMARISE => "One row for each group. Columns that aren't named go. Separate more with commas.",
+        STACK => "One row for each of these columns, in place of one row with them all.",
+        SPREAD => "One row in place of several that agree on every other column, so drop columns you don't need first.",
+        JOIN => "Every row stays, and is blank where the other table has no match. Add <code>only matches</code> at the end to leave those rows out.",
+        APPEND => "Columns are matched by name. One that is only in one of the tables is blank for the rows of the other.",
+        _ => "",
+    }
+}
+
+/// The menu a tool has besides its column.
+priv fn options(tool: u64) -> Vec<str> {
+    match tool {
+        KEEP | REMOVE => ["is", "isn't", "is over", "is at least", "is under", "is at most", "is blank", "isn't blank", "contains"],
+        SORT => ["smallest first", "largest first"],
+        FILL => ["with the middle value", "with the mean", "with the most common value", "with the row before", "with this value"],
+        NUMBER => ["with a decimal point", "with a decimal comma"],
+        DATE => ["in the order that fits", "day first", "month first"],
+        DERIVE => ["logarithm", "standardized", "square root", "rounded", "days since the first", "month", "weekday", "year", "from the row before", "total so far", "difference from its mean"],
+        SUMMARISE => ["sum", "mean", "median", "smallest", "largest"],
+        _ => [],
+    }
+}
+
+/// What to ask for in the two boxes. Empty if a box isn't needed.
+priv fn boxes(tool: u64, choice: u64) -> (str, str) {
+    match tool {
+        KEEP | REMOVE => (if choice == 6 || choice == 7 { "" } else { "Value" }, ""),
+        FILL => (if choice == 4 { "Value" } else { "" }, ""),
+        BLANK => ("Value", ""),
+        REPLACE => ("This value", "With this"),
+        MERGE => ("With fewer rows than", "Call them"),
+        LIMIT => ("Lowest", "Highest"),
+        RENAME => ("New name", ""),
+        FORMULA => ("Name", "Formula"),
+        JOIN => ("Its name there, if another", ""),
+        STACK => ("Columns, with commas between", "Names for the two new columns"),
+        _ => ("", ""),
+    }
+}
+
+/// 0 if a tool needs no column, 1 if it needs one, 2 if it can also take them all.
+priv fn takes(tool: u64) -> u64 {
+    match tool { FORMULA | STACK | APPEND => 0, UNBLANK | UNIQUE | BLANK => 2, _ => 1 }
+}
+
+pub fn App.sheet_column(a: App, name: str) -> u64 {
+    for i in 0..a.clean.sheet.names.len() { if a.clean.sheet.names[i] == name { return i } }
+    NONE
+}
+
+/// The step that the form describes, or nothing while it is unfinished.
+pub fn App.worded(a: App) -> str {
+    let d = a.draft
+    let c = d.column.clone()
+    let k = a.sheet_column(c)
+    let words = k != NONE && a.clean.sheet.numbers(k).is_none()
+    let (first, second) = boxes(d.tool, d.choice)
+    let one = d.one.trim()
+    let two = d.two.trim()
+    if (takes(d.tool) == 1 && k == NONE) || (first.len() > 0 && one.len() == 0 && d.tool != JOIN) || (second.len() > 0 && two.len() == 0) { return "" }
+    // Text has to be compared with text, even if it looks like a number.
+    let against = if words { if std.text.contains(one, "\"") { "'$one'" } else { "\"$one\"" } } else { ppl.quoted(one) }
+    let within = if k == NONE { "" } else { " in $c" }
+    match d.tool {
+        KEEP | REMOVE => {
+            let check = match d.choice { 0 => "$c = $against", 1 => "$c != $against", 2 => "$c > $against", 3 => "$c >= $against", 4 => "$c < $against", 5 => "$c <= $against", 6 => "$c is blank", 7 => "$c is not blank", _ => "contains($c, $against)" }
+            "${if d.tool == KEEP { "keep" } else { "remove" }} rows where $check"
+        }
+        UNBLANK => "remove rows with blanks$within",
+        UNIQUE => if k == NONE { "remove duplicate rows" } else { "remove repeats of $c" },
+        SORT => "sort by $c${if d.choice == 1 { " descending" } else { "" }}",
+        FILL => "fill blanks in $c with ${match d.choice { 0 => "median", 1 => "mean", 2 => "most common", 3 => "previous", _ => ppl.quoted(one) }}",
+        BLANK => "treat ${ppl.quoted(one)} as blank$within",
+        REPLACE => "replace ${ppl.quoted(one)} with ${ppl.quoted(two)} in $c",
+        TIDY => "tidy $c",
+        MERGE => "merge rare values of $c under $one as ${ppl.quoted(two)}",
+        NUMBER => "read $c as number${if d.choice == 1 { " with decimal comma" } else { "" }}",
+        DATE => "read $c as date${match d.choice { 1 => " day first", 2 => " month first", _ => "" }}",
+        LIMIT => "limit $c between $one and $two",
+        RENAME => "rename $c to $one",
+        DROP => "drop $c",
+        DERIVE => match d.choice {
+            0 => "${c}_log = log($c)",
+            1 => "${c}_z = standardize($c)",
+            2 => "${c}_root = sqrt($c)",
+            3 => "${c}_round = round($c)",
+            4 => "${c}_days = days($c)",
+            5 => "${c}_month = month($c)",
+            6 => "${c}_weekday = weekday($c)",
+            7 => "${c}_year = year($c)",
+            8 => "${c}_before = lag($c)",
+            9 => "${c}_total = cumsum($c)",
+            _ => "${c}_centred = $c - mean($c)",
+        },
+        FORMULA => "$one = $two",
+        SUMMARISE => {
+            let how = match d.choice { 0 => "sum", 1 => "mean", 2 => "median", 3 => "min", _ => "max" }
+            let parts: Vec<str> = []
+            for i in 0..a.clean.sheet.names.len() {
+                let name = a.clean.sheet.names[i].clone()
+                if i != k && a.clean.sheet.numbers(i).is_some() { parts.push("$name = $how($name)") }
+            }
+            if a.sheet_column("rows") == NONE { parts.push("rows = count()") }
+            "summarise by $c: ${std.text.join(parts, ", ")}"
+        }
+        SPREAD => {
+            let by = std.num.min(d.choice, a.clean.sheet.names.len() - 1)
+            if by == k { "" } else { "spread $c by ${a.clean.sheet.names[by]}" }
+        }
+        JOIN => if a.others.len() == 0 { "" } else { "join ${a.others[std.num.min(d.choice, a.others.len() - 1)].name} by $c${if one.len() > 0 && one != c { " = $one" } else { "" }}" },
+        APPEND => if a.others.len() == 0 { "" } else { "add rows of ${a.others[std.num.min(d.choice, a.others.len() - 1)].name}" },
+        _ => "stack $one into $two",
+    }
+}
+
+/// The original after the first `n` of these steps, with the other tables at hand. Everything here goes through this.
+pub fn App.made_by(a: App, raw: str, steps: [str], n: u64) -> ppl.Cleaned { ppl.prepare_with(raw, steps, n, a.others) }
+
+/// Why this step can't be one of the open source's. Sources go into the main table and not into each other.
+priv fn App.outside(a: App, step: str) -> str {
+    if a.source == 0 || ppl.lender(step).len() == 0 { "" } else { "Joining is done in the main table's steps, once each source is clean." }
+}
+
+/// The steps in use, in order.
+pub fn App.steps_on(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in a.recipe { if s.on { out.push(s.text.clone()) } }
+    out
+}
+
+/// The steps as text, with a # before the ones that are off.
+pub fn App.recipe_text(a: App) -> str {
+    let out: Vec<str> = []
+    for s in a.recipe { out.push(if s.on { s.text.clone() } else { "# ${s.text}" }) }
+    std.text.join(out, "\n")
+}
+
+priv fn recipe_of(text: str) -> Vec<Stage> {
+    let out: Vec<Stage> = []
+    for l in std.text.lines(text) {
+        let t = l.trim()
+        let off = t.starts_with("#")
+        let step = if off { t[1..t.len()].trim() } else { t }
+        if step.len() > 0 { out.push(Stage { text: step, on: !off }) }
+    }
+    out
+}
+
+/// Make the model's table from the original and the steps.
+pub fn App.derive(mut a: App, raw: str) {
+    a.raw = raw.clone()
+    a.restep = false
+    a.rework()
+    let n = a.steps_on().len()
+    a.data = if n > 0 { a.clean.sheet.csv() } else { raw.clone() }
+    a.table = try { ppl.Table.parse(a.data)? } catch { ppl.Bad { .. } => {
+        // Cells with new lines in them are read here, and nowhere else.
+        let c = a.made_by(raw, a.steps_on(), n)
+        if n == 0 && c.trouble.len() == 0 { a.data = c.sheet.csv() }
+        try { ppl.Table.parse(a.data)? } catch { ppl.Bad { .. } => ppl.Table { columns: [], rows: 0 } }
+    } }
+    if a.data == raw { a.send("original", "", "") } else {
+        let data = a.data.clone()
+        a.send("cleaned", "", move data)
+    }
+}
+
+/// Run the steps on the original.
+pub fn App.rework(mut a: App) {
+    let raw = a.raw.clone()
+    a.swept = false
+    a.trouble = ""
+    let steps = a.steps_on()
+    let none = ppl.Cleaned { sheet: ppl.Sheet { names: [], cells: [], from: [] }, done: [], trouble: "" }
+    a.last = none.clone()
+    a.clean = move none
+    let n = steps.len()
+    if n > 0 {
+        if ppl.is_reading(steps[n - 1]) { a.clean = a.made_by(raw, steps, n) } else {
+            a.last = a.made_by(raw, steps, n - 1)
+            a.clean = a.last.clone()
+            a.clean.further_with(steps[n - 1], a.others)
+        }
+        if a.clean.trouble.len() > 0 {
+            a.trouble = a.clean.trouble.clone()
+            let good = a.clean.done.len()
+            // Show the table as it was when the steps stopped.
+            a.clean = a.made_by(raw, steps, good)
+            a.last = a.clean.clone()
+        }
+    }
+}
+
+/// Which step stopped, counting from 1 through all of them.
+pub fn App.stopped(a: App) -> u64 {
+    let good = a.clean.done.len()
+    let seen: u64 = 0
+    for i in 0..a.recipe.len() {
+        if !a.recipe[i].on { continue }
+        if seen == good { return i + 1 }
+        seen += 1
+    }
+    a.recipe.len()
+}
+
+/// Look the table over for trouble, once for each table.
+pub fn App.sweep(mut a: App) {
+    if a.swept { return }
+    a.swept = true
+    a.concerns = []
+    if a.raw.trim().len() == 0 { return }
+    if a.clean.sheet.names.len() == 0 && a.trouble.len() == 0 {
+        a.clean = a.made_by(a.raw, [], 0)
+        a.last = a.clean.clone()
+    }
+    if a.clean.sheet.names.len() == 0 {
+        let cures = ppl.first_aid(a.raw)
+        let why = if a.trouble.len() > 0 { a.trouble.clone() } else { a.clean.trouble.clone() }
+        if why.len() > 0 { a.concerns.push(ppl.Concern { column: 0, message: why, cures }) }
+        return
+    }
+    for c in a.clean.sheet.concerns() { if !a.settled_with(c) { a.concerns.push(c.clone()) } }
+}
+
+/// Whether the visitor has said to leave this be.
+priv fn App.settled_with(a: App, c: ppl.Concern) -> bool {
+    let key = a.concern_key(c)
+    for x in a.spared { if x == key { return true } }
+    // A step that leaves its column as it was has still dealt with it.
+    for s in a.recipe { if s.on { for cure in c.cures { if s.text == cure.1 { return true } } } }
+    false
+}
+
+priv fn App.concern_key(a: App, c: ppl.Concern) -> str {
+    if c.cures.len() > 0 { c.cures[0].1.clone() } else { c.message.clone() }
+}
+
+/// How much a step did, or would do.
+priv fn effect(step: str, d: ppl.Done, ahead: bool) -> str {
+    if d.note.len() > 0 { return if ahead { "${d.note}." } else { d.note.clone() } }
+    if d.rows_after < d.rows_before {
+        let gone = d.rows_before - d.rows_after
+        if step.starts_with("summari") || step.starts_with("spread ") { return if ahead { "Would turn ${d.rows_before} rows into ${d.rows_after}." } else { "${count(d.rows_after, "row")}" } }
+        return if ahead { "Would remove $gone of ${count(d.rows_before, "row")}." } else { "${count(gone, "row")} removed" }
+    }
+    if d.rows_after > d.rows_before { return if ahead { "Would turn ${d.rows_before} rows into ${d.rows_after}." } else { "${count(d.rows_after, "row")}" } }
+    if d.cells > 0 {
+        let blanks = if d.blanked == 0 { "" } else if d.blanked == d.cells { if ahead { ", to blank" } else { ", now blank" } } else { ", ${d.blanked} ${if ahead { "to" } else { "now" }} blank" }
+        let made = std.text.contains(step, " = ") && d.cells == d.rows_after
+        return if ahead { "Would ${if made { "fill" } else { "change" }} ${count(d.cells, "cell")}$blanks." } else { "${count(d.cells, "cell")} ${if made { "filled" } else { "changed" }}$blanks" }
+    }
+    for quiet in ["rename", "drop", "keep columns", "sort", "skip", "pad", "number", "stack", "spread ", "summari"] { if step.starts_with(quiet) { return if ahead { "Ready to add." } else { "" } } }
+    if ahead { "This would change nothing." } else { "Changes nothing" }
+}
+
+/// Say what the step in the box would do.
+pub fn App.foresee(mut a: App, text: str) {
+    a.draft.text = text.clone()
+    let step = text.trim()
+    let words = ""
+    let bad = false
+    if step.len() > 0 && a.editing == NONE && a.trouble.len() == 0 && !ppl.is_reading(step) && a.clean.sheet.names.len() > 0 {
+        let c = a.clean.clone()
+        c.further_with(step, a.others)
+        if a.outside(step).len() > 0 { c.trouble = a.outside(step) }
+        if c.trouble.len() > 0 {
+            words = c.trouble.clone()
+            bad = true
+        } else { words = effect(step, c.done[c.done.len() - 1], true) }
+    } else if step.len() > 0 && a.editing == NONE && ppl.is_reading(step) {
+        // These come first, whatever else there is.
+        let steps: Vec<str> = []
+        for s in a.steps_on() { if ppl.is_reading(s) { steps.push(s.clone()) } }
+        steps.push(step)
+        let c = a.made_by(a.raw, steps, 99)
+        bad = c.trouble.len() > 0
+        words = if bad { "Not enough on its own. ${c.trouble}" } else { "Would read ${count(c.sheet.from.len(), "row")} and ${count(c.sheet.names.len(), "column")}." }
+    } else if step.len() > 0 && a.editing == NONE && a.clean.sheet.names.len() == 0 {
+        words = "The text can't be read yet, so say how to read it first."
+        bad = true
+    }
+    a.send("text", "#foreseen", move words)
+    a.send("@data-state", "#foreseen", if bad { "bad" } else { "ok" })
+}
+
+/// Take the form's words over into the box.
+pub fn App.reword(mut a: App) {
+    let text = a.worded()
+    a.send("value", "#step", text.clone())
+    a.foresee(text)
+}
+
+priv fn App.remember_steps(mut a: App) {
+    let now = a.recipe_text()
+    a.past.push(move now)
+}
+
+priv fn App.stepped(mut a: App) {
+    // A source's steps are saved with the source, and never as the main table's.
+    if a.source > 0 {
+        a.touched = true
+        return
+    }
+    a.restep = true
+    let text = a.recipe_text()
+    a.send("recipe", "", move text)
+}
+
+/// Add a step at the end, or among the first if it says how to read the original.
+priv fn App.add_step(mut a: App, text: str) {
+    let at = a.recipe.len()
+    if ppl.is_reading(text) {
+        at = 0
+        while at < a.recipe.len() && ppl.is_reading(a.recipe[at].text) { at += 1 }
+    }
+    let out: Vec<Stage> = []
+    for i in 0..a.recipe.len() + 1 {
+        if i == at { out.push(Stage { text: text.clone(), on: true }) }
+        if i < a.recipe.len() { out.push(a.recipe[i].clone()) }
+    }
+    a.recipe = move out
+    a.stepped()
+}
+
+/// Something in the workspace was used that changes the steps. The page asks for the text to be read again after this.
+pub fn App.work(mut a: App, act: str, n: u64, value: str) {
+    a.sweep()
+    let many = a.recipe.len()
+    // On one line, whatever was pasted.
+    let text = std.text.replace(value.trim(), "\n", " ")
+    if act == "step-add" {
+        if text.len() == 0 {
+            a.send("text", "#foreseen", "Choose what to do, or type a step.")
+            a.send("@data-state", "#foreseen", "bad")
+            return
+        }
+        let stray = a.outside(text)
+        if stray.len() > 0 {
+            a.send("text", "#foreseen", move stray)
+            a.send("@data-state", "#foreseen", "bad")
+            return
+        }
+        if a.editing < many {
+            a.remember_steps()
+            a.recipe[a.editing].text = text.clone()
+            a.stepped()
+        } else {
+            a.foresee(text)
+            if a.trouble.len() == 0 && !ppl.is_reading(text) {
+                let c = a.clean.clone()
+                c.further_with(text, a.others)
+                if c.trouble.len() > 0 { return }
+            }
+            a.remember_steps()
+            a.add_step(text)
+        }
+        a.editing = NONE
+        a.draft.one = ""
+        a.draft.two = ""
+        a.draft.text = ""
+    } else if act == "step-cure" {
+        let (i, j) = (n / 10, n % 10)
+        if i >= a.concerns.len() || j >= a.concerns[i].cures.len() { return }
+        // A cure can take several steps, and one Undo takes them all back.
+        a.remember_steps()
+        for step in std.text.lines(a.concerns[i].cures[j].1.clone()) { a.add_step(step) }
+    } else if act == "step-spare" {
+        if n >= a.concerns.len() { return }
+        let key = a.concern_key(a.concerns[n])
+        a.spared.push(move key)
+        a.swept = false
+        if a.source == 0 { a.show_data() }
+    } else if act == "step-undo" {
+        if a.past.len() == 0 { return }
+        a.recipe = recipe_of(a.past[a.past.len() - 1])
+        let left = a.past.len() - 1
+        a.past.truncate(left)
+        a.editing = NONE
+        a.stepped()
+    } else if act == "step-clear" {
+        if many == 0 { return }
+        a.remember_steps()
+        a.recipe = []
+        a.editing = NONE
+        a.stepped()
+    } else if n < many {
+        a.remember_steps()
+        if act == "step-on" { a.recipe[n].on = !a.recipe[n].on }
+        let to = if act == "step-up" && n > 0 { n - 1 } else if act == "step-down" && n + 1 < many { n + 1 } else { n }
+        let out: Vec<Stage> = []
+        for i in 0..many {
+            let k = if i == to { n } else if i == n { to } else { i }
+            if act == "step-gone" && i == n { continue }
+            out.push(a.recipe[k].clone())
+        }
+        a.recipe = move out
+        a.editing = NONE
+        a.stepped()
+    }
+}
+
+/// Something in the workspace was used that leaves the steps as they are.
+pub fn App.shape(mut a: App, act: str, n: u64, value: str) {
+    if act == "tool" {
+        a.draft = Draft { tool: std.num.min(n_of(value), APPEND), column: a.draft.column.clone() }
+        if a.draft.tool == MERGE {
+            a.draft.one = "5"
+            a.draft.two = "other"
+        }
+        if a.draft.tool == STACK { a.draft.two = "name, value" }
+        if a.draft.tool == SPREAD {
+            // The names of the new columns are most likely the last words before the values.
+            for i in 0..a.clean.sheet.names.len() {
+                if a.clean.sheet.numbers(i).is_none() { a.draft.choice = i }
+            }
+        }
+        if takes(a.draft.tool) == 2 && a.draft.tool != BLANK { a.draft.column = "" }
+        a.editing = NONE
+        a.show_tool()
+        a.reword()
+    } else if act == "part" {
+        if n == 0 { a.draft.column = value.clone() } else if n == 1 { a.draft.choice = n_of(value) } else if n == 2 { a.draft.one = value.clone() } else { a.draft.two = value.clone() }
+        if n < 2 {
+            a.show_tool()
+            a.show_sheet()
+        }
+        a.reword()
+    } else if act == "column" {
+        if n >= a.clean.sheet.names.len() { return }
+        a.draft.column = a.clean.sheet.names[n].clone()
+        if takes(a.draft.tool) == 0 { a.draft.tool = DERIVE }
+        a.show_tool()
+        a.show_sheet()
+        a.reword()
+    } else if act == "step-edit" {
+        if n >= a.recipe.len() { return }
+        a.editing = if a.editing == n { NONE } else { n }
+        let text = if a.editing == NONE { "" } else { a.recipe[n].text.clone() }
+        a.draft.text = text
+        a.show_recipe()
+        a.show_tool()
+    } else if act == "peek" {
+        a.peek = std.num.min(n_of(value), 3)
+        a.show_sheet()
+    } else if act == "take" {
+        if n == 0 {
+            let csv = if a.source == 0 { a.data.clone() } else { a.clean.sheet.csv() }
+            a.send("file", if a.source == 0 { "cleaned.csv" } else { "${a.others[a.source - 1].name}_cleaned.csv" }, move csv)
+        } else {
+            let text = a.recipe_text()
+            a.send("file", if a.source == 0 { "steps.txt" } else { "${a.others[a.source - 1].name}_steps.txt" }, "$text\n")
+        }
+    }
+}
+
+priv fn n_of(value: str) -> u64 {
+    let x = try { std.num.parse_f64(value)? } catch { std.Malformed { .. } => 0.0 }
+    if x >= 0.0 && x < 1e6 { x.to_u64() } else { 0 }
+}
+
+priv fn icon(act: str, n: u64, label: str, path: str) -> str {
+    "<button type=\"button\" id=\"$act$n\" class=\"icon\" data-act=\"$act\" data-n=\"$n\" aria-label=\"$label\" title=\"$label\"><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"$path\"/></svg></button>"
+}
+
+priv fn App.show_recipe(mut a: App) {
+    let many = a.recipe.len()
+    let html = ""
+    let used: u64 = 0
+    let good = a.clean.done.len()
+    for i in 0..many {
+        let s = a.recipe[i].clone()
+        let state = if !s.on { "off" } else if used < good { "ok" } else if used == good { "bad" } else { "waiting" }
+        let said = if state == "off" { "Off" } else if state == "ok" { effect(s.text, a.clean.done[used], false) } else if state == "bad" { a.trouble.clone() } else { "Waits for the step above" }
+        if s.on { used += 1 }
+        let up = if i > 0 { icon("step-up", i, "Move step ${i + 1} up", "M8 13V3M4 7L8 3L12 7") } else { "" }
+        let down = if i + 1 < many { icon("step-down", i, "Move step ${i + 1} down", "M8 3V13M4 9L8 13L12 9") } else { "" }
+        html.push("<li data-state=\"$state\"><input type=\"checkbox\" id=\"step-on$i\" data-act=\"step-on\" data-n=\"$i\"${if s.on { " checked" } else { "" }} aria-label=\"Use step ${i + 1}\"><div><button type=\"button\" id=\"step-edit$i\" data-act=\"step-edit\" data-n=\"$i\" aria-pressed=\"${a.editing == i}\" title=\"Change this step\"><code>${escape(s.text)}</code></button><p class=\"note\">${escape(said)}</p></div><span>$up$down${icon("step-gone", i, "Remove step ${i + 1}", "M4 4L12 12M12 4L4 12")}</span></li>")
+    }
+    let rows = if a.clean.done.len() > 0 { a.clean.done[0].rows_before } else { a.clean.sheet.from.len() }
+    let top = if a.clean.sheet.names.len() == 0 { if a.raw.trim().len() == 0 { "" } else { "The text can't be read as a table yet." } } else if many == 0 { if a.source == 0 { "No steps yet, so the model gets the original as it is." } else { "No steps yet, so it is joined as it came." } } else { "The original has ${count(rows, "row")} and stays as it is. These run in order each time." }
+    let undo = if a.past.len() == 0 { "" } else { "<button type=\"button\" id=\"undo\" class=\"text\" data-act=\"step-undo\">Undo</button>" }
+    let rest = if many == 0 { "" } else { "<button type=\"button\" class=\"text\" data-act=\"step-clear\">Remove all</button><button type=\"button\" class=\"text\" data-act=\"take\" data-n=\"1\">Download the steps</button>" }
+    a.send("html", "#recipe", "<h2>Steps</h2><p class=\"note\">$top</p><ol class=\"recipe\">$html</ol><p class=\"links\">$undo$rest</p>")
+}
+
+priv fn App.show_worth(mut a: App) {
+    if a.concerns.len() == 0 {
+        a.send("html", "#worth", if a.clean.sheet.names.len() == 0 { "" } else { "<h2>Worth a look</h2><p class=\"note\">Nothing stands out. That covers copies, blanks in disguise, mixed spellings, and numbers or dates kept as text.</p>" })
+        return
+    }
+    let html = ""
+    let names = a.clean.sheet.names.len()
+    let many = a.concerns.len()
+    let shown = if many <= AT_ONCE + 1 { many } else { AT_ONCE }
+    for i in 0..shown {
+        let c = a.concerns[i].clone()
+        let cures = ""
+        for j in 0..c.cures.len() { cures.push("<button type=\"button\" class=\"quiet\" data-act=\"step-cure\" data-n=\"${i * 10 + j}\" title=\"${escape(c.cures[j].1)}\">${escape(c.cures[j].0)}</button>") }
+        let leave = if names == 0 { "" } else { "<button type=\"button\" class=\"text\" data-act=\"step-spare\" data-n=\"$i\">Leave it</button>" }
+        html.push("<li><p>${if c.column < names { "<code>${escape(a.clean.sheet.names[c.column])}</code> " } else { "" }}${escape(c.message)}</p><p class=\"picks\">$cures$leave</p></li>")
+    }
+    let more = if many > shown { "<p class=\"note\">${many - shown} more after these.</p>" } else { "" }
+    a.send("html", "#worth", "<h2>Worth a look</h2><ul class=\"worth\">$html</ul>$more")
+}
+
+/// The form that words a step.
+priv fn App.show_tool(mut a: App) {
+    let d = a.draft
+    let names = a.clean.sheet.names.len()
+    if a.editing != NONE {
+        let text = escape(a.draft.text)
+        return a.send("html", "#tool", "<h2>Change step ${a.editing + 1}</h2>${typed_box(text, "Save the step")}")
+    }
+    if names == 0 {
+        if a.raw.trim().len() == 0 { return a.send("html", "#tool", "") }
+        let text = escape(a.draft.text)
+        return a.send("html", "#tool", "<h2>Say how to read it</h2><p class=\"note\">These can be combined: <code>skip first 2 lines</code>, <code>pad short rows</code>, <code>number repeated names</code>.</p>${typed_box(text, "Add the step")}")
+    }
+    let menu = ""
+    for group in tools() {
+        if a.source > 0 && group.0 == "Other tables" { continue }
+        menu.push("<optgroup label=\"${group.0}\">")
+        for t in group.1 { menu.push(option(t.0, t.1, t.0 == d.tool)) }
+        menu.push("</optgroup>")
+    }
+    let fields = "<label for=\"tool-pick\">What to do</label><select id=\"tool-pick\" data-act=\"tool\">$menu</select>"
+    let how = takes(d.tool)
+    if how > 0 {
+        let picks = if how == 2 { "<option value=\"\">${if d.tool == UNIQUE { "The whole row" } else { "Any column" }}</option>" } else { "<option value=\"\">Choose one</option>" }
+        for i in 0..names {
+            let name = a.clean.sheet.names[i].clone()
+            picks.push("<option${if name == d.column { " selected" } else { "" }}>${escape(name)}</option>")
+        }
+        fields.push("<label for=\"part0\">${if d.tool == SUMMARISE { "Groups" } else if d.tool == SPREAD { "Values" } else if d.tool == JOIN { "By" } else { "Column" }}</label><select id=\"part0\" data-act=\"part\" data-n=\"0\">$picks</select>")
+    }
+    let choices = options(d.tool)
+    if d.tool == SPREAD { for n in a.clean.sheet.names { choices.push(escape(n)) } }
+    if d.tool == JOIN || d.tool == APPEND { for t in a.others { choices.push(escape(t.name)) } }
+    if choices.len() > 0 {
+        let picks = ""
+        for i in 0..choices.len() { picks.push(option(i, choices[i], i == d.choice)) }
+        fields.push("<label for=\"part1\">${if d.tool == KEEP || d.tool == REMOVE { "Test" } else if d.tool == DERIVE { "Make its" } else if d.tool == SUMMARISE { "Take the" } else if d.tool == SPREAD { "One column for each" } else if d.tool == JOIN || d.tool == APPEND { "Table" } else { "How" }}</label><select id=\"part1\" data-act=\"part\" data-n=\"1\">$picks</select>")
+    }
+    let (first, second) = boxes(d.tool, d.choice)
+    if first.len() > 0 { fields.push("<label for=\"part2\">$first</label><input type=\"text\" id=\"part2\" data-act=\"part\" data-n=\"2\" value=\"${escape(d.one)}\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\"${a.known_values()}>") }
+    if second.len() > 0 { fields.push("<label for=\"part3\">$second</label><input type=\"text\" id=\"part3\" data-act=\"part\" data-n=\"3\" value=\"${escape(d.two)}\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\">") }
+    let list = ""
+    if d.tool == FORMULA {
+        list = "<details><summary>Functions</summary><dl>"
+        for f in ppl.formulas() { list.push("<dt><code>${escape(f.0)}</code></dt><dd>${escape(f.1)}</dd>") }
+        list.push("</dl></details>")
+    }
+    let text = escape(a.draft.text)
+    a.send("html", "#tool", "<h2>Add a step</h2><div class=\"fields\">$fields</div><p class=\"note\">${if (d.tool == JOIN || d.tool == APPEND) && a.others.len() == 0 { "Add the other file first, under Sources." } else { tip(d.tool) }}</p>$list${typed_box(text, "Add the step")}${a.value_list()}")
+}
+
+priv fn typed_box(text: str, button: str) -> str {
+    "<label for=\"step\">The step in words <small>You can also type here</small></label><div class=\"typed\"><input type=\"text\" id=\"step\" value=\"$text\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" aria-describedby=\"foreseen\"><button type=\"button\" id=\"add\" class=\"next\" data-act=\"step-add\">$button</button></div><p id=\"foreseen\" class=\"note\" role=\"status\"></p>"
+}
+
+/// The words in the chosen column, to pick from while typing.
+priv fn App.value_list(a: App) -> str {
+    let k = a.sheet_column(a.draft.column)
+    if k == NONE || a.clean.sheet.numbers(k).is_some() { return "" }
+    let seen: Map<str, bool> = Map.new()
+    let out = ""
+    let n: u64 = 0
+    for c in a.clean.sheet.cells[k] {
+        if n >= 60 { break }
+        if c.trim().len() == 0 || seen.get_cloned(c).is_some() { continue }
+        seen.insert(c.clone(), true)
+        n += 1
+        out.push("<option value=\"${escape(c)}\"></option>")
+    }
+    "<datalist id=\"values\">$out</datalist>"
+}
+
+priv fn App.known_values(a: App) -> str {
+    let d = a.draft
+    if d.tool == KEEP || d.tool == REMOVE || d.tool == REPLACE || d.tool == BLANK { " list=\"values\"" } else { "" }
+}
+
+/// The table as the steps leave it, with what the last one changed marked.
+priv fn App.show_sheet(mut a: App) {
+    let s = a.clean.sheet
+    let names = s.names.len()
+    if names == 0 { return a.send("html", "#sheet", "") }
+    let steps = a.steps_on()
+    let good = a.clean.done.len()
+    let step = if good > 0 && a.trouble.len() == 0 { steps[good - 1].clone() } else { "" }
+    // Rows of these are new, so there is nothing to compare them with.
+    let remade = step.len() == 0 || step.starts_with("summari") || step.starts_with("stack") || step.starts_with("spread ") || ppl.is_reading(step)
+    let was: Map<u64, u64> = Map.new()
+    let there: Map<u64, bool> = Map.new()
+    let old: Vec<u64> = Vec.filled<u64>(names, NONE)
+    if !remade {
+        for r in 0..a.last.sheet.from.len() { was.insert(a.last.sheet.from[r], r) }
+        for r in s.from { there.insert(r, true) }
+        for k in 0..names {
+            for j in 0..a.last.sheet.names.len() { if a.last.sheet.names[j] == s.names[k] { old[k] = j } }
+            // A renamed column keeps its place.
+            if old[k] == NONE && step.starts_with("rename") { old[k] = k }
+        }
+    }
+    let head = "<th scope=\"col\">Row</th>"
+    for k in 0..names {
+        let (picture, _, kind) = if k < a.table.columns.len() { portrait(a.table.columns[k]) } else { ("", "", "") }
+        let flagged = false
+        for c in a.concerns { flagged = flagged || c.column == k }
+        let holes = if k < a.table.columns.len() { a.table.columns[k].gaps.len() } else { 0 }
+        head.push("<th scope=\"col\"${if !remade && old[k] == NONE { " class=\"fresh\"" } else { "" }}><button type=\"button\" id=\"column$k\" data-act=\"column\" data-n=\"$k\" aria-pressed=\"${s.names[k] == a.draft.column}\"><b>${escape(s.names[k])}</b><span${if flagged { " data-flag=\"true\"" } else { "" }}>$kind${if holes > 0 { ", $holes blank" } else { "" }}</span>$picture</button></th>")
+    }
+    let body = ""
+    let shown: u64 = 0
+    let found: u64 = 0
+    let source = if a.peek == 2 { a.last.sheet } else { s }
+    for r in 0..source.from.len() {
+        let row = ""
+        let touched = false
+        let holed = false
+        if a.peek == 2 && (remade || there.get_cloned(source.from[r]).is_some()) { continue }
+        // Past the last row that is shown, there is only counting to do.
+        if a.peek == 0 && shown >= SEEN_ROWS { break }
+        let before = if remade || a.peek == 2 { NONE } else if was.get_cloned(source.from[r]) is .Some(x) { x } else { NONE }
+        for k in 0..source.names.len() {
+            let c = source.cells[k][r]
+            let hole = ppl.is_blank(c) && (c.trim().len() == 0 || (k < a.table.columns.len() && a.table.columns[k].numbers.len() > 0))
+            let new = !remade && a.peek != 2 && (old[k] == NONE || (before != NONE && a.last.sheet.cells[old[k]][before] != c))
+            touched = touched || new
+            holed = holed || hole
+            if shown < SEEN_ROWS { row.push("<td${if new || hole { " class=\"${if new { "new" } else { "" }}${if hole { " gap" } else { "" }}\"" } else { "" }}>${if hole { "blank" } else { escape(clipped(c)) }}</td>") }
+        }
+        if (a.peek == 1 && !touched) || (a.peek == 3 && !holed) { continue }
+        found += 1
+        if shown >= SEEN_ROWS { continue }
+        shown += 1
+        body.push("<tr><th scope=\"row\">${source.from[r]}</th>$row</tr>")
+    }
+    if a.peek == 2 {
+        head = "<th scope=\"col\">Row</th>"
+        for n in source.names { head.push("<th scope=\"col\"><b>${escape(n)}</b></th>") }
+    }
+    let total = if a.peek == 0 { s.from.len() } else { found }
+    let picks = ""
+    for (i, name) in [(0u64, "every row"), (1u64, "rows the last step changed"), (2u64, "rows the last step removed"), (3u64, "rows with a blank")] {
+        if (i == 1 || i == 2) && remade { continue }
+        picks.push(option(i, name, i == a.peek))
+    }
+    let words = if total == 0 { "There are none." } else if total > shown { "The first $shown of $total. Row numbers are the original's." } else { "${count(total, "row")}. Row numbers are the original's." }
+    let mark = if remade { "" } else { " The last step's changes are shaded." }
+    a.send("html", "#sheet", "<div class=\"split\"><h2>${if a.trouble.len() > 0 { "The table before the step that stopped" } else if good == 0 { "The original" } else { "The table after ${count(good, "step")}" }}</h2><button type=\"button\" class=\"quiet\" data-act=\"take\" data-n=\"0\">Download it</button></div><p class=\"picks\"><label>Show <select id=\"peek\" data-act=\"peek\">$picks</select></label></p><div class=\"scroll sheet\" tabindex=\"0\" role=\"region\" aria-label=\"The table\"><table><thead><tr>$head</tr></thead><tbody>$body</tbody></table></div><p class=\"note\">$words$mark Press a column to work on it.</p>")
+}
+
+/// Long text would push every other column off the page.
+priv fn clipped(s: str) -> str {
+    if s.len() <= 40 { return s.clone() }
+    let owned = std.bytes.of_str(s)
+    let b = owned.view_of()
+    let end: u64 = 36
+    // Not in the middle of a letter.
+    while end > 0 && b[end] >= 128 && b[end] < 192 { end -= 1 }
+    "${std.text.from_utf8_lossy(b[0..end])}..."
+}
+
+/// Put the whole workspace on the page.
+pub fn App.show_clean(mut a: App) {
+    a.show_sources()
+    a.trade()
+    a.show_bench()
+    a.trade()
+}
+
+priv fn App.show_bench(mut a: App) {
+    a.sweep()
+    if a.draft.column.len() > 0 && a.sheet_column(a.draft.column) == NONE { a.draft.column = "" }
+    if (a.peek == 1 || a.peek == 2) && a.steps_on().len() == 0 { a.peek = 0 }
+    a.show_recipe()
+    a.show_worth()
+    a.show_tool()
+    a.show_sheet()
+    let text = a.draft.text.clone()
+    if text.len() > 0 { a.foresee(text) }
+}

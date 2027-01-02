@@ -1,0 +1,153 @@
+namespace ppl
+
+test "series have the right derivatives" {
+    let two = "r ~ uniform(-1, 1)\ns ~ half_normal(1)\n"
+    for line in [
+        "f[t] ~ random_walk(s)\ny ~ normal(f[t], 1)", "f[t] ~ random_walk(s) noncentered\ny ~ normal(f[t], 1)", "f[t] ~ ar(r, s)\ny ~ normal(f[t], 1)", "f[t] ~ ar(r, s) noncentered\ny ~ normal(f[t], 1)",
+        "F[t, 2] ~ ar(r, s)\ny ~ normal(F[t, 1] + z * F[t, 2], 1)", "F[t, 2] ~ random_walk(s) noncentered\ny ~ normal(F[t, 1] + z * F[t, 2], 1)", "f[5] ~ ar(0.4, s)\ny ~ normal(f[2] + f[5], 1)",
+        "y ~ normal(r * lag(y, 0), s)", "y ~ normal(r * lag(y, s, h), 1)", "u[t] ~ random_walk(s)\nf[t] = cumsum(u)\ny ~ normal(f[t], 1)", "y ~ normal(cumsum(r * z), s)", "y ~ normal(lag(r * z, z), s)",
+    ] {
+        try { let _ = slopes("$two$line")? } catch { Bad { message, line: at, .. } => {
+            let _ = dbg("$line: line $at: $message")
+            assert false
+        } }
+    }
+}
+
+test "looking back and adding up" {
+    // y is 0.3, -0.8, 1.7, 0.6 and h is 1, 2, 1, 2.
+    let cases: Vec<(str, f64)> = [
+        ("sum(lag(y, 9) * [1, 10, 100, 1000])", 9.0 + 3.0 - 80.0 + 1700.0), ("sum(lag(y, 9, h) * [1, 10, 100, 1000])", 9.0 + 90.0 + 30.0 - 800.0), ("sum(lag(y, z, h) * [1, 10, 100, 1000])", 1.1 + 4.0 + 30.0 - 800.0),
+        ("max(cumsum([1, 2, 3]))", 6.0), ("sum(cumsum(y) * [1, 10, 100, 1000])", 0.3 - 5.0 + 120.0 + 1800.0),
+    ]
+    for t in cases {
+        let got = worth(std.text.replace(t.0, "[1, 10, 100, 1000]", "exp((t == 2) * log(10) + (t == 4) * log(100) + (t == 7) * log(1000))"))?
+        if !grand_close(got, t.1, 0.0000000001) { let _ = dbg("${t.0} gave $got") }
+        assert grand_close(got, t.1, 0.0000000001)
+    }
+    // Weeks out of order still add up in order.
+    let m = compile("a[w] ~ normal(0, 1)\nb = cumsum(a)", "w\n3\n1\n2\n")?
+    let out: Vec<f64> = []
+    m.report([100.0, 1.0, 10.0], mut out)
+    assert out[3] == 111.0 && out[4] == 1.0 && out[5] == 11.0
+}
+
+/// Second moments of the reported numbers when only the priors speak.
+priv fn spreads(src: str, csv: str) -> Vec<f64> fails { Bad } {
+    let m = compile(src, csv)?
+    let k = m.labels.len()
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 4, draws: 20000 }) else { return [] }
+    let out: Vec<f64> = Vec.filled<f64>(k * k, 0.0)
+    for t in 0..20000u64 {
+        for i in 0..k {
+            for j in 0..k { out[i * k + j] += r.draws[t * k + i] * r.draws[t * k + j] / 20000.0 }
+        }
+    }
+    out
+}
+
+test "series spread out as they should" {
+    let csv = "w\n1\n2\n3\n4\n"
+    for way in ["", " noncentered"] {
+        let walk = spreads("f[w] ~ random_walk(0.5)$way", csv)?
+        for i in 0..4u64 {
+            for j in 0..4u64 { assert std.f64.abs(walk[i * 4 + j] - 0.25 * std.num.min(i, j).to_f64()) < 0.05 }
+        }
+        let own = spreads("f[w] ~ ar(-0.6, 0.8)$way", csv)?
+        for i in 0..4u64 {
+            for j in 0..4u64 {
+                let gap = if i > j { i - j } else { j - i }
+                assert std.f64.abs(own[i * 4 + j] - std.f64.pow(-0.6, gap.to_f64())) < 0.06
+            }
+        }
+    }
+}
+
+test "blanks at the end are forecast from the past" {
+    let csv = "y\n1\n2\n4\nNA\nNA\n"
+    let m = compile("q ~ normal(0, 1)\ny ~ normal(0.5 * lag(y, 0), 1)", csv)?
+    assert m.labels.len() == 3
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { draws: 20000 }) else { return assert false }
+    let sums: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for t in 0..20000u64 {
+        for j in 0..2u64 {
+            let x = r.draws[3 * t + 1 + j]
+            sums[j] += x / 20000.0
+            sums[2 + j] += x * x / 20000.0
+        }
+    }
+    // Half of 4, then half of that. The second has the first one's doubt on top of its own.
+    assert std.f64.abs(sums[0] - 2.0) < 0.05 && std.f64.abs(sums[1] - 1.0) < 0.05
+    assert std.f64.abs(sums[2] - 4.0 - 1.0) < 0.15 && std.f64.abs(sums[3] - 1.0 - 1.25) < 0.1
+    agrees("a ~ normal(0, 1)\ny ~ normal(a * lag(y, 0), 1)", csv, 3)?
+}
+
+test "mistakes with series are explained" {
+    let csv = "y,g,w\n1,a,1\n,b,2\n3,a,5\n"
+    for t in [
+        ("f ~ random_walk(1)", "needs several names"), ("f[w] ~ ar(1.2, 1)", "between -1 and 1"), ("f[w] ~ ar(0.5)", "and an sd"), ("a ~ normal(0, 1)\ny ~ normal(y, 1)", "lag(y, first)"), ("a ~ normal(0, 1)\ny ~ normal(a * lag(y + 1, 0), 1)", "lag(y, first)"),
+        ("a ~ normal(0, 1)\ny ~ poisson(1 + lag(y, 0))", "over all numbers"), ("a ~ normal(0, 1)\nb = lag(a, 0)", "one value for each row"), ("a ~ normal(0, 1)\nb = cumsum(a)", "one value for each row"), ("f[1] ~ random_walk(1)", "at least two"),
+    ] {
+        let (_, _, message) = complaint(t.0, csv)
+        if !std.text.contains(message, t.1) { let _ = dbg("${t.0}: $message") }
+        assert std.text.contains(message, t.1)
+    }
+    let m = compile("f[w] ~ random_walk(1)", csv)?
+    assert std.text.contains(m.notes[0], "not evenly spaced")
+}
+
+/// Two shops over the same weeks, one after the other and side by side.
+const BLOCKS: str = "week,shop,ads,y\n1,a,1,1\n2,a,0,2\n3,a,0,3\n1,b,10,4\n2,b,0,5\n3,b,20,6\n"
+const MIXED: str = "week,shop,ads,y\n1,a,1,1\n1,b,10,4\n2,a,0,2\n2,b,0,5\n3,a,0,3\n3,b,20,6\n"
+
+priv fn stock(csv: str, line: str) -> Vec<f64> fails { Bad } {
+    let m = compile("a ~ normal(0, 1)\ns = adstock($line)\ny ~ normal(a + s, 1)", csv)?
+    let out: Vec<f64> = []
+    m.report([0.0], mut out)
+    m.graph.v[m.sites[0].args[0]].clone()
+}
+
+test "carryover starts afresh in each group, however the rows are ordered" {
+    assert stock(BLOCKS, "ads, 0.5, shop")? == [1.0, 0.5, 0.25, 10.0, 5.0, 22.5]
+    assert stock(MIXED, "ads, 0.5, shop")? == [1.0, 10.0, 0.5, 5.0, 0.25, 22.5]
+    // Without a group it still runs through every row.
+    assert stock(BLOCKS, "ads, 0.5")? == [1.0, 0.5, 0.25, 10.125, 5.0625, 22.53125]
+    for csv in [BLOCKS, MIXED] {
+        for e in ["adstock(ads, logistic(a), shop)", "adstock(exp(a * y / 9), logistic(b), shop)"] {
+            let m = compile("a ~ normal(0, 1)\nb ~ normal(0, 1)\ny ~ normal($e, 1.5)", csv)?
+            let (up, down, none): (Vec<f64>, Vec<f64>, Vec<f64>) = ([0.0, 0.0], [0.0, 0.0], [0.0, 0.0])
+            let _ = m.graph.gradient([0.3, -0.4], mut up)
+            for i in 0..2u64 {
+                let q: Vec<f64> = [0.3, -0.4]
+                q[i] += 0.00001
+                let high = m.graph.gradient(q, mut none)
+                q[i] -= 0.00002
+                let low = m.graph.gradient(q, mut none)
+                assert grand_close(up[i], (high - low) / 0.00002, 0.00001)
+            }
+        }
+    }
+    try {
+        let _ = compile("a ~ normal(0, 1)\ny ~ normal(a * adstock(ads, 0.5, y), 1)", BLOCKS)?
+        assert false
+    } catch { Bad { message, .. } => { assert message.starts_with("y is different in every row") } }
+}
+
+test "a series that runs into the next one is pointed out" {
+    for csv in [BLOCKS, MIXED] {
+        let m = compile("a ~ normal(0, 1)\ny ~ normal(a * adstock(ads, 0.5) + lag(ads, 0), 1)", csv)?
+        assert m.leaks.len() == 2 && m.leaks[0].fix == "adstock(ads, 0.5, shop)" && m.leaks[1].fix == "lag(ads, 0, shop)"
+        assert m.leaks[0].line == 2 && m.leaks[0].col == 16 && m.leaks[0].end == 33
+        assert compile("a ~ normal(0, 1)\ny ~ normal(a * adstock(ads, 0.5, shop) + lag(ads, 0, shop), 1)", csv)?.leaks.len() == 0
+    }
+    // One series, whatever else is in it: a season that comes back, a year, a kind of week.
+    for csv in [
+        "week,month,ads,y\n1,1,3,1\n2,2,4,2\n3,3,5,3\n4,1,6,4\n5,2,7,5\n6,3,8,6\n",
+        "year,week,ads,y\n2023,1,3,1\n2023,2,4,2\n2023,3,5,3\n2024,1,6,4\n2024,2,7,5\n2024,3,8,6\n",
+        "day,holiday,ads,y\n2024-01-01,yes,3,1\n2024-01-02,no,4,2\n2024-01-03,no,5,3\n2024-01-04,yes,6,4\n",
+        "ads,y\n1,2\n3,4\n5,6\n",
+    ] {
+        let m = compile("a ~ normal(0, 1)\ny ~ normal(a * adstock(ads, 0.5), 1)", csv)?
+        assert m.leaks.len() == 0
+    }
+}

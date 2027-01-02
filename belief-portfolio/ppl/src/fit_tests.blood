@@ -1,0 +1,242 @@
+namespace ppl
+
+priv fn fit(src: str, csv: str, target: f64) -> (Vec<ppl.diagnose.Summary>, u64) fails { Bad } {
+    let out: Vec<ppl.diagnose.Summary> = []
+    let divergences: u64 = 0
+    let all: Vec<Vec<f64>> = []
+    let width: u64 = 0
+    for c in 1..=4 {
+        let m = compile(src, csv)?
+        width = m.labels.len()
+        if ppl.nuts.run(mut m, ppl.nuts.Settings { seed: c, target }) is .Some(r) {
+            divergences += r.divergences
+            all.push(r.draws.clone())
+        }
+    }
+    for j in 0..width {
+        let xs: Vec<f64> = []
+        for d in all {
+            for t in 0..d.len() / width { xs.push(d[t * width + j]) }
+        }
+        out.push(ppl.diagnose.summarize(xs, 4))
+    }
+    (out, divergences)
+}
+
+/// Within four standard errors, given the effective number of draws.
+priv fn near(s: ppl.diagnose.Summary, want: f64) -> bool { std.f64.abs(s.mean - want) < 4.0 * s.sd / std.f64.sqrt(s.bulk) }
+
+test "a normal mean matches its exact posterior" {
+    // Prior precision 1/4, data precision 5/9: mean (12/9) / (1/4 + 5/9), variance 1 / (1/4 + 5/9).
+    let (s, divergences) = fit("mu ~ normal(0, 2)\ny ~ normal(mu, 3)\n", "y\n1\n2\n3\n2\n4\n", 0.8)?
+    let v = 1.0 / (0.25 + 5.0 / 9.0)
+    assert near(s[0], 12.0 / 9.0 * v)
+    assert std.f64.abs(s[0].sd / std.f64.sqrt(v) - 1.0) < 0.05
+    assert s[0].rhat < 1.01
+    assert divergences == 0
+}
+
+test "priors alone come back with their own moments, so every transform carries its volume" {
+    let cases: Vec<(str, f64)> = [
+        ("x ~ half_normal(2)", 1.5957691216057308), ("x ~ exponential(0.5)", 2.0), ("x ~ gamma(3, 2)", 1.5), ("x ~ inv_gamma(5, 8)", 2.0),
+        ("x ~ beta(2, 5)", 0.2857142857142857), ("x ~ uniform(-1, 5)", 2.0), ("x ~ lognormal(0, 0.5)", 1.1331484530668263), ("x ~ laplace(1, 2)", 1.0),
+    ]
+    for t in cases {
+        let (s, _) = fit(t.0, "", 0.9)?
+        assert near(s[0], t.1)
+        assert s[0].rhat < 1.01
+    }
+}
+
+test "a centered funnel is reported and a noncentered one is not" {
+    let head = "v ~ normal(0, 3)\ns = exp(v / 2)\n"
+    let csv = "g\na\nb\nc\nd\ne\nf\n"
+    let (_, bad) = fit("${head}x[g] ~ normal(0, s)\n", csv, 0.8)?
+    assert bad > 0
+    let (s, good) = fit("${head}x[g] ~ normal(0, s) noncentered\n", csv, 0.8)?
+    assert good == 0
+    assert near(s[0], 0.0)
+    assert std.f64.abs(s[0].sd / 3.0 - 1.0) < 0.06
+}
+
+test "the same seed gives the same draws" {
+    let a = compile("x ~ normal(0, 1)", "")?
+    let b = compile("x ~ normal(0, 1)", "")?
+    let s = ppl.nuts.Settings { seed: 5, warmup: 50, draws: 50 }
+    let .Some(p) = ppl.nuts.run(mut a, s.clone()) else { return }
+    let .Some(q) = ppl.nuts.run(mut b, s.clone()) else { return }
+    assert p.draws == q.draws
+}
+
+test "a model with nowhere to start says so" {
+    let m = compile("a ~ normal(0, 1)\nb = log(-exp(a))\ny ~ normal(b, 1)\n", "y\n1\n2\n")?
+    let r = ppl.nuts.run(mut m, ppl.nuts.Settings {})
+    assert r.is_none()
+}
+
+priv fn complaint(src: str, csv: str) -> (u64, u64, str) {
+    try {
+        let _ = compile(src, csv)?
+        (0, 0, "")
+    } catch { Bad { line, col, message, .. } => (line, col, message) }
+}
+
+test "mistakes are located and explained" {
+    let csv = "y,x,g\n1,2,a\n2,3,b\n"
+    for t in [
+        ("a ~ normal(0, 1)\ny ~ normal(b, 1)", 2u64, 12u64, "b isn't defined yet"),
+        ("a ~ norml(0, 1)", 1, 5, "norml isn't a distribution"),
+        ("a ~ normal(0)", 1, 13, "Not enough arguments. Write normal(mean, sd)."),
+        ("a ~ normal(0, 1, 2)", 1, 18, "Too many arguments"),
+        ("a ~ normal(0, -1)", 1, 15, "above zero"),
+        ("a ~ normal(0, 1) b", 1, 18, "Expected a new line"),
+        ("a ~ normal(0, 1)\na ~ normal(0, 1)", 2, 1, "already has a prior"),
+        ("a ~ point(2)", 1, 5, "only works in a mixture"),
+        ("t[g] ~ normal(0, 1)\ny ~ normal(t, 1)", 2, 12, "name[column]"),
+        ("t[g] ~ normal(0, 1)\nz = t * x", 2, 7, "name[column]"),
+        ("t[h] ~ normal(0, 1)", 1, 3, "isn't a column"),
+        ("a ~ normal(0, 1)\ny ~ bernoulli_logit(a)", 2, 1, "data row 2"),
+        ("a ~ normal(g, 1)", 1, 12, "isn't all numbers"),
+        ("a ~ normal(0, 1)\nz = a * log(x - 2)", 2, 9, "data row 1"),
+        ("a ~ normal(0, 1)\nb = a $", 2, 7, "doesn't mean anything"),
+        ("a ~ uniform(2, 1)", 1, 5, "low to be below high"),
+        ("", 1, 1, "nothing to fit"),
+    ] {
+        let (line, col, message) = complaint(t.0, csv)
+        assert std.text.contains(message, t.3)
+        assert line == t.1
+        assert col == t.2
+    }
+    for t in [("a,b\n1\n", 2u64, "This row has 1 values"), ("a,a\n1,2\n", 1, "Two columns"), ("a\n", 1, "no rows")] {
+        let (line, _, message) = complaint("m ~ normal(0, 1)", t.0)
+        assert std.text.contains(message, t.2)
+        assert line == t.1
+    }
+}
+
+/// Glue random pieces of the language together. Whatever comes out must compile or complain.
+test "no input can trap the compiler" (seed: u64, mut tape: std.Tape) {
+    let words = [
+        "a", "b", "y", "x", "g", "t", "[g]", "[", "]", "(", ")", "~", "=", "+", "-", "*", "/", "^", ",", "\n", " ", "0", "1", "2.5", "1e9", ".", "#", "normal(0, 1)",
+        "beta(1, 1)", "uniform(0, 1)", "a ~ normal(0, 1)\n", "t[g] ~ normal(0, 1)\n", "y ~ ", "exp(", "sd(", "max(", "adstock(x, 0.5)", "noncentered", "poisson(", "(a, b) ~ multi_normal(", "(t[g], u[g]) ~ multi_normal(0, 1, lkj(2))\n", "(y, x) ~ multi_normal(0, 1, lkj(2))\n", "(0, 1)", "lkj(2)", "\u{e9}", "1e999",
+        "@", "<", ">=", "==", "[2]", "[3, 3]", "[g, 2]", "[y, x]", "[1, 2]", "[[1, 0.5], [0.5, 2]]", "S", "p", "z", "if(", "transpose(", "inverse(", "solve(", "cholesky(", "logdet(", "diag(", "diagonal(", "softmax(", "identity(2)",
+        "p[2] ~ dirichlet(1)\n", "S[2, 2] ~ inv_wishart(4, identity(2))\n", "C[2, 2] ~ lkj(2)\n", "z ~ bernoulli(0.5)\n", "z[g] ~ categorical(p)\n", "k ~ uniform_int(1, 2)\n", "a[2] ~ multi_normal(0, S)\n", "[y, x] ~ multi_normal(", "[y, x] ~ multinomial(p)\n",
+        "f[x] ~ gp(exp_quad(1, 2) + ", "f[x] ~ fast_gp(1, 2)\n", "mixture(p, normal(0, 1), ", "point(0)", "categorical(", "multi_student_t(", "periodic(1, 1, 7)", "y ~ multi_normal(0, kernel(x, exp_quad(1, 1) + white(1)))\n", "kernel(x, ", "white(1)", "censored(", "truncated(", "normal(a, 1), 0, inf)", "-inf", "c[2] ~ ordered(normal(0, 1))\n", "ordered_logistic(a, c)", "weibull(1, 2)", "logistic(0, 1)", "censored(poisson(2), 0, 3)", "f[x] ~ random_walk(1)\n", "f[g] ~ ar(0.5, 1) noncentered\n", "random_walk(", "ar(", "lag(y, 0)", "lag(x, 0, g)", "cumsum(", "f(x, k) = x + k\n", "f(", "f(x) = f(x)\n", "scan(f, 0, y)", "ode(f, [1, 0], x)", "do(x = 1, ", "do(", "log_density(y * a)\n", " summed\n", "b[g] ~ guided(normal(0, 1), y ~ poisson_log(x))\n", "guided(", "y ~ normal(lag(y, 0), 1)\n",
+        "k ~ categorical([0.2, 0.3, 0.4, 0.1])\n", "k[g] ~ categorical([0.2, 0.3, 0.4, 0.1])\n", "m = [0, 2, 4, 6]\n", "m[k]", "m[k[g]]", "y ~ normal(m[k], 1)\n",
+    ]
+    let src = ""
+    for i in tape.bytes(40) { src.push(words[i.to_u64() % words.len()]) }
+    let csv = if src.len() % 3 == 0 { tape.utf8(40) } else if src.len() % 3 == 1 { "y,x,g\n1,,a\n,3,b\n2,2,\n4,1,a\n" } else { "y,x,g\n1,2,a\n2,3,b\n" }
+    // The full list of mistakes is empty exactly when the model compiles, and every mark is on the page.
+    let r = ppl.review(src, csv)
+    let clean = try {
+        let _ = compile(src, csv)?
+        true
+    } catch { Bad { .. } => false }
+    if clean { assert r.flaws.len() == 0 }
+    for f in r.flaws { assert f.line >= 1 && f.col >= 1 && f.end > f.col && f.message.len() > 0 }
+    try {
+        let m = compile(src, csv)?
+        let grad = Vec.filled<f64>(m.graph.size, 0.0)
+        let q = Vec.filled<f64>(m.graph.size, 0.1)
+        let _ = m.graph.gradient(q, mut grad)
+        let out: Vec<f64> = []
+        m.report(q, mut out)
+        assert out.len() == m.labels.len()
+        let r = ppl.nuts.Rng.new(seed)
+        let sets: Vec<Vec<f64>> = []
+        m.simulate(mut r, mut sets)
+        assert sets.len() == m.observed
+    } catch { Bad { message, .. } => { assert message.len() > 0 } }
+}
+
+/// Mean and sd of the first quantity when only the priors speak.
+priv fn prior_of(src: str, csv: str) -> (f64, f64) fails { Bad } {
+    let m = compile_prior(src, csv)?
+    let width = m.labels.len()
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 5, draws: 4000 }) else { return (std.f64.NAN, 0.0) }
+    let xs: Vec<f64> = []
+    let i: u64 = 0
+    while i < r.draws.len() {
+        xs.push(r.draws[i])
+        i += width
+    }
+    let s = ppl.diagnose.summarize(xs, 1)
+    (s.mean, s.sd)
+}
+
+test "the priors can be sampled without the data" {
+    let csv = "y,x,g\n100,101,a\n102,,a\n98,99,b\n101,103,b\n"
+    let start = "mu ~ normal(5, 2)\n"
+    for line in [
+        "y ~ normal(mu, 1)",
+        "y ~ mixture([0.5, 0.5], normal(mu, 1), normal(0, 1))",
+        "x ~ normal(mu, 1)\ny ~ normal(x, 1)",
+        "(y, x) ~ multi_normal((mu, mu), (1, 1), lkj(2))",
+        "z = y / 100\n[y, z] ~ multi_normal([mu, 0], [[1, 0], [0, 1]])",
+        "[y] ~ normal(mu, 1)",
+        "y ~ multi_normal(mu, kernel(y, exp_quad(1, 1) + white(1)))",
+    ] {
+        // A line the language does not take says nothing here.
+        try {
+            let (mean, sd) = prior_of("$start$line", csv)?
+            assert std.f64.abs(mean - 5.0) < 0.25
+            assert std.f64.abs(sd - 2.0) < 0.25
+        } catch { Bad { message, .. } => { assert line.starts_with("[y] ~") || line.starts_with("z = ") } }
+    }
+}
+
+test "every diverging draw is marked" {
+    let m = compile("v ~ normal(0, 3)\ns = exp(v / 2)\nx[g] ~ normal(0, s)", "g\na\nb\nc\nd\ne\n")?
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 7919 }) else { return }
+    assert r.divergences > 0
+    assert r.lost.len() == r.divergences
+    for t in r.lost { assert t < 1000.0 }
+}
+
+test "steps that adapt reach all of a funnel" {
+    // Every group is shrunk by the same spread, so v must come back as normal(0, 3).
+    let all: Vec<f64> = []
+    let divergences: u64 = 0
+    for c in 1..=8 {
+        let m = compile("v ~ normal(0, 3)\nx[g] ~ normal(0, exp(v / 2))\n", "g\na\nb\nc\nd\ne\n")?
+        let width = m.labels.len()
+        let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: c, warmup: 1000, draws: 8000, local: true }) else { return assert false }
+        divergences += r.divergences
+        for t in 0..8000u64 { all.push(r.draws[t * width]) }
+    }
+    let s = ppl.diagnose.summarize(all, 8)
+    assert divergences < 5
+    assert s.rhat < 1.05
+    assert std.f64.abs(s.mean) < 0.5
+    assert std.f64.abs(s.sd / 3.0 - 1.0) < 0.12
+    // One draw in a hundred of a normal(0, 3) lies below -6.98.
+    let deep: f64 = 0.0
+    for v in all { deep += if v < -6.98 { 1.0 } else { 0.0 } }
+    let part = deep / all.len().to_f64()
+    assert part > 0.004 && part < 0.02
+}
+
+test "steps that adapt get the centred eight schools right" {
+    let all: Vec<f64> = []
+    let csv = "school,effect,error\nA,28,15\nB,8,10\nC,-3,16\nD,7,11\nE,-1,9\nF,1,11\nG,18,10\nH,12,18\n"
+    for c in 1..=8 {
+        let m = compile("mu ~ normal(0, 5)\ntau ~ half_cauchy(5)\ntheta[school] ~ normal(mu, tau)\neffect ~ normal(theta[school], error)\n", csv)?
+        let width = m.labels.len()
+        let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: c, warmup: 1000, draws: 8000, local: true }) else { return assert false }
+        for t in 0..8000u64 { all.push(r.draws[t * width + 1]) }
+    }
+    // By numerical integration, with mu and theta integrated out by hand.
+    let s = ppl.diagnose.summarize(all, 8)
+    assert near(s, 3.5977)
+    assert std.f64.abs(s.sd / 3.22 - 1.0) < 0.1
+}
+
+test "steps that adapt give the same answers as steps of one size" {
+    let m = compile("mu ~ normal(0, 2)\ny ~ normal(mu, 3)\n", "y\n1\n2\n3\n2\n4\n")?
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 3, draws: 20000, local: true }) else { return assert false }
+    let s = ppl.diagnose.summarize(r.draws, 1)
+    let v = 1.0 / (0.25 + 5.0 / 9.0)
+    assert near(s, 12.0 / 9.0 * v)
+    assert std.f64.abs(s.sd / std.f64.sqrt(v) - 1.0) < 0.04
+}

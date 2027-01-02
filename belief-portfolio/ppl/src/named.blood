@@ -1,0 +1,12 @@
+namespace ppl
+
+/// The name each reported quantity has in the model, and the node that holds it.
+pub fn Model.named(m: Model) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let at: u64 = 0
+    for id in m.nodes {
+        out.push((std.text.split(m.labels[at], "[")[0].clone(), id))
+        at += m.graph.len(id)
+    }
+    out
+}

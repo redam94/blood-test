@@ -1,0 +1,211 @@
+namespace ppl
+
+priv fn lang_probe(src: str, csv: str, q: [f64]) -> (f64, Vec<f64>, Vec<f64>) fails { Bad } {
+    let m = compile(src, csv)?
+    assert m.graph.size == q.len()
+    let grad = Vec.filled<f64>(q.len(), 0.0)
+    let lp = m.graph.gradient(q, mut grad)
+    let out: Vec<f64> = []
+    m.report(q, mut out)
+    (lp, grad, out)
+}
+
+priv fn lang_close(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 0.000000001 * (1.0 + std.f64.abs(b)) }
+
+priv fn lang_lnorm(y: f64, m: f64, s: f64) -> f64 { -0.9189385332046727 - std.f64.ln(s) - 0.5 * (y - m) * (y - m) / (s * s) }
+
+/// Same log density, gradient and reports up to a constant in lp.
+priv fn lang_same(a: str, b: str, csv: str, shift: f64, n: u64) fails { Bad } {
+    for k in 0..3 {
+        let q: Vec<f64> = []
+        for i in 0..n { q.push(std.f64.sin((k * 7 + i * 3 + 1).to_f64())) }
+        let (la, ga, _) = lang_probe(a, csv, q)?
+        let (lb, gb, _) = lang_probe(b, csv, q)?
+        assert lang_close(la + shift, lb)
+        for i in 0..n { assert lang_close(ga[i], gb[i]) }
+    }
+}
+
+test "precedence" {
+    // a = 1.7
+    let cases: Vec<(str, f64)> = [
+        ("-a^2", -2.89), ("2^3^a", std.f64.pow(2.0, std.f64.pow(3.0, 1.7))), ("a^2^3", std.f64.pow(1.7, 8.0)), ("(a^2)^3", std.f64.pow(1.7, 6.0)),
+        ("a - 2 - 3", -3.3), ("10 - a - 3", 5.3), ("10 - (a - 3)", 11.3), ("a / 2 * 3", 2.55), ("3 / a * 2", 6.0 / 1.7), ("3 / a / 2", 1.5 / 1.7), ("3 / (a * 2)", 1.5 / 1.7),
+        ("2^-a", std.f64.pow(2.0, -1.7)), ("a^-1", 1.0 / 1.7), ("a^-2", 1.0 / 2.89), ("-a^-2", -1.0 / 2.89), ("0 - a", -1.7), ("1 / a", 1.0 / 1.7), ("a^0", 1.0), ("a - -a", 3.4), ("--a", 1.7), ("-a * -a", 2.89),
+        ("2 * a^2", 5.78), ("a * 2^2", 6.8), ("-a - a", -3.4), ("a + 2 * 3", 7.7), ("a * 1 - 0 + 0 * a", 1.7), ("0 + a", 1.7), ("1 * a / 1", 1.7), ("a^1", 1.7), ("a - 0 - a", 0.0), ("a - (0 - a)", 3.4),
+        ("a * -2^2", -6.8), ("a + -2^2", -2.3), ("a - 2^2 * 2 / 4 - 1", -1.3), ("exp(a)^2", std.f64.exp(3.4)), ("-exp(a)", -std.f64.exp(1.7)), ("1^a", 1.0), ("a / a", 1.0), ("a * a * a", 4.913),
+        ("sum(a)", 1.7), ("a\n  ", 1.7), ("a -\n 2", -0.3), ("(a\n - 2)", -0.3), ("2.5e-1 * a", 0.425), (".5 * a", 0.85), ("a^2 # c - 1", 2.89), ("square(a) - a^2", 0.0), ("log1p(a) - log(1 + a)", 0.0)
+    ]
+    for t in cases {
+        let (_, _, out) = lang_probe("a ~ normal(0, 1)\nz = ${t.0}\n", "", [1.7])?
+        assert lang_close(out[1], t.1)
+    }
+}
+
+test "constant folding agrees with parameters" {
+    // constants only: value is read back through a + (expr)
+    let cases: Vec<(str, f64)> = [("-2^2", -4.0), ("2^3^2", 512.0), ("7 - 2 - 1", 4.0), ("8 / 4 * 2", 4.0), ("2^-1", 0.5), ("1 - 1 - 1", -1.0), ("0 - 1", -1.0), ("1 / 2 / 2", 0.25), ("-1^2", -1.0), ("(-1)^2", 1.0), ("0^2", 0.0), ("2^0", 1.0)]
+    for t in cases {
+        let (_, _, out) = lang_probe("a ~ normal(0, 1)\nz = a + (${t.0})\n", "", [0.5])?
+        assert lang_close(out[1], 0.5 + t.1)
+    }
+}
+
+test "one row columns act like many rows" {
+    let ops = ["+", "-", "*", "/", "^"]
+    for op in ops {
+        for x in ["0", "1", "2", "3.5"] {
+            for form in ["a L x", "x L a", "(a * x) L 2", "x L x + a", "a L 1 + x", "x L 1 + a", "x L 2 + a", "0 L x + a", "1 L x + a"] {
+                let e = std.text.replace(form, "L", op)
+                let src = "a ~ normal(0, 1)\ny ~ normal($e, 1.5)\n"
+                // Two copies of a row must score exactly prior + 2 * likelihood, with the scalar literal version agreeing.
+                let lit = std.text.replace(e, "x", x)
+                let bad = false
+                try {
+                    let q: Vec<f64> = [0.8]
+                    let (p0, g0, _) = lang_probe("a ~ normal(0, 1)\n", "", q)?
+                    let (l1, g1, _) = lang_probe(src, "y,x\n0.7,$x\n", q)?
+                    let (l2, g2, _) = lang_probe(src, "y,x\n0.7,$x\n0.7,$x\n", q)?
+                    let (l3, g3, _) = lang_probe("a ~ normal(0, 1)\ny ~ normal($lit, 1.5)\n", "y,x\n0.7,$x\n", q)?
+                    if std.f64.is_finite(l1) || std.f64.is_finite(l2) {
+                        if !(lang_close(l2 - p0, 2.0 * (l1 - p0)) && lang_close(l1, l3) && lang_close(g2[0] - g0[0], 2.0 * (g1[0] - g0[0])) && lang_close(g1[0], g3[0])) { bad = true }
+                    }
+                } catch { Bad { .. } => {} }
+                if bad { let _ = dbg("$e with x=$x") }
+                assert !bad
+            }
+        }
+    }
+}
+
+test "group indexing" {
+    let csv = "g,h,y,x\nb,2,1,0.5\na,1,2,-1\nb,1,4,2\nc,2,8,0.3\nb,3,16,1\n"
+    let m = compile("t[g] ~ normal(0, 2)\nu[h] ~ normal(1, 3)\ny ~ normal(t[g] * x + u[h], 1.5)\n", csv)?
+    assert m.labels == ["t[b]", "t[a]", "t[c]", "u[2]", "u[1]", "u[3]"]
+    let q: Vec<f64> = [0.1, -0.4, 0.9, 1.3, -2.0, 0.6]
+    let grad = Vec.filled<f64>(6, 0.0)
+    let lp = m.graph.gradient(q, mut grad)
+    let want: f64 = 0.0
+    for i in 0..3 { want += lang_lnorm(q[i], 0.0, 2.0) + lang_lnorm(q[3 + i], 1.0, 3.0) }
+    let gi: Vec<u64> = [0, 1, 0, 2, 0]
+    let hi: Vec<u64> = [3, 4, 4, 3, 5]
+    let y: Vec<f64> = [1.0, 2.0, 4.0, 8.0, 16.0]
+    let x: Vec<f64> = [0.5, -1.0, 2.0, 0.3, 1.0]
+    for i in 0..5 { want += lang_lnorm(y[i], q[gi[i]] * x[i] + q[hi[i]], 1.5) }
+    assert lang_close(lp, want)
+    // group scale, group mean and scale depending on another group vector
+    let (l, _, _) = lang_probe("s[g] ~ half_normal(1)\nt[g] ~ normal(s[g], s[g])\ny ~ normal(t[g], s[g])\n", csv, [0.1, 0.2, 0.3, 1.0, 2.0, 3.0])?
+    let w: f64 = 0.0
+    for i in 0..3 {
+        let z = (i + 1).to_f64() / 10.0
+        let s = std.f64.exp(z)
+        w += lang_lnorm(s, 0.0, 1.0) + 0.6931471805599453 + z + lang_lnorm((i + 1).to_f64(), s, s)
+    }
+    for i in 0..5 {
+        let s = std.f64.exp((gi[i] + 1).to_f64() / 10.0)
+        w += lang_lnorm(y[i], (gi[i] + 1).to_f64(), s)
+    }
+    assert lang_close(l, w)
+}
+
+test "observed expressions" {
+    let csv = "y,x\n1,0.5\n2,-1\n4,2\n"
+    let head = "m ~ normal(0, 2)\ns ~ half_normal(1)\n"
+    lang_same("${head}y - x ~ normal(m, s)\n", "${head}y ~ normal(m + x, s)\n", csv, 0.0, 2)?
+    lang_same("${head}log(y) ~ normal(m, s)\n", "${head}y ~ lognormal(m, s)\n", csv, -std.f64.ln(8.0), 2)?
+    lang_same("${head}-y ~ normal(-m, s)\n", "${head}y ~ normal(m, s)\n", csv, 0.0, 2)?
+    lang_same("${head}mean(y) ~ normal(m, s)\n", "${head}7 / 3 ~ normal(m, s)\n", csv, 0.0, 2)?
+}
+
+test "noncentered equals centered plus its volume" {
+    let csv = "g,y\nb,1\na,2\nb,4\n"
+    for t in [("m", "s"), ("0", "s"), ("m", "1"), ("0", "1"), ("m", "2"), ("3", "2 * s"), ("m", "s * s")] {
+        let head = "m ~ normal(0, 2)\ns ~ half_normal(1)\n"
+        let q: Vec<f64> = [0.4, -0.3, 0.7, -1.1]
+        let s = std.f64.exp(-0.3)
+        let mu: f64 = if t.0 == "m" { 0.4 } else if t.0 == "3" { 3.0 } else { 0.0 }
+        let sd = if t.1 == "s" { s } else if t.1 == "1" { 1.0 } else if t.1 == "2" { 2.0 } else if t.1 == "2 * s" { 2.0 * s } else { s * s }
+        let (a, _, ra) = lang_probe("${head}t[g] ~ normal(${t.0}, ${t.1}) noncentered\ny ~ normal(t[g], s)\n", csv, q)?
+        let (b, _, rb) = lang_probe("${head}t[g] ~ normal(${t.0}, ${t.1})\ny ~ normal(t[g], s)\n", csv, [0.4, -0.3, mu + sd * 0.7, mu - sd * 1.1])?
+        assert lang_close(a, b + 2.0 * std.f64.ln(sd))
+        for i in 0..4 { assert lang_close(ra[i], rb[i]) }
+    }
+    // scalar
+    let (a, _, r) = lang_probe("t ~ normal(2, 3) noncentered\ny ~ normal(t, 1)\n", csv, [0.5])?
+    assert lang_close(r[0], 3.5)
+    assert lang_close(a, lang_lnorm(0.5, 0.0, 1.0) + lang_lnorm(1.0, 3.5, 1.0) + lang_lnorm(2.0, 3.5, 1.0) + lang_lnorm(4.0, 3.5, 1.0))
+}
+
+test "uniform bounds" {
+    let cases: Vec<(str, str, f64, f64)> = [("-3", "-1", -3.0, -1.0), ("0", "1", 0.0, 1.0), ("-2^2", "2 + 1", -4.0, 3.0), ("max(x) - 9", "sum(x)", -7.0, 1.5), ("1", "2", 1.0, 2.0)]
+    for t in cases {
+        let (lp, g, r) = lang_probe("u[g] ~ uniform(${t.0}, ${t.1})\n", "g,x\na,0.5\nb,-1\nc,2\n", [0.3, -2.0, 0.0])?
+        let want: f64 = 0.0
+        for i in 0..3 {
+            let zs: Vec<f64> = [0.3, -2.0, 0.0]
+            let z = zs[i]
+            let u = 1.0 / (1.0 + std.f64.exp(-z))
+            want += std.f64.ln(u * (1.0 - u))
+            assert lang_close(r[i], t.2 + (t.3 - t.2) * u)
+            assert lang_close(g[i], 1.0 - 2.0 * u)
+        }
+        assert lang_close(lp, want)
+    }
+}
+
+test "same name twice in one density" {
+    let csv = "y,x\n1,0.5\n2,-1\n4,2\n"
+    for t in ["y ~ normal(s, s)", "y ~ normal(s * x, s)", "y ~ student_t(s, s, s)", "y ~ gamma(s, s)", "y ~ lognormal(s, s)", "y ~ neg_binomial(s, s)", "y ~ inv_gamma(s, s)", "y ~ cauchy(s, s)", "y ~ laplace(s + x, s)", "y ~ normal(s * s / s^2 * s, s)", "t ~ normal(s, s)\ny ~ normal(t, t^2)", "t ~ gamma(s, s)\ny ~ normal(t * x + t, t)"] {
+        let src = "s ~ half_normal(1)\n${t}\n"
+        let n = compile(src, csv)?.graph.size
+        let q = Vec.filled<f64>(n, 0.35)
+        let (_, g, _) = lang_probe(src, csv, q)?
+        for i in 0..n {
+            let up = q.clone()
+            let dn = q.clone()
+            up[i] += 0.00001
+            dn[i] -= 0.00001
+            let (a, _, _) = lang_probe(src, csv, up)?
+            let (b, _, _) = lang_probe(src, csv, dn)?
+            assert std.f64.abs((a - b) / 0.00002 - g[i]) < 0.00001 * (1.0 + std.f64.abs(g[i]))
+        }
+    }
+    let s = std.f64.exp(0.35)
+    let (lp, _, _) = lang_probe("s ~ half_normal(1)\ny ~ normal(s, s)\n", csv, [0.35])?
+    assert lang_close(lp, lang_lnorm(s, 0.0, 1.0) + 0.6931471805599453 + 0.35 + lang_lnorm(1.0, s, s) + lang_lnorm(2.0, s, s) + lang_lnorm(4.0, s, s))
+}
+
+test "shared subexpressions" {
+    let csv = "y,x\n1,0.5\n2,-1\n4,2\n"
+    let head = "a ~ normal(0, 1)\nb ~ normal(0, 1)\n"
+    lang_same("${head}y ~ normal(a * x + a * x, exp(a) + exp(a))\n", "${head}y ~ normal(2 * a * x, 2 * exp(a))\n", csv, 0.0, 2)?
+    lang_same("${head}y ~ normal(a - b, 1)\ny ~ normal(b - a, 1)\n", "${head}c = a - b\ny ~ normal(c, 1)\ny ~ normal(-1 * c, 1)\n", csv, 0.0, 2)?
+    lang_same("${head}y ~ normal(a / exp(b) + exp(b) / exp(a), 1)\n", "${head}y ~ normal(a * exp(-b) + exp(b - a), 1)\n", csv, 0.0, 2)?
+    lang_same("${head}y ~ normal(exp(a)^exp(b) + exp(b)^exp(a), 1)\n", "${head}y ~ normal(exp(a * exp(b)) + exp(b * exp(a)), 1)\n", csv, 0.0, 2)?
+}
+
+test "one group and equal partitions" {
+    let one = "g,y\na,1\na,2\na,4\n"
+    lang_same("t[g] ~ normal(0, 1)\ny ~ normal(t[g], 2)\n", "t ~ normal(0, 1)\ny ~ normal(t, 2)\n", one, 0.0, 1)?
+    lang_same("m ~ normal(0,1)\nt[g] ~ normal(m, 1)\ny ~ normal(t[g] * 2 + m, exp(t[g]))\n", "m ~ normal(0,1)\nt ~ normal(m, 1)\ny ~ normal(t * 2 + m, exp(t))\n", one, 0.0, 2)?
+    let row = "g,y,x\na,1,1\n"
+    lang_same("t[g] ~ normal(0, 1)\ny ~ normal(t[g] * x, 2)\n", "t ~ normal(0, 1)\ny ~ normal(t, 2)\n", row, 0.0, 1)?
+    let two = "g,h,y\na,x,1\nb,y,2\na,x,4\n"
+    lang_same("t[g] ~ normal(0, 1)\nu[h] ~ normal(0, 1)\ny ~ normal(t[g] - u[h], 2)\n", "t[g] ~ normal(0, 1)\nu[g] ~ normal(0, 1)\ny ~ normal(t[g] - u[g], 2)\n", two, 0.0, 4)?
+}
+
+test "degenerate spread and shadowing complain" {
+    for t in [("a ~ normal(0,1)\ny ~ normal(a * standardize(x), 1)", "y,x\n1,2\n"), ("a ~ normal(0,1)\ny ~ normal(a * standardize(x), 1)", "y,x\n1,2\n3,2\n"), ("x = 3", "x\n1\n"), ("mu ~ normal(0, 5)", "mu\n1\n2\n"), ("x[g] ~ normal(0, 1)", "x,g\n1,a\n"), ("a ~ normal(0,1)\na + 1 ~ normal(0,1)", ""), ("t[g] ~ normal(0,1)\ny ~ normal(t, 1)", "g,y\na,1\n")] {
+        let failed = false
+        try { let _ = compile(t.0, t.1)? } catch { Bad { message, .. } => { failed = true
+            let _ = dbg(message) } }
+        if !failed { let _ = dbg(t.0.clone()) }
+        assert failed
+    }
+}
+
+test "raw text levels" {
+    let m = compile("t[g] ~ normal(0, 1)", "g\n1\n1.0\n01\n 1\n\"1\"\n")?
+    let _ = dbg(m.labels.len())
+    assert m.labels.len() == 3
+}

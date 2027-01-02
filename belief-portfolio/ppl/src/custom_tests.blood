@@ -1,0 +1,249 @@
+namespace ppl
+
+/// What a definition named `out` comes to at q = 0.4, or the message.
+priv fn supposed(src: str) -> str {
+    try {
+        let m = compile("q ~ normal(0, 1)\n$src", SHEET)?
+        let all: Vec<f64> = []
+        m.report([0.4], mut all)
+        std.text.fmt_f64_fixed(all[all.len() - 1], 6)
+    } catch { Bad { message, .. } => message }
+}
+
+test "what-ifs change what they should and nothing else" {
+    // y is 0.3, -0.8, 1.7, 0.6 and z is 0.5, 1.5, -1.0, 2.0 or whatever the sheet says: each line is
+    // set against the same thing written out by hand.
+    for t in [
+        // An input that shares a column's name.
+        ("f(y) = q * y / t\nmu = q + f(y)\nout = do(t = 2, mean(mu)) - mean(q + q * y / 2)", "0.000000"),
+        ("f(y) = q * y / t\nmu = q + f(y)\nout = do(y = 2, mean(mu)) - mean(q + q * 2 / t)", "0.000000"),
+        // The scale of the data stays.
+        ("zy = standardize(y)\nmu = q * zy\nout = mean(do(y = 2 * y + 1, mu)) - q * mean((2 * y + 1 - mean(y)) / sd(y))", "0.000000"),
+        ("zy = standardize(y)\nmu = q * zy\nout = mean(do(y = 0, mu)) - q * (0 - mean(y)) / sd(y)", "0.000000"),
+        ("by(x) = q * standardize(x)\nmu = by(t) + by(y)\nout = mean(do(y = y + 1, mu) - mu) - q / sd(y)", "0.000000"),
+        // Means of other things, and of what the model works out.
+        ("mu = q * y + t - mean(t)\nout = do(y = 1, mean(mu)) - q", "0.000000"),
+        ("mu = q * y\nm = mean(mu)\nout = do(y = 1, m) - q", "0.000000"),
+        // Two in one model, and a line that isn't needed.
+        ("mu = q * y\nm = mean(y)\none = do(y = 1, mean(mu))\nout = do(y = 2, mean(mu)) - 2 * one", "0.000000"),
+        // What only a function handed to scan or ode uses.
+        ("r = q + 0.1\nst(h, x) = r * h + x\nl = scan(st, 0, y)\nst2(h, x) = 0.5 * h + x\nout = do(r = 0.5, mean(l)) - mean(scan(st2, 0, y)) + 0 * q", "0.000000"),
+        ("f(w, s) = -q * s\nl = ode(f, 2, t)\nout = do(q = 0.3, mean(l)) - mean(2 * exp(-0.3 * t)) + 0 * q", "0.000000"),
+        ("c = 2 * q\nst(h, x) = c * h + x\nout = do(q = 0.25, mean(scan(st, 0, y))) - mean(adstock(y, 0.5)) + 0 * q", "0.000000"),
+        ("c = 2 * q\nin(h) = c * h\nst(h, x) = in(h) + x\nl = scan(st, 0, y)\nmu = l + 1\nout = do(q = 0.25, mean(mu)) - 1 - mean(adstock(y, 0.5)) + 0 * q", "0.000000"),
+        // An effect of a guided line that doesn't hang on the change.
+        ("u[g] ~ guided(normal(0, 1), k ~ poisson_log(q * y))\nout = do(y = 0, mean(u[g])) - mean(u[g])", "0.000000"),
+    ] {
+        let got = if std.text.contains(t.0, "guided") {
+            // Its effects are parameters too, so only check that it is allowed.
+            try { if compile("q ~ normal(0, 1)\n${t.0}", SHEET)?.labels.len() > 0 { "0.000000" } else { "none" } } catch { Bad { message, .. } => message }
+        } else { std.text.replace(supposed(t.0), "-0.000000", "0.000000") }
+        if got != t.1 { let _ = dbg("${t.0}: $got") }
+        assert got == t.1
+    }
+    for t in [
+        ("b ~ normal(q, 1)\nst(h, x) = b * h + x\nl = scan(st, 0, y)\nout = do(q = 1, mean(l))", "drawn from what this do changes"), ("mu = q * (y - mean(y))\nout = do(y = y + 1, mean(mu))", "use standardize"), ("s = y / sum(y)\nmu = q * s\nout = do(y = 2 * y, mean(mu))", "use standardize"), ("out = do(y = 2 * y, mean(standardize(y)))", "on a line above"),
+        ("by(x) = q * (x - mean(x))\nout = do(y = y + 1, mean(by(y)))", "on a line above"), ("one = do(y = 1, q * mean(y))\nout = do(y = 2, one)", "inside another"),
+        ("u[g] ~ guided(normal(0, 1), k ~ poisson_log(q * y))\nout = do(y = 0, mean(k))", "drawn from what this do changes"), ("u[g] ~ guided(normal(q, 1), k ~ poisson_log(q * y))\nout = do(q = 0, mean(u[g]))", "drawn from what this do changes"),
+    ] {
+        let got = supposed(t.0)
+        if !std.text.contains(got, t.1) { let _ = dbg("${t.0}: $got") }
+        assert std.text.contains(got, t.1)
+    }
+}
+
+test "a limit can be endless for some rows" {
+    let csv = "m,e,h\n2,1,100000\n5,0,5\n1.2,1,100000\n7,0,7\n3,1,100000\n"
+    let a = compile("s ~ half_normal(10)\nm ~ censored(weibull(2, s), -inf, if(e == 1, inf, m))", csv)?
+    let b = compile("s ~ half_normal(10)\nm ~ censored(weibull(2, s), -inf, h)", csv)?
+    for x in [0.5f64, 1.5, 2.5] {
+        let g: Vec<f64> = [0.0]
+        let h: Vec<f64> = [0.0]
+        let u = a.graph.gradient([x], mut g)
+        let v = b.graph.gradient([x], mut h)
+        assert std.f64.abs(u - v) < 0.000000001 && std.f64.abs(g[0] - h[0]) < 0.000000001
+    }
+    // Only there.
+    let (_, _, message) = complaint("q ~ normal(inf, 1)", csv)
+    assert std.text.contains(message, "inf isn't defined")
+}
+
+test "a model's own functions, steps and equations have the right derivatives" {
+    let two = "a ~ normal(0, 1)\nb ~ half_normal(1)\n"
+    for line in [
+        "bend(x, k) = x / (abs(x) + k)\ny ~ normal(a * bend(z, b), 1)", "sq(x) = x * x\nquad(x) = sq(sq(x)) + a\ny ~ normal(quad(a), b)",
+        "step(before, x) = a * before + b * x\ny ~ normal(scan(step, a, z), 1)", "move(s, x) = [s[2], a * s[1] + b * x]\nS = scan(move, [a, 1], z)\ny ~ normal(S @ [1, 2], 1)",
+        "fall(when, s) = -b * s\ny ~ normal(ode(fall, a, t), 1)", "sir(when, s, r) = [-r * s[1] * s[2], r * s[1] * s[2] - b * s[2]]\nP = ode(sir, [0.9, 0.1], t, exp(a))\ny ~ normal(P @ [0, 1], 1)",
+        "log_density(-abs(y - a) / b - log(b))", "u[g] ~ guided(normal(a, b), k ~ poisson_log(0.3 * z))", "u[g] ~ guided(normal(0, b), h ~ normal(a * z, b + 0.5))", "v ~ bernoulli(0.5)\ny ~ normal(a + v * b, 1)",
+        "u[g] ~ guided(normal(a, b), k ~ binomial_logit(n + 2, a * z))", "c ~ uniform_int(1, 7) summed\ny ~ normal(if(t < c, a, a * b), b)", "c ~ binomial(3, logistic(a)) summed\ny ~ normal(b * c, exp(a))", "u[g] ~ guided(normal(a, b), k ~ poisson_log(a))\ny ~ normal(u[g], 1)",
+    ] {
+        try { let _ = slopes("$two$line")? } catch { Bad { message, line: at, .. } => {
+            let _ = dbg("$line: line $at: $message")
+            assert false
+        } }
+    }
+}
+
+test "functions, scan and what-ifs give the right numbers" {
+    // y is 0.3, -0.8, 1.7, 0.6 and t is 1, 2, 4, 7.
+    let first = "q ~ normal(0, 1)\nf(x, k) = x / (x + k)\ngg(x) = f(x, 3) + k0\nk0 = q * 0 + 1\nstep(before, x) = 0.5 * before + x\nfall(when, s) = -0.3 * s\nmu = 2 * y + 1\nm2 = mu * mu\n"
+    let cases: Vec<(str, f64)> = [
+        ("f(1, 3)", 0.25), ("gg(1)", 1.25), ("sum(scan(step, 0, y) - adstock(y, 0.5))", 0.0), ("max(scan(step, 8, y))", 4.3),
+        ("max(abs(ode(fall, 2, t) - 2 * exp(-0.3 * t)))", 0.0), ("do(y = 1, sum(mu))", 12.0), ("do(y = y + 1, sum(m2)) - sum(m2)", 46.4), ("sum(m2) - sum((2 * y + 1)^2)", 0.0), ("do(mu = 3, sum(m2))", 36.0), ("do(k0 = 5, gg(1))", 5.25),
+    ]
+    for t in cases {
+        let m = compile("${first}out = q * 0 + ${t.0}", SHEET)?
+        let out: Vec<f64> = []
+        m.report([0.4], mut out)
+        let got = out[out.len() - 1]
+        if !(std.f64.abs(got - t.1) < 0.00001) { let _ = dbg("${t.0} gave $got") }
+        assert std.f64.abs(got - t.1) < 0.00001
+    }
+}
+
+/// Means and sds of the first quantity, over four chains.
+priv fn first_of(src: str, csv: str, count: u64) -> (f64, f64) fails { Bad } {
+    let (sum, square, n) = (0.0f64, 0.0f64, 0.0f64)
+    for seed in 1..5u64 {
+        let m = compile(src, csv)?
+        let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed, draws: count, target: 0.95 }) else { return (std.f64.NAN, 0.0) }
+        let w = m.labels.len()
+        for t in 0..count {
+            sum += r.draws[t * w]
+            square += r.draws[t * w] * r.draws[t * w]
+            n += 1.0
+        }
+    }
+    (sum / n, std.f64.sqrt(square / n - sum / n * (sum / n)))
+}
+
+test "guided effects have the posterior they should" {
+    let csv = "g,k,x\na,0,0.1\na,1,0.5\nb,12,0.2\nb,9,-0.3\nb,15,0.4\nc,3,0\nd,30,0.9\nd,22,0.1\ne,1,0.2\n"
+    let plain = first_of("s ~ half_normal(2)\na ~ normal(0, 2)\nu[g] ~ normal(0, s) noncentered\nk ~ poisson_log(a + 0.3 * x + u[g])", csv, 6000)?
+    let guided = first_of("s ~ half_normal(2)\na ~ normal(0, 2)\nu[g] ~ guided(normal(0, s), k ~ poisson_log(a + 0.3 * x))", csv, 6000)?
+    if !(std.f64.abs(plain.0 - guided.0) < 0.05 && std.f64.abs(plain.1 - guided.1) < 0.05) { let _ = dbg("${plain.0} ${plain.1} against ${guided.0} ${guided.1}") }
+    assert std.f64.abs(plain.0 - guided.0) < 0.05
+    assert std.f64.abs(plain.1 - guided.1) < 0.05
+    // Every quantity means the same in both forms, not just the first.
+    let forms = ["u[g] ~ normal(0, s) noncentered\nk ~ poisson_log(a + 0.3 * x + u[g])", "u[g] ~ guided(normal(0, s), k ~ poisson_log(a + 0.3 * x))"]
+    let means: Vec<Vec<f64>> = []
+    for f in forms {
+        let m = compile("s ~ half_normal(2)\na ~ normal(0, 2)\n$f", csv)?
+        let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 5, draws: 20000, target: 0.95 }) else { assert false; return }
+        let w = m.labels.len()
+        let at: Vec<f64> = []
+        for j in 0..w {
+            let total: f64 = 0.0
+            for t in 0..20000u64 { total += r.draws[t * w + j] }
+            at.push(total / 20000.0)
+        }
+        means.push(move at)
+    }
+    assert means[0].len() == 7 && means[1].len() == 7
+    for j in 0..7u64 {
+        if !(std.f64.abs(means[0][j] - means[1][j]) < 0.08) { let _ = dbg("$j: ${means[0][j]} against ${means[1][j]}") }
+        assert std.f64.abs(means[0][j] - means[1][j]) < 0.08
+    }
+    // Each value's share, and blanks.
+    agrees("s ~ half_normal(2)\nu[g] ~ guided(normal(0, s), k ~ poisson_log(0.3 * x))", csv, 9)?
+    agrees("s ~ half_normal(2)\nu[g] ~ guided(normal(0, s), k ~ poisson_log(0.3 * x))", "g,k,x\na,0,0.1\na,,0.5\nb,12,0.2\n", 2)?
+}
+
+test "a summed parameter keeps its posterior" {
+    let csv = "t,y\n1,0.2\n2,-0.4\n3,0.9\n4,1.6\n5,1.1\n6,2.4\n"
+    let src = "c ~ uniform_int(1, 7)WAY\na ~ normal(0, 1)\nb ~ normal(0, 2)\ny ~ normal(if(t < c, a, b), 0.7)"
+    let held = first_of(std.text.replace(src, "WAY", ""), csv, 8000)?
+    let summed = first_of(std.text.replace(src, "WAY", " summed"), csv, 8000)?
+    if !(std.f64.abs(held.0 - summed.0) < 0.08 && std.f64.abs(held.1 - summed.1) < 0.08) { let _ = dbg("${held.0} ${held.1} against ${summed.0} ${summed.1}") }
+    assert std.f64.abs(held.0 - summed.0) < 0.08
+    assert std.f64.abs(held.1 - summed.1) < 0.08
+}
+
+test "an own log density works like the one it copies" {
+    let csv = "y\n0.3\n1.2\n-0.5\n2.2\n"
+    let mine = first_of("m ~ normal(0, 3)\nlog_density(-abs(y - m) / 0.8)", csv, 6000)?
+    let known = first_of("m ~ normal(0, 3)\ny ~ laplace(m, 0.8)", csv, 6000)?
+    assert std.f64.abs(mine.0 - known.0) < 0.05 && std.f64.abs(mine.1 - known.1) < 0.05
+    let m = compile("m ~ normal(0, 3)\nlog_density(-abs(y - m))", csv)?
+    assert m.observed == 1 && m.unused.len() == 0
+    assert !m.outline().on && std.text.contains(m.outline().why, "log_density")
+    // Without the data only the prior is left.
+    let p = compile_prior("m ~ normal(0, 3)\nlog_density(-abs(y - m))", csv)?
+    let g: Vec<f64> = [0.0]
+    let _ = p.graph.gradient([1.8], mut g)
+    assert std.f64.abs(g[0] + 0.2) < 0.0000001
+}
+
+test "mistakes in a model's own parts are explained" {
+    let q = "q ~ normal(0, 1)\n"
+    for t in [
+        ("f(x) = f(x)\na = f(q)", "from lines above it"), ("f(x) = x\na = f(q, 1)", "takes 1 input"), ("f(x) =\na = f(q)", "single expression"), ("exp(x) = x", "already means something"), ("f(x, x) = x", "listed twice"), ("f(x) = zz + x\na = f(q)", "zz isn't defined"),
+        ("s(b, x) = [b, x]\na = scan(s, q, y)", "same size as start"), ("s(b) = b\na = scan(s, q)", "at least one column"), ("a = scan(q, 1, y)", "name of a function"), ("s(t0, b) = -b\na = ode(s, q, y)", "below 0"), ("s(t0, b) = -b\na = ode(s, q)", "a start and a column"),
+        ("a = do(q, 1)", "what to change first"), ("a = do(zz = 1, q)", "isn't defined"), ("b[t] ~ normal(q, 1)\na = do(t = 1, q)", "splits the data"), ("b ~ normal(q, 1)\na = do(q = 1, b)", "drawn from what this do changes"), ("m = q * z\ny ~ normal(m, 1)\na = do(z = 1, sum(y))", "drawn from what this do changes"),
+        ("b ~ normal(q, 1)\nc = b + 1\na = do(q = 1, c)", "drawn from what this do changes"), ("a = do(q = 1, do(q = 2, q))", "inside another"), ("log_density(sum(y))", "doesn't depend on any parameter"),
+        ("u ~ guided(normal(0, 1), k ~ poisson_log(q))", "one effect in each group"), ("u[g] ~ guided(normal(0, 1), k ~ poisson(2))", "guided works with"), ("u[g] ~ guided(cauchy(0, 1), k ~ poisson_log(q))", "starts with normal"), ("u[g] ~ guided(normal(0, 1), q ~ poisson_log(q))", "column of outcomes"),
+        ("b ~ normal(0, 1) summed", "single whole-number"), ("c ~ uniform_int(1, 9) summed\nd ~ uniform_int(1, 9)\ny ~ normal(c + d, 1)", "only one discrete"), ("c ~ uniform_int(1, 900) summed\ny ~ normal(c, 1)", "500 at most"),
+        ("f1(x) = x + x * q\nf2(x) = f1(x) + f1(x + 1)\nf3(x) = f2(x) + f2(x + 2)\nf4(x) = f3(x) + f3(x + 3)\nf5(x) = f4(x) + f4(x + 5)\nf6(x) = f5(x) + f5(x + 5)\nf7(x) = f6(x) + f6(x + 5)\nf8(x) = f7(x) + f7(x + 5)\nf9(x) = f8(x) + f8(x + 5)\nf10(x) = f9(x) + f9(x + 5)\nf11(x) = f10(x) + f10(x + 5)\nf12(x) = f11(x) + f11(x + 5)\nf13(x) = f12(x) + f12(x + 5)\na = f13(q)", "too many steps"),
+    ] {
+        let (_, _, message) = complaint("$q${t.0}", SHEET)
+        if !std.text.contains(message, t.1) { let _ = dbg("${t.0}: $message") }
+        assert std.text.contains(message, t.1)
+    }
+}
+
+const SHOPS: str = "g,y,x\na,1.2,0.1\na,0.4,0.5\nb,4.1,0.2\nb,3.3,-0.3\nb,5.0,0.4\nc,-1.0,0\nd,2.2,0.9\nd,1.9,0.1\ne,0.3,0.2\ne,,0.4\n"
+
+test "effects that are worked out have the posterior they have when sampled" {
+    let head = "s ~ half_normal(2)\ne ~ half_normal(1)\na ~ normal(0, 2)\n"
+    let forms = ["u[g] ~ normal(0, s) noncentered\ny ~ normal(a + 0.3 * x + u[g], e)", "u[g] ~ integrated(normal(0, s), y ~ normal(a + 0.3 * x, e))"]
+    let means: Vec<Vec<f64>> = []
+    let names: Vec<Vec<str>> = []
+    for f in forms {
+        let m = compile("$head$f\ntop = max(u) - min(u)", SHOPS)?
+        names.push(m.labels.clone())
+        let w = m.labels.len()
+        let sum = Vec.filled<f64>(2 * w, 0.0)
+        for seed in 1..4u64 {
+            let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed, draws: 20000, target: 0.95 }) else { return assert false }
+            for t in 0..20000u64 { for j in 0..w {
+                let x = r.draws[t * w + j]
+                sum[j] += x / 60000.0
+                sum[w + j] += x * x / 60000.0
+            } }
+        }
+        for j in 0..w { sum[w + j] = std.f64.sqrt(sum[w + j] - sum[j] * sum[j]) }
+        means.push(sum)
+    }
+    assert names[0] == names[1]
+    for j in 0..means[0].len() {
+        if std.f64.abs(means[0][j] - means[1][j]) >= 0.05 { let _ = dbg("$j: ${means[0][j]} against ${means[1][j]}") }
+        assert std.f64.abs(means[0][j] - means[1][j]) < 0.05
+    }
+    // Three parameters are left for the sampler, whatever the number of groups.
+    assert compile("$head${forms[1]}", SHOPS)?.graph.size == 3
+    let m = compile("$head${forms[1]}", SHOPS)?
+    let g: Vec<f64> = [0.0, 0.0, 0.0]
+    let q: [f64; 3] = [0.3, -0.4, 0.5]
+    let spare: Vec<f64> = [0.0, 0.0, 0.0]
+    let _ = m.graph.gradient(q, mut g)
+    for i in 0..3u64 {
+        let (up, down) = (q, q)
+        up[i] += 0.00001
+        down[i] -= 0.00001
+        let slope = (m.graph.gradient(up, mut spare) - m.graph.gradient(down, mut spare)) / 0.00002
+        assert std.f64.abs(slope - g[i]) < 0.0001
+    }
+}
+
+test "effects that are worked out are refused where that would be wrong" {
+    let head = "s ~ half_normal(2)\na ~ normal(0, 2)\n"
+    let line = "u[g] ~ integrated(normal(0, s), y ~ normal(a, 1))"
+    for t in [("$line\nx ~ normal(u[g], 1)", "Another prior"), ("$line\nlog_density(-u[g]^2)", "Another prior"), ("$line\nb ~ normal(sum(u), 1)", "Another prior"),
+        ("u[g] ~ integrated(normal(0, s), y ~ student_t(3, a, 1))", "needs a normal outcome"), ("u ~ integrated(normal(0, s), y ~ normal(a, 1))", "one effect in each group"), ("u[g] ~ integrated(student_t(3, 0, s), y ~ normal(a, 1))", "starts with normal")] {
+        let (_, _, message) = complaint("$head${t.0}", SHOPS)
+        if !std.text.contains(message, t.1) { let _ = dbg("${t.0}: $message") }
+        assert std.text.contains(message, t.1)
+    }
+    // With the priors alone there is no outcome to work them out from.
+    assert compile("$head$line\nz = u[g] + 1", SHOPS)?.graph.size == 2
+}

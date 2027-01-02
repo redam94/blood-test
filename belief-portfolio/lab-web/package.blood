@@ -1,0 +1,14 @@
+/// The lab's WebAssembly edge: what the page and its workers may call.
+Package {
+    name: "lab-web"
+    version: "0.1.0"
+    src: "src"
+    entry: "labweb.root"
+    deps: [Dep { name: "lab", caps: [] }, Dep { name: "ppl", caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi {
+        symbols: ["lab_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

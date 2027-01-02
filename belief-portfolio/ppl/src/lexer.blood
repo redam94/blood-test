@@ -1,0 +1,119 @@
+namespace ppl
+
+@derive(Copy, Eq)
+priv enum Kind { Name, Number, Text, Mark, Line, End }
+
+@derive(Copy)
+priv struct Token {
+    kind: Kind
+    /// The character, for a `Mark`.
+    mark: u8 = 0
+    number: f64 = 0.0
+    at: u64
+    end: u64
+    line: u64
+    col: u64
+}
+
+const MAX_SOURCE: u64 = 20000
+
+priv fn bad_at(t: Token, move message: str) -> Bad { Bad { data: false, line: t.line, col: t.col, message } }
+
+/// Split a model into tokens. A line break inside brackets, or after an operator, does not end a statement.
+priv fn lex(src: str) -> Vec<Token> fails { Bad } {
+    let out: Vec<Token> = []
+    let owned = std.bytes.of_str(src)
+    let s = owned.view_of()
+    let i: u64 = 0
+    let line: u64 = 1
+    let start: u64 = 0
+    let depth: u64 = 0
+    if s.len() > MAX_SOURCE { fail Bad { data: false, line: 1, col: 1, message: "The model is too long. The limit is $MAX_SOURCE characters." } }
+    while i < s.len() {
+        let c = s[i]
+        let t = Token { kind: .Mark, mark: c, at: i, end: i + 1, line, col: i - start + 1 }
+        if c == 10 {
+            let open = depth > 0 || (out.len() > 0 && out[out.len() - 1].kind == .Mark && is_joiner(out[out.len() - 1].mark))
+            if !open && out.len() > 0 && out[out.len() - 1].kind != .Line { out.push(Token { kind: .Line, ..t }) }
+            i += 1
+            line += 1
+            start = i
+            continue
+        }
+        if c == 32 || c == 9 || c == 13 {
+            i += 1
+            continue
+        }
+        if c == 35 {
+            while i < s.len() && s[i] != 10 { i += 1 }
+            continue
+        }
+        if is_quote(c) {
+            let stop = quote_end(s, i)
+            if stop == i { fail bad_at(t, "This quote is never closed.") }
+            if stop == i + 2 { fail bad_at(t, "There is nothing between these quotes.") }
+            i = stop
+            out.push(Token { kind: .Text, end: i, ..t })
+            continue
+        }
+        if is_letter(c) {
+            i = word_end(s, i)
+            out.push(Token { kind: .Name, end: i, ..t })
+            continue
+        }
+        if is_digit(c) || (c == 46 && i + 1 < s.len() && is_digit(s[i + 1])) {
+            while i < s.len() && (is_digit(s[i]) || s[i] == 46) { i += 1 }
+            if i < s.len() && (s[i] == 101 || s[i] == 69) {
+                let j = i + 1
+                if j < s.len() && (s[j] == 43 || s[j] == 45) { j += 1 }
+                if j < s.len() && is_digit(s[j]) {
+                    i = j
+                    while i < s.len() && is_digit(s[i]) { i += 1 }
+                }
+            }
+            let text = std.text.from_utf8_lossy(s[t.at..i])
+            let number = try { std.num.parse_f64(text)? } catch { std.Malformed { .. } => std.f64.NAN }
+            if !std.f64.is_finite(number) { fail bad_at(t, "$text isn't a number I can read.") }
+            out.push(Token { kind: .Number, number, end: i, ..t })
+            continue
+        }
+        if i + 1 < s.len() && s[i + 1] == 61 && (c == 60 || c == 62 || c == 61) {
+            out.push(Token { mark: if c == 60 { AT_MOST } else if c == 62 { AT_LEAST } else { SAME }, end: i + 2, ..t })
+            i += 2
+            continue
+        }
+        if !is_mark(c) { fail bad_at(t, "This character doesn't mean anything here.") }
+        if c == 40 || c == 91 { depth += 1 }
+        if (c == 41 || c == 93) && depth > 0 { depth -= 1 }
+        out.push(t)
+        i += 1
+    }
+    let end = Token { kind: .Line, at: i, end: i, line, col: i - start + 1 }
+    if out.len() > 0 && out[out.len() - 1].kind != .Line { out.push(end) }
+    out.push(Token { kind: .End, ..end })
+    out
+}
+
+pub fn is_quote(c: u8) -> bool { c == 34 || c == 39 }
+
+/// Just past the quote that closes the one at `i`, or `i` itself if nothing on its line does.
+pub fn quote_end(s: [u8], i: u64) -> u64 {
+    let j = i + 1
+    while j < s.len() && s[j] != 10 {
+        if s[j] == s[i] { return j + 1 }
+        j += 1
+    }
+    i
+}
+
+priv fn marks(t: Token, mark: u8) -> bool { t.kind == .Mark && t.mark == mark }
+
+/// Marks of two characters: <= >= ==
+const AT_MOST: u8 = 128
+const AT_LEAST: u8 = 129
+const SAME: u8 = 130
+
+/// Marks that leave a statement unfinished: + - * / ^ ~ = , @ < > and the pairs above
+priv fn is_joiner(c: u8) -> bool { c == 43 || c == 45 || c == 42 || c == 47 || c == 94 || c == 126 || c == 61 || c == 44 || c == 64 || c == 60 || c == 62 || (c >= AT_MOST && c <= SAME) }
+
+priv fn is_mark(c: u8) -> bool { is_joiner(c) || c == 40 || c == 41 || c == 91 || c == 93 }

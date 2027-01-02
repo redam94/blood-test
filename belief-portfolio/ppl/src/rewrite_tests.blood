@@ -1,0 +1,25 @@
+namespace ppl
+
+test "the easier form of a model is found" {
+    // Few, noisy schools call for one form.
+    let schools = "school,y,e\na,28,15\nb,8,10\nc,-3,16\nd,7,11\ne,-1,9\nf,1,11\ng,18,10\nh,12,18\n"
+    let r = ppl.rewrite.easier("mu ~ normal(0, 5)\ntau ~ half_normal(5)  # spread\nt[school] ~ normal(mu, tau) # each # one\ny ~ normal(t[school], e)", schools)
+    assert r.changes.len() == 1 && r.changes[0] == "t[school] noncentered"
+    assert std.text.contains(r.model, "t[school] ~ normal(mu, tau) noncentered  # each # one\n") && std.text.contains(r.model, "# spread")
+    assert r.after > r.before
+    // Plenty of precise data calls for the other.
+    let csv = "g,y\n"
+    let z = ppl.nuts.Rng.new(4)
+    for g in 0..6 {
+        let m = 4.0 * z.normal()
+        for _ in 0..40 { csv.push("g$g,${m + 0.3 * z.normal()}\n") }
+    }
+    let s = ppl.rewrite.easier("mu ~ normal(0, 5)\ntau ~ half_normal(5)\nt[g] ~ normal(mu, tau) noncentered\ny ~ normal(t[g], 0.3)", csv)
+    assert s.changes.len() == 1 && std.text.contains(s.changes[0], "without noncentered")
+    // Nothing to gain.
+    let plain = "m ~ normal(0, 1)\ny ~ normal(m, 1)"
+    let p = ppl.rewrite.easier(plain, "y\n1\n2\n")
+    assert p.changes.len() == 0 && p.model == plain
+    // A model that doesn't compile comes back as it was.
+    assert ppl.rewrite.easier("m ~ nothing(1)", "y\n1\n").changes.len() == 0
+}

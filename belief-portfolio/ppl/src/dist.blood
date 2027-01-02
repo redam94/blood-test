@@ -1,0 +1,328 @@
+/// Distributions: names, arguments, support, log densities and their partial derivatives.
+namespace ppl.dist
+
+@derive(Copy, Eq)
+pub enum Dist {
+    Normal, HalfNormal, StudentT, Cauchy, HalfCauchy, Laplace, LogNormal, Exponential, Gamma, InvGamma, Beta, Uniform, Weibull, Logistic,
+    Bernoulli, BernoulliLogit, Binomial, BinomialLogit, Poisson, PoissonLog, NegBinomial,
+    /// Whole numbers in a range, all alike.
+    UniformInt,
+    /// Always the same value. Only useful inside a mixture.
+    Point,
+}
+
+@derive(Copy, Eq)
+pub enum Support { Real, Positive, Unit, Range, Binary, Count,
+    /// Choices numbered from 1.
+    Category,
+}
+
+/// What an argument has to be.
+@derive(Copy, Eq)
+pub enum Need { Any, Positive, Unit, Count, Constant, Whole }
+
+@derive(Copy)
+pub struct Info {
+    pub dist: Dist
+    pub support: Support
+    pub arity: u64
+    pub needs: [Need; 3]
+}
+
+priv fn info(dist: Dist, support: Support, arity: u64, a: Need, b: Need, c: Need) -> Option<Info> {
+    .Some(Info { dist, support, arity, needs: [a, b, c] })
+}
+
+pub fn find(name: str) -> Option<Info> {
+    if name == "normal" { return info(.Normal, .Real, 2, .Any, .Positive, .Any) }
+    if name == "half_normal" { return info(.HalfNormal, .Positive, 1, .Positive, .Any, .Any) }
+    if name == "student_t" { return info(.StudentT, .Real, 3, .Positive, .Any, .Positive) }
+    if name == "cauchy" { return info(.Cauchy, .Real, 2, .Any, .Positive, .Any) }
+    if name == "half_cauchy" { return info(.HalfCauchy, .Positive, 1, .Positive, .Any, .Any) }
+    if name == "laplace" { return info(.Laplace, .Real, 2, .Any, .Positive, .Any) }
+    if name == "lognormal" { return info(.LogNormal, .Positive, 2, .Any, .Positive, .Any) }
+    if name == "exponential" { return info(.Exponential, .Positive, 1, .Positive, .Any, .Any) }
+    if name == "gamma" { return info(.Gamma, .Positive, 2, .Positive, .Positive, .Any) }
+    if name == "inv_gamma" { return info(.InvGamma, .Positive, 2, .Positive, .Positive, .Any) }
+    if name == "beta" { return info(.Beta, .Unit, 2, .Positive, .Positive, .Any) }
+    if name == "uniform" { return info(.Uniform, .Range, 2, .Constant, .Constant, .Any) }
+    if name == "weibull" { return info(.Weibull, .Positive, 2, .Positive, .Positive, .Any) }
+    if name == "logistic" { return info(.Logistic, .Real, 2, .Any, .Positive, .Any) }
+    if name == "bernoulli" { return info(.Bernoulli, .Binary, 1, .Unit, .Any, .Any) }
+    if name == "bernoulli_logit" { return info(.BernoulliLogit, .Binary, 1, .Any, .Any, .Any) }
+    if name == "binomial" { return info(.Binomial, .Count, 2, .Count, .Unit, .Any) }
+    if name == "binomial_logit" { return info(.BinomialLogit, .Count, 2, .Count, .Any, .Any) }
+    if name == "poisson" { return info(.Poisson, .Count, 1, .Positive, .Any, .Any) }
+    if name == "poisson_log" { return info(.PoissonLog, .Count, 1, .Any, .Any, .Any) }
+    if name == "neg_binomial" { return info(.NegBinomial, .Count, 2, .Positive, .Positive, .Any) }
+    if name == "uniform_int" { return info(.UniformInt, .Count, 2, .Whole, .Whole, .Any) }
+    if name == "point" { return info(.Point, .Real, 1, .Any, .Any, .Any) }
+    .None
+}
+
+/// How to write each distribution, for messages.
+pub fn usage(d: Dist) -> str {
+    match d {
+        .Normal => "normal(mean, sd)",
+        .HalfNormal => "half_normal(sd)",
+        .StudentT => "student_t(df, center, scale)",
+        .Cauchy => "cauchy(center, scale)",
+        .HalfCauchy => "half_cauchy(scale)",
+        .Laplace => "laplace(center, scale)",
+        .LogNormal => "lognormal(log_mean, log_sd)",
+        .Exponential => "exponential(rate)",
+        .Gamma => "gamma(shape, rate)",
+        .InvGamma => "inv_gamma(shape, scale)",
+        .Beta => "beta(a, b)",
+        .Uniform => "uniform(low, high)",
+        .Weibull => "weibull(shape, scale)",
+        .Logistic => "logistic(center, scale)",
+        .Bernoulli => "bernoulli(chance)",
+        .BernoulliLogit => "bernoulli_logit(log_odds)",
+        .Binomial => "binomial(trials, chance)",
+        .BinomialLogit => "binomial_logit(trials, log_odds)",
+        .Poisson => "poisson(rate)",
+        .PoissonLog => "poisson_log(log_rate)",
+        .NegBinomial => "neg_binomial(mean, shape)",
+        .UniformInt => "uniform_int(low, high)",
+        .Point => "point(value)",
+    }
+}
+
+/// A log density and its partials with respect to the value and up to three arguments.
+@derive(Copy)
+pub struct Part {
+    pub lp: f64
+    pub y: f64 = 0.0
+    pub a: f64 = 0.0
+    pub b: f64 = 0.0
+    pub c: f64 = 0.0
+}
+
+const LN_2: f64 = 0.6931471805599453
+const NOWHERE: Part = Part { lp: -std.f64.INFINITY }
+
+/// lgamma and digamma of the last shapes seen. Shapes rarely change from row to row.
+@derive(Copy)
+pub struct Memo {
+    x: f64 = -1.0
+    lg: f64 = 0.0
+    dg: f64 = 0.0
+}
+
+@inline
+priv fn Memo.at(mut m: Memo, x: f64) {
+    if m.x != x {
+        m.x = x
+        m.lg = ppl.special.lgamma(x)
+        m.dg = ppl.special.digamma(x)
+    }
+}
+
+/// The last logarithm taken. Scales and rates often repeat from row to row.
+@derive(Copy)
+pub struct Log {
+    x: f64 = std.f64.NAN
+    ln: f64 = 0.0
+}
+
+@inline
+pub fn Log.of(mut m: Log, x: f64) -> f64 {
+    if m.x != x {
+        m.x = x
+        m.ln = std.f64.ln(x)
+    }
+    m.ln
+}
+
+@derive(Copy)
+pub struct Memos {
+    pub scale: Log = Log {}
+    pub df: Log = Log {}
+    pub weight: Log = Log {}
+    pub a: Memo = Memo {}
+    pub b: Memo = Memo {}
+    pub c: Memo = Memo {}
+}
+
+/// Terms that depend on data alone, such as ln y!, are left to `constant`.
+pub fn Dist.part(d: Dist, y: f64, a: f64, b: f64, c: f64, mut m: Memos) -> Part {
+    match d {
+        .Normal => normal(y, a, b, mut m),
+        .HalfNormal => {
+            if y < 0.0 { return NOWHERE }
+            let p = normal(y, 0.0, a, mut m)
+            Part { lp: p.lp + LN_2, y: p.y, a: p.b }
+        },
+        .StudentT => student(y, a, b, c, mut m),
+        .Cauchy => cauchy(y, a, b),
+        .HalfCauchy => {
+            if y < 0.0 { return NOWHERE }
+            let p = cauchy(y, 0.0, a)
+            Part { lp: p.lp + LN_2, y: p.y, a: p.b }
+        },
+        .Laplace => {
+            if !(b > 0.0) { return NOWHERE }
+            let r = y - a
+            let side: f64 = if r > 0.0 { 1.0 } else if r < 0.0 { -1.0 } else { 0.0 }
+            let z = std.f64.abs(r) / b
+            Part { lp: -std.f64.ln(2.0 * b) - z, y: -side / b, a: side / b, b: (z - 1.0) / b }
+        },
+        .LogNormal => {
+            if !(y > 0.0) { return NOWHERE }
+            let l = std.f64.ln(y)
+            let p = normal(l, a, b, mut m)
+            Part { lp: p.lp - l, y: (p.y - 1.0) / y, a: p.a, b: p.b }
+        },
+        .Exponential => {
+            if y < 0.0 || !(a > 0.0) { return NOWHERE }
+            Part { lp: std.f64.ln(a) - a * y, y: -a, a: 1.0 / a - y }
+        },
+        .Gamma => {
+            if !(y > 0.0 && a > 0.0 && b > 0.0) { return NOWHERE }
+            m.a.at(a)
+            let l = std.f64.ln(b)
+            let ly = std.f64.ln(y)
+            Part { lp: a * l - m.a.lg + (a - 1.0) * ly - b * y, y: (a - 1.0) / y - b, a: l - m.a.dg + ly, b: a / b - y }
+        },
+        .InvGamma => {
+            if !(y > 0.0 && a > 0.0 && b > 0.0) { return NOWHERE }
+            m.a.at(a)
+            let l = std.f64.ln(b)
+            let ly = std.f64.ln(y)
+            Part { lp: a * l - m.a.lg - (a + 1.0) * ly - b / y, y: (b / y - a - 1.0) / y, a: l - m.a.dg - ly, b: a / b - 1.0 / y }
+        },
+        .Beta => {
+            if !(y > 0.0 && y < 1.0 && a > 0.0 && b > 0.0) { return NOWHERE }
+            m.a.at(a)
+            m.b.at(b)
+            m.c.at(a + b)
+            let l = std.f64.ln(y)
+            let r = std.f64.log1p(-y)
+            Part {
+                lp: m.c.lg - m.a.lg - m.b.lg + (a - 1.0) * l + (b - 1.0) * r
+                y: (a - 1.0) / y - (b - 1.0) / (1.0 - y)
+                a: m.c.dg - m.a.dg + l
+                b: m.c.dg - m.b.dg + r
+            }
+        },
+        .Uniform => {
+            if y < a || y > b { return NOWHERE }
+            Part { lp: -std.f64.ln(b - a) }
+        },
+        .Weibull => {
+            if !(y > 0.0 && a > 0.0 && b > 0.0) { return NOWHERE }
+            let l = std.f64.ln(y / b)
+            let u = std.f64.exp(a * l)
+            Part { lp: std.f64.ln(a / y) + a * l - u, y: (a - 1.0 - a * u) / y, a: 1.0 / a + l * (1.0 - u), b: a * (u - 1.0) / b }
+        },
+        .Logistic => {
+            if !(b > 0.0) { return NOWHERE }
+            let z = (y - a) / b
+            let g = ppl.special.logistic(z) - ppl.special.logistic(-z)
+            Part { lp: -ppl.special.softplus(z) - ppl.special.softplus(-z) - std.f64.ln(b), y: -g / b, a: g / b, b: (g * z - 1.0) / b }
+        },
+        .UniformInt => {
+            if y < a || y > b { return NOWHERE }
+            Part { lp: -std.f64.ln(b - a + 1.0) }
+        },
+        .Point => if y == a { Part { lp: 0.0 } } else { NOWHERE },
+        .Bernoulli => trials(y, 1.0, a),
+        .BernoulliLogit => odds(y, 1.0, a),
+        .Binomial => {
+            if y > a { return NOWHERE }
+            let p = trials(y, a, b)
+            Part { lp: p.lp, b: p.a }
+        },
+        .BinomialLogit => {
+            if y > a { return NOWHERE }
+            let p = odds(y, a, b)
+            Part { lp: p.lp, b: p.a }
+        },
+        .Poisson => {
+            if !(a > 0.0) { return if a == 0.0 && y == 0.0 { Part { lp: 0.0, a: -1.0 } } else { NOWHERE } }
+            Part { lp: y * m.scale.of(a) - a, a: y / a - 1.0 }
+        },
+        .PoissonLog => {
+            let rate = std.f64.exp(a)
+            Part { lp: y * a - rate, a: y - rate }
+        },
+        .NegBinomial => {
+            if !(a > 0.0 && b > 0.0) { return NOWHERE }
+            m.a.at(b)
+            m.b.at(y + b)
+            let t = std.f64.ln(a + b)
+            let lb = std.f64.ln(b)
+            Part {
+                lp: m.b.lg - m.a.lg + b * (lb - t) + y * (std.f64.ln(a) - t)
+                a: y / a - (y + b) / (a + b)
+                b: m.b.dg - m.a.dg + lb - t + 1.0 - (y + b) / (a + b)
+            }
+        },
+    }
+}
+
+/// The part of a count's log probability that no parameter can change.
+pub fn Dist.constant(d: Dist, y: f64, a: f64) -> f64 {
+    match d {
+        .Poisson | .PoissonLog | .NegBinomial => -ppl.special.lgamma(y + 1.0),
+        .Binomial | .BinomialLogit => ppl.special.lgamma(a + 1.0) - ppl.special.lgamma(y + 1.0) - ppl.special.lgamma(a - y + 1.0),
+        _ => 0.0,
+    }
+}
+
+@inline
+priv fn normal(y: f64, mean: f64, sd: f64, mut m: Memos) -> Part {
+    if !(sd > 0.0) { return NOWHERE }
+    let z = (y - mean) / sd
+    let g = z / sd
+    Part { lp: -ppl.special.LN_SQRT_2PI - m.scale.of(sd) - 0.5 * z * z, y: -g, a: g, b: (z * z - 1.0) / sd }
+}
+
+priv fn cauchy(y: f64, center: f64, scale: f64) -> Part {
+    if !(scale > 0.0) { return NOWHERE }
+    let z = (y - center) / scale
+    let k = 2.0 * z / (1.0 + z * z)
+    Part { lp: -std.f64.ln(std.f64.PI * scale) - std.f64.log1p(z * z), y: -k / scale, a: k / scale, b: (k * z - 1.0) / scale }
+}
+
+priv fn student(y: f64, df: f64, center: f64, scale: f64, mut m: Memos) -> Part {
+    if !(df > 0.0 && scale > 0.0) { return NOWHERE }
+    m.a.at(df / 2.0)
+    m.b.at((df + 1.0) / 2.0)
+    let z = (y - center) / scale
+    let u = z * z / df
+    let tail = std.f64.log1p(u)
+    let k = (df + 1.0) * z / (df * (1.0 + u))
+    Part {
+        lp: m.b.lg - m.a.lg - 0.5 * m.df.of(df * std.f64.PI) - m.scale.of(scale) - 0.5 * (df + 1.0) * tail
+        y: -k / scale
+        a: 0.5 * (m.b.dg - m.a.dg - 1.0 / df - tail + (df + 1.0) * u / (df * (1.0 + u)))
+        b: k / scale
+        c: (k * z - 1.0) / scale
+    }
+}
+
+/// y successes in n trials, each with chance p. The partial for p is in `a`.
+priv fn trials(y: f64, n: f64, p: f64) -> Part {
+    if !(p >= 0.0 && p <= 1.0) { return NOWHERE }
+    let lp: f64 = 0.0
+    let g: f64 = 0.0
+    if y > 0.0 {
+        lp += y * std.f64.ln(p)
+        g += y / p
+    }
+    if n - y > 0.0 {
+        lp += (n - y) * std.f64.log1p(-p)
+        g -= (n - y) / (1.0 - p)
+    }
+    Part { lp, a: g }
+}
+
+/// The same, with the chance given as log odds.
+@inline
+priv fn odds(y: f64, n: f64, x: f64) -> Part {
+    let e = std.f64.exp(-std.f64.abs(x))
+    let p = if x > 0.0 { 1.0 / (1.0 + e) } else { e / (1.0 + e) }
+    Part { lp: y * x - n * (std.f64.max(x, 0.0) + std.f64.log1p(e)), a: y - n * p }
+}

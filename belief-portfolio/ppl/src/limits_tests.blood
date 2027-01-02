@@ -1,0 +1,123 @@
+namespace ppl
+
+/// Log density of the rows of a model whose only parameter does nothing.
+priv fn told(line: str, csv: str) -> f64 fails { Bad } {
+    let m = compile("q ~ normal(0, 1)\n$line", csv)?
+    let g: Vec<f64> = [0.0]
+    m.graph.gradient([0.0], mut g) + ppl.special.LN_SQRT_2PI
+}
+
+test "limits match scipy" {
+    let cases: Vec<(str, str, f64)> = [
+        ("y ~ censored(normal(0.4, 1.3), -1, 2)", "0.7", -1.207930016607075), ("y ~ censored(normal(0.4, 1.3), -1, 2)", "-1", -1.9607180328158607),
+        ("y ~ censored(normal(0.4, 1.3), -1, 2)", "2", -2.2145321532810516), ("y ~ censored(normal(0.4, 1.3), -inf, 2)", "2.5", -2.2145321532810516),
+        ("y ~ truncated(normal(0.4, 1.3), -1, 2)", "0.7", -0.9202987301128226), ("y ~ truncated(normal(0, 1), 40, inf)", "40.1", -0.31549651945101687),
+        ("y ~ truncated(lognormal(0.3, 0.8), 0.5, 4)", "1.5", -0.893688147110513), ("y ~ truncated(laplace(0.4, 1.3), -1, 2)", "0.7", -0.8059642705108452),
+        ("y ~ truncated(cauchy(0.4, 1.3), -1, 2)", "0.7", -0.8512675086297442), ("y ~ truncated(exponential(1.3), 0.2, 2)", "0.7", -0.28634731957741727),
+        ("y ~ truncated(weibull(1.7, 2.1), 0.2, 2)", "0.7", -0.5960199615334387), ("y ~ truncated(logistic(0.4, 1.3), -1, 2)", "0.7", -1.0077556076237406),
+        ("y ~ truncated(half_normal(1.3), 0.2, 2)", "0.7", -0.3504915129386676), ("y ~ truncated(half_cauchy(1.3), 0.2, 2)", "0.7", -0.3447142631201855),
+        ("y ~ truncated(poisson(2.6), 1, inf)", "3", -1.448048605322333), ("y ~ truncated(poisson_log(log(2.6)), 2, 5)", "3", -1.144810574231755),
+        ("y ~ censored(poisson(2.6), -inf, 5)", "5", -2.0990198633724475), ("y ~ censored(poisson(900), 0, 1000)", "1000", -7.505769994233894),
+        ("y ~ weibull(1.7, 2.1)", "0.7", -1.1348253813255402), ("y ~ logistic(0.4, 1.3)", "0.7", -1.6619427974828753),
+        ("y ~ ordered_logistic(0.3, [-1, 0.5, 2])", "1", -1.54100845), ("y ~ ordered_logistic(0.3, [-1, 0.5, 2])", "3", -1.21840736), ("y ~ ordered_logistic(0.3, [-1, 0.5, 2])", "4", -1.86778603),
+    ]
+    for t in cases {
+        let got = told(t.0, "y\n${t.1}\n")?
+        if !(std.f64.abs(got - t.2) < 0.00000001 * (1.0 + std.f64.abs(t.2))) { let _ = dbg("${t.0} at ${t.1} gave $got, not ${t.2}") }
+        assert std.f64.abs(got - t.2) < 0.00000001 * (1.0 + std.f64.abs(t.2))
+    }
+}
+
+test "limits have the right derivatives" {
+    let two = "a ~ normal(0, 1)\nb ~ half_normal(1)\n"
+    for line in [
+        "y ~ censored(normal(a * z, b), -0.5, 1)", "y ~ truncated(normal(a, b), -2, 3)", "y ~ truncated(laplace(a, b), -1, inf)", "y ~ censored(cauchy(a, b), -0.5, 1)", "y ~ truncated(logistic(a, b), -inf, 2)",
+        "t ~ censored(lognormal(a, b), 1.5, 5)", "t ~ censored(weibull(exp(a), b + 1), 0, 4)", "t ~ truncated(exponential(b + 0.1), 0.5, 8)", "t ~ censored(half_normal(b + 1), 0, 4)", "t ~ truncated(half_cauchy(b + 1), 1, inf)",
+        "k ~ truncated(poisson_log(a), 0, 6)", "n ~ truncated(poisson(b + 1), 1, inf)", "k ~ censored(poisson(b + 1), 1, 3)", "t ~ censored(normal(a, b + 1), -inf, if(z > 0, 3, t))",
+        "t ~ weibull(exp(a), b + 1)", "y ~ logistic(a, b)", "c[2] ~ ordered(normal(a, 2))\nn ~ ordered_logistic(a * z, c)", "c[3] ~ ordered(student_t(4, 0, 2))\nh ~ ordered_logistic(z, c)",
+        "x ~ truncated(normal(a, b), -1, 2)\ny ~ normal(x, 1)", "x[g] ~ truncated(normal(a, b), 0, inf)\ny ~ normal(x[g], 1)", "x ~ truncated(exponential(b + 0.1), -1, 3)\ny ~ normal(x, 1)", "x ~ truncated(cauchy(a, 1), -inf, 1)\ny ~ normal(x, 1)",
+    ] {
+        let _ = slopes("$two$line")?
+    }
+}
+
+test "a prior with limits keeps its moments" {
+    let cases: Vec<(str, f64, f64)> = [("x ~ truncated(normal(0.5, 2), 1, 4)", 2.1631345204446344, 0.7953047966823724), ("x ~ truncated(normal(0.5, 2), 1, inf)", 2.4271079588328073, 1.1179485204693704), ("x ~ truncated(normal(0.5, 2), -inf, 1)", -0.7916787420336346, 1.2983553659771232)]
+    for t in cases {
+        let (mean, sd) = prior_of(t.0, "")?
+        assert std.f64.abs(mean - t.1) < 0.08
+        assert std.f64.abs(sd - t.2) < 0.08
+        // The same numbers when it is data that is simulated.
+        let m = compile("q ~ normal(0, 1)\n${std.text.replace(t.0, "x ~", "y ~")}", "y\n1\n1\n")?
+        let r = ppl.nuts.Rng.new(3)
+        let sets: Vec<Vec<f64>> = []
+        let sum: f64 = 0.0
+        for _ in 0..20000u64 {
+            m.simulate(mut r, mut sets)
+            sum += sets[0][0]
+        }
+        assert std.f64.abs(sum / 20000.0 - t.1) < 0.04
+    }
+    // Three sorted draws from normal(0, 1) have means of -0.846, 0 and 0.846.
+    let m = compile("c[3] ~ ordered(normal(0, 1))", "")?
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { draws: 8000 }) else { return assert false }
+    for j in 0..3u64 {
+        let sum: f64 = 0.0
+        for t in 0..8000u64 { sum += r.draws[3 * t + j] }
+        assert std.f64.abs(sum / 8000.0 - 0.8463 * (j.to_f64() - 1.0)) < 0.05
+    }
+}
+
+test "simulated limits follow their chances" {
+    let r = ppl.nuts.Rng.new(9)
+    // Far in the tail, where drawing again would never end.
+    let sum: f64 = 0.0
+    for _ in 0..2000 { sum += ppl.limits.draw(.Truncated, .Normal, 0.0, 1.0, 0.0, 40.0, std.f64.INFINITY, mut r) }
+    assert std.f64.abs(sum / 2000.0 - 40.02496) < 0.003
+    let hits: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for _ in 0..40000 { hits[ppl.limits.draw_class(0.3, [-1.0, 0.5, 2.0], mut r).to_u64() - 1] += 1.0 / 40000.0 }
+    let chances: [f64; 4] = [0.21416499, 0.33566900, 0.29570089, 0.15446512]
+    for t in 0..4u64 { assert std.f64.abs(hits[t] - chances[t]) < 0.012 }
+}
+
+test "each limited value's share adds up" {
+    let csv = "y,x,n,k,g\n1.5,0.2,3,1,a\n2.5,1.1,2,0,b\n0.5,-0.4,2,2,a\n3.1,0.9,1,1,b\n"
+    for line in [
+        "y ~ censored(normal(a + b * x, 1.3), 1, 3)", "y ~ truncated(normal(a, 2), 0, inf)", "y ~ weibull(exp(a), 2)", "y ~ logistic(a, 1)", "k ~ truncated(poisson_log(a), 0, 4)",
+        "c[2] ~ ordered(normal(0, 1))\nn ~ ordered_logistic(a * x, c)", "y ~ censored(weibull(exp(a), 2), -inf, if(x > 0, 9, y))",
+    ] { agrees("a ~ normal(0, 1)\nb ~ normal(0, 1)\n$line", csv, 4)? }
+}
+
+test "blanks work with limits" {
+    let csv = "y,n\n1,1\n,2\n0,\n1,2\n"
+    let m = compile("a ~ normal(0, 1)\ny ~ censored(normal(a, 1), 0, inf)\nc[2] ~ ordered(normal(0, 1))\nn ~ ordered_logistic(a, c)", csv)?
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings {}) else { return assert false }
+    let classes: f64 = 0.0
+    for t in 0..r.predictions.len() / 2 {
+        assert r.predictions[2 * t] >= 0.0
+        let k = r.predictions[2 * t + 1]
+        assert k == 1.0 || k == 2.0 || k == 3.0
+        classes += k
+    }
+    assert classes > 1000.0
+    // A blank that something else needs becomes a parameter inside the limits.
+    let f = compile("a ~ normal(0, 1)\ny ~ truncated(normal(a, 1), 0, 2)\nn ~ poisson(1 + y)", csv)?
+    let .Some(s) = ppl.nuts.run(mut f, ppl.nuts.Settings {}) else { return assert false }
+    let width = f.labels.len()
+    for t in 0..s.draws.len() / width { assert s.draws[t * width + 1] > 0.0 && s.draws[t * width + 1] < 2.0 }
+}
+
+test "mistakes with limits are explained" {
+    let csv = "y,k\n1,2\n5,3\n"
+    for t in [
+        ("a ~ normal(0, 1)\ny ~ truncated(normal(a, 1), 0, 2)", "inside the limits"), ("a ~ normal(0, 1)\ny ~ censored(gamma(1, 1), 0, 2)", "censored takes normal"), ("a ~ normal(0, 1)\ny ~ censored(normal(a, 1), 2, 1)", "low must be below high"),
+        ("a ~ normal(0, 1)\ny ~ censored(normal(a, 1), a, 9)", "must come from data"), ("a ~ censored(normal(0, 1), 0, 1)", "use truncated"), ("a ~ ordered(normal(0, 1))", "makes a vector"), ("a[3] ~ ordered(half_normal(1))", "over all numbers"),
+        ("a ~ normal(0, 1)\nk ~ ordered_logistic(a, 2)", "cut points are a vector"), ("a ~ normal(0, 1)\nk ~ ordered_logistic(a, [2, 1])", "must go up"), ("a ~ normal(0, 1)\nk ~ ordered_logistic(a, [1])", "from 1 to 2"),
+        ("a ~ normal(0, 1)\nk ~ truncated(poisson(1), 0.5, 9)", "whole numbers too"), ("a ~ truncated(normal(0, 1), 0, inf) noncentered", "noncentered only works"), ("a ~ normal(0, 1)\ny ~ truncated(normal(a, 1), 0)", "Write inf for no limit"),
+        ("a ~ normal(0, 1)\ny ~ truncated(truncated(normal(a, 1), 0, 9), 0, 9)", "truncated takes normal"),
+    ] {
+        let (_, _, message) = complaint(t.0, csv)
+        if !std.text.contains(message, t.1) { let _ = dbg("${t.0}: $message") }
+        assert std.text.contains(message, t.1)
+    }
+}

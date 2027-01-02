@@ -1,0 +1,216 @@
+/// How likely each observed value is at a draw, and how likely the draw was before the data.
+///
+/// Worked out from the observed statements themselves, apart from the terms the sampler scores.
+namespace ppl
+
+/// Observed values followed one by one. Past this, nothing is recorded.
+pub const MAX_POINTS: u64 = 5000
+/// Draws kept in each chain when there are many values, and numbers aimed for when there are few.
+const LEAST: u64 = 200
+const NUMBERS: u64 = 200000
+
+/// One thing to leave out: a value, or a row of columns modelled together.
+@derive(Copy, Eq)
+pub struct Spot {
+    /// The statement, by its first column's place in `sites`, and the data row counted from 0.
+    pub site: u64
+    pub row: u64
+}
+
+/// What a chain records beside its draws: the log prior, the log likelihood, then one number per spot.
+@derive(std.Default)
+pub struct Record {
+    pub spots: Vec<Spot> = []
+    /// Why values can't be left out one at a time, when they can't.
+    pub why: str = ""
+    /// Whether any prior is made of plain numbers, so that it can be made weaker or stronger.
+    pub prior: bool = false
+    /// Whether anything is recorded at all.
+    pub on: bool = false
+}
+
+pub fn Record.width(r: Record) -> u64 { if r.on { 2 + r.spots.len() } else { 0 } }
+
+/// Every how many draws to record one.
+pub fn Record.every(r: Record, draws: u64) -> u64 {
+    let keep = std.num.max(LEAST, NUMBERS / std.num.max(r.width(), 1))
+    std.num.max(1, draws / keep)
+}
+
+/// A prior whose arguments are all plain numbers or data.
+@derive(Copy)
+priv struct Top {
+    dist: ppl.dist.Dist
+    y: u64
+    args: [u64; 3]
+    limits: ppl.limits.Limits
+}
+
+pub fn Parser.top(mut p: Parser, c: Call, y: u64) {
+    if c.parts != ppl.graph.NONE || c.weights != ppl.graph.NONE || c.info.support == .Range { return }
+    for id in c.args {
+        if id != ppl.graph.NONE && p.g.nodes[id].live { return }
+    }
+    p.tops.push(Top { dist: c.info.dist, y, args: c.args, limits: c.limits })
+}
+
+/// Whether this column is left out along with the one before it.
+pub fn Site.follows(s: Site) -> bool { (s.joint != ppl.graph.NONE && s.slot > 0) || s.mix.len() > 1 }
+
+pub fn Site.whole_row(s: Site, i: u64) -> bool { !std.f64.is_nan(s.values[i]) }
+
+pub fn Model.outline(m: Model) -> Record {
+    let out = Record { prior: m.tops.len() > 0, on: m.sites.len() > 0 }
+    if m.own_terms > 0 {
+        out.on = false
+        out.why = "log_density scores the data without saying how each value came about, so no row can be left out."
+        return out
+    }
+    let total: u64 = 0
+    for s in m.sites { total += s.values.len() }
+    if total > MAX_POINTS {
+        out.on = false
+        out.why = "There are more than $MAX_POINTS observed values, and following each one would be slow."
+        return out
+    }
+    for k in 0..m.sites.len() {
+        let s = m.sites[k]
+        if s.across {
+            out.why = "${s.name} is one draw across all of its rows, so no row can be left out on its own."
+            out.spots = []
+            return out
+        }
+        if s.joint != ppl.graph.NONE && s.slot > 0 { continue }
+        if s.mix.len() > 1 { continue }
+        for i in 0..s.values.len() {
+            let whole = s.whole_row(i)
+            for j in k + 1..m.sites.len() {
+                if s.mix.len() == 0 || m.sites[j].mix.len() <= 1 { break }
+                whole = whole && m.sites[j].whole_row(i)
+            }
+            if whole { out.spots.push(Spot { site: k, row: i }) }
+        }
+    }
+    out
+}
+
+/// Log density of `y`, one row of a joint statement.
+pub fn Joint.score(j: Joint, g: ppl.graph.Graph, i: u64, y: [f64]) -> f64 {
+    let k = j.k
+    let start = if g.v[j.a].len() <= k { 0u64 } else { i * k }
+    let lp: f64 = 0.0
+    if j.kind == .Multinomial || j.kind == .Dirichlet {
+        let sum: f64 = 0.0
+        let hits: f64 = 0.0
+        for c in 0..k { sum += g.v[j.a][start + c] }
+        for c in 0..k {
+            let own = g.v[j.a][start + c]
+            hits += y[c]
+            if j.kind == .Dirichlet {
+                lp += (own - 1.0) * std.f64.ln(y[c]) - ppl.special.lgamma(own)
+            } else {
+                lp -= ppl.special.lgamma(y[c] + 1.0)
+                if y[c] > 0.0 { lp += y[c] * std.f64.ln(own / sum) }
+            }
+        }
+        return lp + ppl.special.lgamma(if j.kind == .Dirichlet { sum } else { hits + 1.0 })
+    }
+    let z: Vec<f64> = []
+    let ss: f64 = 0.0
+    for c in 0..k {
+        let left = y[c] - (if g.v[j.a].len() == 1 { g.v[j.a][0] } else { g.v[j.a][start + c] })
+        for d in 0..c { left -= g.v[j.b][c * k + d] * z[d] }
+        let own = g.v[j.b][c * k + c]
+        z.push(left / own)
+        ss += z[c] * z[c]
+        lp -= std.f64.ln(own)
+    }
+    let kf = k.to_f64()
+    if j.kind == .Normal { return lp - kf * ppl.special.LN_SQRT_2PI - 0.5 * ss }
+    let df = g.v[j.df][0]
+    lp + ppl.special.lgamma((df + kf) / 2.0) - ppl.special.lgamma(df / 2.0) - 0.5 * kf * std.f64.ln(df * std.f64.PI) - 0.5 * (df + kf) * std.f64.log1p(ss / df)
+}
+
+/// Log density of the value in row `i`.
+pub fn Site.score(s: Site, g: ppl.graph.Graph, i: u64, mut memo: ppl.dist.Memos) -> f64 {
+    let y = s.values[i]
+    if s.weights == ppl.graph.NONE { return dense(g, s.dist, y, s.args, s.limits, i, mut memo) }
+    let start = if g.v[s.weights].len() == s.k { 0u64 } else { i * s.k }
+    let sum: f64 = 0.0
+    for c in 0..s.k { sum += g.v[s.weights][start + c] }
+    if s.parts.len() == 0 { return std.f64.ln(g.v[s.weights][start + y.to_u64() - 1] / sum) }
+    let whole = -std.f64.INFINITY
+    for c in 0..s.k {
+        let w = g.v[s.weights][start + c]
+        if w > 0.0 { whole = ppl.special.log_add(whole, std.f64.ln(w / sum) + dense(g, s.parts[c].dist, y, s.parts[c].args, s.limits, i, mut memo)) }
+    }
+    whole
+}
+
+priv fn dense(g: ppl.graph.Graph, dist: ppl.dist.Dist, y: f64, args: [u64; 3], limits: ppl.limits.Limits, i: u64, mut memo: ppl.dist.Memos) -> f64 {
+    let a = at(g.v[args[0]], i)
+    if limits.form == .Ordered { return ppl.limits.class(y, a, g.v[limits.low]).0 }
+    let b = if args[1] == ppl.graph.NONE { 0.0 } else { at(g.v[args[1]], i) }
+    let c = if args[2] == ppl.graph.NONE { 0.0 } else { at(g.v[args[2]], i) }
+    if limits.form != .Plain { return ppl.limits.part(limits.form, dist, y, a, b, c, at(g.v[limits.low], i), at(g.v[limits.high], i), mut memo).lp }
+    let lp = dist.part(y, a, b, c, mut memo).lp
+    if lp == -std.f64.INFINITY { lp } else { lp + dist.constant(y, a) }
+}
+
+/// Write one record for the parameters last reported to the end of `out`.
+pub fn Model.tell(m: Model, r: Record, mut out: Vec<f64>) {
+    let memo = ppl.dist.Memos {}
+    let prior: f64 = 0.0
+    for t in m.tops {
+        for i in 0..m.graph.v[t.y].len() { prior += dense(m.graph, t.dist, m.graph.v[t.y][i], t.args, t.limits, i, mut memo) }
+    }
+    out.push(prior)
+    let all = out.len()
+    out.push(0.0)
+    let sum: f64 = 0.0
+    let row: Vec<f64> = []
+    let z: Vec<f64> = []
+    let n: u64 = if r.spots.len() > 0 { r.spots.len() } else { m.sites.len() }
+    for k in 0..n {
+        let spot = if r.spots.len() > 0 { r.spots[k] } else { Spot { site: k, row: 0 } }
+        let s = m.sites[spot.site]
+        let i = spot.row
+        let lp: f64 = 0.0
+        if s.joint != ppl.graph.NONE {
+            if s.slot > 0 { continue }
+            row.clear()
+            if s.across { row = s.values.clone() } else {
+                for c in 0..m.joints[s.joint].k { row.push(m.sites[spot.site + c].values[i]) }
+            }
+            lp = m.joints[s.joint].score(m.graph, i, row)
+        } else if s.mix.len() > 0 {
+            z.clear()
+            let j = spot.site
+            while j < m.sites.len() && m.sites[j].mix.len() == z.len() + 1 {
+                let u = m.sites[j]
+                let sd = at(m.graph.v[u.args[1]], i)
+                let own = m.graph.v[u.mix[z.len()]][0]
+                let left = (u.values[i] - at(m.graph.v[u.args[0]], i)) / sd
+                for d in 0..z.len() { left -= m.graph.v[u.mix[d]][0] * z[d] }
+                z.push(left / own)
+                lp -= std.f64.ln(sd * own) + ppl.special.LN_SQRT_2PI + 0.5 * (left / own) * (left / own)
+                j += 1
+            }
+        } else if r.spots.len() > 0 {
+            lp = s.score(m.graph, i, mut memo)
+        } else {
+            // Beside a statement that can't be split, every value still counts towards the whole.
+            for t in 0..s.values.len() {
+                if s.whole_row(t) { lp += s.score(m.graph, t, mut memo) }
+            }
+        }
+        // Left out one at a time, rows that lean on each other don't add up to the whole.
+        if s.chain is .Some(c) {
+            if r.spots.len() == 0 {
+                for x in m.graph.v[c.says] { sum += x }
+            } else { sum += m.graph.v[c.says][i] }
+        } else { sum += lp }
+        if r.spots.len() > 0 { out.push(lp) }
+    }
+    out[all] = sum
+}

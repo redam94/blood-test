@@ -1,0 +1,275 @@
+/// Leaving rows out without fitting again, and how much the priors matter.
+///
+/// Pareto-smoothed importance sampling: Vehtari, Simpson, Gelman, Yao and Gabry 2024.
+/// Power-scaling: Kallioinen, Paananen, Buerkner and Vehtari 2024.
+namespace ppl.loo
+
+/// Smooth the largest of these log weights and make them sum to 1. Returns the Pareto shape k, which
+/// says how far to trust them.
+pub fn smooth(mut w: Vec<f64>) -> f64 {
+    let n = w.len()
+    let top = -std.f64.INFINITY
+    for x in w { top = std.f64.max(top, x) }
+    for i in 0..n { w[i] -= top }
+    let most = std.num.min(n / 5, std.f64.ceil(3.0 * std.f64.sqrt(n.to_f64())).to_u64())
+    let k = std.f64.INFINITY
+    if most >= 5 {
+        let tail = largest(w, most + 1)
+        let cut = std.f64.max(w[tail[0]], -700.0)
+        let xs: Vec<f64> = []
+        let ids: Vec<u64> = []
+        for t in 1..tail.len() {
+            if w[tail[t]] > cut {
+                xs.push(std.f64.exp(w[tail[t]]) - std.f64.exp(cut))
+                ids.push(tail[t])
+            }
+        }
+        if xs.len() >= 5 {
+            let (shape, scale) = pareto(xs)
+            k = shape
+            if std.f64.is_finite(shape) {
+                for t in 0..ids.len() {
+                    let p = (t.to_f64() + 0.5) / ids.len().to_f64()
+                    let x = if std.f64.abs(shape) < 0.000000000001 { -scale * std.f64.log1p(-p) } else { scale * std.f64.expm1(-shape * std.f64.log1p(-p)) / shape }
+                    w[ids[t]] = std.f64.min(std.f64.ln(x + std.f64.exp(cut)), 0.0)
+                }
+            }
+        } else { k = -std.f64.INFINITY }
+    }
+    // None is above 0 by now, so this can't overflow.
+    let sum: f64 = 0.0
+    for x in w { sum += std.f64.exp(x) }
+    let whole = std.f64.ln(sum)
+    for i in 0..n { w[i] -= whole }
+    k
+}
+
+/// Places, by the size of what is there.
+priv fn order(ids: [u64], xs: [f64]) -> Vec<u64> {
+    let pairs: Vec<(f64, u64)> = []
+    for i in ids { pairs.push((xs[i], i)) }
+    std.slice.sort_unstable_by(mut pairs, { (p: (f64, u64), q: (f64, u64)) -> Ordering => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } })
+    let out: Vec<u64> = []
+    for p in pairs { out.push(p.1) }
+    out
+}
+
+/// Places of the `m` largest, smallest of them first.
+priv fn largest(w: [f64], m: u64) -> Vec<u64> {
+    // A heap with the smallest on top.
+    let heap: Vec<u64> = []
+    for i in 0..w.len() {
+        if heap.len() < m {
+            heap.push(i)
+            let at = heap.len() - 1
+            while at > 0 && w[heap[at]] < w[heap[(at - 1) / 2]] {
+                heap.swap(at, (at - 1) / 2)
+                at = (at - 1) / 2
+            }
+        } else if w[i] > w[heap[0]] {
+            heap[0] = i
+            let at: u64 = 0
+            loop {
+                let least = at
+                for c in [2 * at + 1, 2 * at + 2] {
+                    if c < m && w[heap[c]] < w[heap[least]] { least = c }
+                }
+                if least == at { break }
+                heap.swap(at, least)
+                at = least
+            }
+        }
+    }
+    order(heap, w)
+}
+
+/// Shape and scale of a generalized Pareto, by the quick posterior mean of Zhang and Stephens 2009,
+/// with their weak pull of the shape towards a half. `xs` runs from smallest to largest.
+priv fn pareto(xs: [f64]) -> (f64, f64) {
+    let n = xs.len()
+    let nf = n.to_f64()
+    let count = 30 + std.f64.floor(std.f64.sqrt(nf)).to_u64()
+    let quarter = xs[(nf / 4.0 + 0.5).to_u64() - 1]
+    let thetas: Vec<f64> = []
+    let scores: Vec<f64> = []
+    for j in 0..count {
+        let theta = (1.0 - std.f64.sqrt(count.to_f64() / (j.to_f64() + 0.5))) / (3.0 * quarter) + 1.0 / xs[n - 1]
+        let k: f64 = 0.0
+        for x in xs { k += std.f64.log1p(-theta * x) }
+        k /= nf
+        thetas.push(theta)
+        scores.push(nf * (std.f64.ln(-theta / k) - k - 1.0))
+    }
+    let theta: f64 = 0.0
+    let all: f64 = 0.0
+    for j in 0..count {
+        let sum: f64 = 0.0
+        for s in scores { sum += std.f64.exp(s - scores[j]) }
+        if !(sum > 0.0) { continue }
+        theta += thetas[j] / sum
+        all += 1.0 / sum
+    }
+    theta /= all
+    let k: f64 = 0.0
+    for x in xs { k += std.f64.log1p(-theta * x) }
+    k /= nf
+    let scale = -k / theta
+    ((k * nf + 5.0) / (nf + 10.0), scale)
+}
+
+/// How well a fit predicts rows it has not seen.
+@derive(std.Default)
+pub struct Score {
+    /// Expected log density of each left-out value, and how far to trust it.
+    pub each: Vec<f64> = []
+    pub shapes: Vec<f64> = []
+    /// How much better each value is predicted when it has been seen.
+    pub gains: Vec<f64> = []
+    pub total: f64 = 0.0
+    pub error: f64 = 0.0
+    /// Effective number of parameters.
+    pub size: f64 = 0.0
+    /// The shape above which a value's number can't be trusted.
+    pub limit: f64 = 0.0
+}
+
+/// `records` holds one row per draw, `width` numbers wide, as `ppl.Model.tell` writes them.
+pub fn score(records: [f64], width: u64) -> Score {
+    let draws = records.len() / width
+    let out = Score {}
+    out.limit = std.f64.min(1.0 - 1.0 / std.f64.log10(draws.to_f64()), 0.7)
+    let seen: f64 = 0.0
+    let w = Vec.filled<f64>(draws, 0.0)
+    for j in 2..width {
+        let top = -std.f64.INFINITY
+        for t in 0..draws {
+            w[t] = -records[t * width + j]
+            top = std.f64.max(top, -w[t])
+        }
+        let sum: f64 = 0.0
+        for x in w { sum += std.f64.exp(-x - top) }
+        let known = top + std.f64.ln(sum / draws.to_f64())
+        seen += known
+        let k = smooth(mut w)
+        let share: f64 = 0.0
+        for t in 0..draws { share += std.f64.exp(w[t] + records[t * width + j] - top) }
+        let left = top + std.f64.ln(share)
+        out.each.push(left)
+        out.gains.push(known - left)
+        out.shapes.push(k)
+        out.total += left
+    }
+    out.size = seen - out.total
+    let n = out.each.len().to_f64()
+    let zero: Vec<f64> = Vec.filled<f64>(out.each.len(), 0.0)
+    let (_, error) = apart(out.each, zero)
+    out.error = error
+    if n < 2.0 { out.error = std.f64.NAN }
+    out
+}
+
+/// The sum of the differences between two fits' values, and its standard error.
+pub fn apart(a: [f64], b: [f64]) -> (f64, f64) {
+    let n = a.len().to_f64()
+    let sum: f64 = 0.0
+    for i in 0..a.len() { sum += a[i] - b[i] }
+    let ss: f64 = 0.0
+    for i in 0..a.len() {
+        let gap = a[i] - b[i] - sum / n
+        ss += gap * gap
+    }
+    (sum, std.f64.sqrt(ss / n * n))
+}
+
+/// How far to nudge a prior or likelihood: raised to this power, and to one over it.
+const NUDGE: f64 = 1.01
+
+/// Weights for draws from a posterior whose part `lp` has been raised to a power, once each way.
+/// Returns nothing when they could not be trusted.
+pub fn nudged(lp: [f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+    let up: Vec<f64> = []
+    let down: Vec<f64> = []
+    for x in lp {
+        up.push((NUDGE - 1.0) * x)
+        down.push((1.0 / NUDGE - 1.0) * x)
+    }
+    let a = smooth(mut up)
+    let b = smooth(mut down)
+    if a > 0.7 || b > 0.7 || std.f64.is_nan(a) || std.f64.is_nan(b) { return .None }
+    for i in 0..up.len() {
+        up[i] = std.f64.exp(up[i])
+        down[i] = std.f64.exp(down[i])
+    }
+    .Some((move up, move down))
+}
+
+/// How much one quantity moves when a part of the model is nudged. Above 0.05 is worth a look.
+pub fn sensitivity(xs: [f64], up: [f64], down: [f64]) -> f64 {
+    let ids: Vec<u64> = []
+    for i in 0..xs.len() { ids.push(i) }
+    let order = order(ids, xs)
+    let back = order.len()
+    let flip: Vec<u64> = []
+    for i in 0..back { flip.push(order[back - 1 - i]) }
+    let sum: f64 = 0.0
+    for w in [up, down] { sum += std.f64.max(moved(xs, w, order), moved(xs, w, flip)) }
+    sum / (2.0 * std.f64.log2(NUDGE))
+}
+
+/// The cumulative Jensen-Shannon distance between draws and the same draws with weights.
+priv fn moved(xs: [f64], w: [f64], order: [u64]) -> f64 {
+    let n = xs.len()
+    let (p, q): (f64, f64) = (0.0, 0.0)
+    let (ip, iq): (f64, f64) = (0.0, 0.0)
+    let (pq, qp): (f64, f64) = (0.0, 0.0)
+    for t in 0..n - 1 {
+        p += 1.0 / n.to_f64()
+        q += w[order[t]]
+        let gap = std.f64.abs(xs[order[t + 1]] - xs[order[t]])
+        if gap == 0.0 || !(q > 0.0) { continue }
+        let mid = std.f64.log2(0.5 * (p + q))
+        ip += gap * p
+        iq += gap * q
+        pq += gap * p * (std.f64.log2(p) - mid)
+        qp += gap * q * (std.f64.log2(q) - mid)
+    }
+    if !(ip + iq > 0.0) { return 0.0 }
+    let turn = 0.5 / std.f64.ln(2.0) * (iq - ip)
+    std.f64.sqrt((std.f64.max(pq + turn, 0.0) + std.f64.max(qp - turn, 0.0)) / (ip + iq))
+}
+
+/// Work the weights below may take, in rows times models times rounds.
+const PATIENCE: u64 = 20000000
+
+/// How much of each model goes into the blend that predicts left-out rows best (Yao, Vehtari, Simpson and Gelman 2018).
+/// Each list holds one model's score for every row. Weights are never negative and add up to 1.
+pub fn stacked(each: [Vec<f64>]) -> Vec<f64> {
+    let k = each.len()
+    let w = Vec.filled<f64>(k, 1.0 / std.num.max(k, 1).to_f64())
+    if k < 2 { return w }
+    let n = each[0].len()
+    // Against the best model for the row, so that nothing is too small to hold.
+    let odds: Vec<f64> = []
+    for i in 0..n {
+        let top = -std.f64.INFINITY
+        for m in each { top = std.f64.max(top, m[i]) }
+        for m in each { odds.push(std.f64.exp(m[i] - top)) }
+    }
+    let share = Vec.filled<f64>(k, 0.0)
+    for _ in 0..std.num.min(5000, 1 + PATIENCE / (n * k + 1)) {
+        std.slice.fill(mut share, 0.0)
+        for i in 0..n {
+            let sum: f64 = 0.0
+            for j in 0..k { sum += w[j] * odds[i * k + j] }
+            for j in 0..k { share[j] += w[j] * odds[i * k + j] / sum }
+        }
+        let moved: f64 = 0.0
+        for j in 0..k {
+            let now = share[j] / n.to_f64()
+            moved = std.f64.max(moved, std.f64.abs(now - w[j]))
+            w[j] = now
+        }
+        if moved < 0.0000001 { break }
+    }
+    w
+}

@@ -1,0 +1,9 @@
+/// A small probabilistic programming language: parse a model, differentiate it, sample it. No host access.
+Package {
+    name: "ppl"
+    version: "0.1.0"
+    src: "src"
+    deps: []
+    caps: []
+    test_caps: []
+}

@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test --test-concurrency=1 lab.test.mjs" },
+  "devDependencies": { "playwright-core": "1.55.1" }
+}

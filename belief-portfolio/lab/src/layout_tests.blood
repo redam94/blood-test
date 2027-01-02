@@ -1,0 +1,83 @@
+namespace lab.layout
+
+/// Lay a model out and check that the drawing says what the model says.
+priv fn sound(model: str, data: str) -> str fails { ppl.Bad } {
+    let m = ppl.compile(model, data)?
+    let sizes: Vec<(f64, f64)> = []
+    for p in m.pieces { sizes.push((24.0 + 8.0 * p.name.len().to_f64(), 44.0)) }
+    let d = arrange(m.pieces, sizes)
+    let seen: u64 = 0
+    for s in d.spots {
+        if s.piece == NONE { continue }
+        seen += 1 + s.others.len()
+        if s.x - 0.5 * s.w < 0.0 || s.x + 0.5 * s.w > d.w || s.y - 0.5 * s.h < 0.0 || s.y + 0.5 * s.h > d.h { return "off the page: ${m.pieces[s.piece].name}" }
+    }
+    if seen != m.pieces.len() { return "lost some" }
+    for i in 0..d.spots.len() {
+        for j in 0..i {
+            let a = d.spots[i]
+            let b = d.spots[j]
+            if a.piece == NONE || b.piece == NONE { continue }
+            if std.f64.abs(a.x - b.x) < 0.5 * (a.w + b.w) - 0.01 && std.f64.abs(a.y - b.y) < 0.5 * (a.h + b.h) - 0.01 { return "${m.pieces[a.piece].name} covers ${m.pieces[b.piece].name}" }
+        }
+    }
+    for f in 0..d.frames.len() {
+        let box = d.frames[f]
+        for s in d.spots {
+            let inside = s.x + 0.5 * s.w > box.x + 0.01 && s.x - 0.5 * s.w < box.x + box.w - 0.01 && s.y + 0.5 * s.h > box.y + 0.01 && s.y - 0.5 * s.h < box.y + box.h - 0.01
+            if inside != (s.frame == f) { return "${box.name} has the wrong things inside" }
+        }
+        for g in 0..f {
+            let other = d.frames[g]
+            if box.x < other.x + other.w && other.x < box.x + box.w && box.y < other.y + other.h && other.y < box.y + box.h { return "boxes overlap" }
+        }
+    }
+    let links: u64 = 0
+    for l in d.links {
+        for k in 1..l.path.len() {
+            if d.spots[l.path[k]].layer != d.spots[l.path[k - 1]].layer + 1 { return "a link doesn't go down" }
+        }
+        links += 1
+    }
+    let used: u64 = 0
+    for p in m.pieces { used += p.from.len() }
+    if (links == 0) != (used == 0) { return "links don't match" }
+    "ok"
+}
+
+test "every example can be drawn" {
+    for e in lab.examples.all() {
+        let said = sound(e.model, e.together())?
+        assert said == "ok"
+    }
+}
+
+test "many things with nothing between them wrap onto rows" {
+    let model = ""
+    for i in 0..30 { model.push("a$i ~ normal(0, 1)\n") }
+    let m = ppl.compile(model, "y\n1\n")?
+    assert sound(model, "y\n1\n")? == "ok"
+    let d = arrange(m.pieces, Vec.filled<(f64, f64)>(30, (76.0, 46.0)))
+    assert d.w < 700.0 && d.h > 400.0
+}
+
+test "awkward models can be drawn" {
+    let data = "g,h,x,z,y\na,p,1,2,3\na,q,2,1,4\nb,p,3,5,1\nb,q,4,4,2\n"
+    for model in [
+        "m ~ normal(0, 1)",
+        "a ~ normal(0, 1)\nb ~ normal(a, 1)\nc ~ normal(a + b, 1)\ne = a * b * c\ny ~ normal(e + a, 1)",
+        "s ~ half_normal(1)\nu[g] ~ normal(0, s)\nv[h] ~ normal(0, s)\nt = mean(u) + mean(v)\nm = u[g] + v[h] * x + t\nw = m * z\ny ~ normal(w, s)\nr = mean(w)",
+        "a[g] ~ normal(0, 1)\nk = sum(a)\nb[g] ~ normal(k, 1)\ny ~ normal(b[g], 1)",
+        "a ~ normal(0, 1)\nb ~ normal(0, 1)\nc ~ normal(0, 1)\nd ~ normal(0, 1)\ne ~ normal(0, 1)\nf ~ normal(0, 1)\nj ~ normal(0, 1)\ny ~ normal(a + b + c + d + e + f + j + x, 1)",
+        "a ~ normal(0, 1)\nlog_density(-square(a))\ny ~ normal(a + 0.5 * lag(y, 0), 1)",
+    ] {
+        let said = sound(model, data)?
+        assert said == "ok"
+    }
+}
+
+test "many of a kind are folded together" {
+    let m = ppl.compile("a ~ normal(0, 1)\nb ~ normal(0, 1)\nc ~ normal(0, 1)\nd ~ normal(0, 1)\ne ~ normal(0, 1)\nf ~ normal(0, 1)\ns ~ half_normal(1)\ny ~ normal(a + b + c + d + e + f, s)", "y\n1\n2\n")?
+    let d = arrange(m.pieces, Vec.filled<(f64, f64)>(m.pieces.len(), (40.0, 30.0)))
+    assert d.spots.len() == 3 && d.spots[0].others.len() == 5 && d.links.len() == 2
+}

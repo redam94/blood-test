@@ -1,0 +1,151 @@
+/// How the sampler is to run: what the visitor chose, held to what makes sense.
+namespace lab.app
+
+@derive(Copy)
+pub struct Plan {
+    pub chains: u64 = 4
+    pub warmup: u64 = 500
+    pub draws: u64 = 1000
+    pub target: f64 = 0.9
+    pub depth: u64 = 10
+    pub seed: u64 = 1
+    /// Let steps shrink where the posterior needs it.
+    pub local: bool = false
+    /// 0 gives each parameter a scale of its own, 1 learns directions as well, and 2 lets each chain find out which is better.
+    pub scaling: u64 = 2
+    /// Draw from the closest normal instead of sampling.
+    pub quick: bool = false
+    /// Sample with MAMS instead of the usual sampler.
+    pub micro: bool = false
+}
+
+/// What the choices of a setting are called, by value, and what a change to each is called.
+priv fn choices(k: u64) -> Vec<(str, str)> {
+    match k {
+        6 => [("One size", "Steps of one size"), ("Adapts", "Steps that adapt")],
+        7 => [("Each alone", "Parameters scaled alone"), ("Together", "Parameters scaled together"), ("Automatic", "Scaling chosen automatically")],
+        _ => [("Full fit (NUTS)", "Full fit"), ("Quick look (Pathfinder)", "Quick look"), ("Full fit (MAMS)", "Sampled with MAMS")],
+    }
+}
+
+/// What the choice behind a value is called.
+priv fn chosen(k: u64, x: f64) -> (str, str) {
+    let all = choices(k)
+    all[if x >= 0.0 && x < all.len().to_f64() { x.to_u64() } else { 0 }].clone()
+}
+
+/// Numbers the page can hold before a browser may run short of memory.
+const ROOM: u64 = 12000000
+
+/// The name, the smallest and largest value, and what each setting is for.
+priv fn knobs() -> Vec<(str, f64, f64, str)> {
+    [
+        ("Chains", 2.0, 8.0, "Separate runs from different starting points. Four is enough to see whether they agree."),
+        ("Warm-up", 100.0, 5000.0, "Steps each chain takes to find its feet. They are thrown away. Raise this when chains disagree."),
+        ("Draws", 100.0, 20000.0, "Steps kept from each chain. Raise this when there are too few effective draws."),
+        ("Target acceptance", 0.6, 0.99, "Higher means smaller, slower steps. Raise it towards 0.99 when draws diverge. If that isn't enough, change the model."),
+        ("Longest path", 4.0, 10.0, "Doublings allowed for each step, so 10 is up to 1,023 moves. Lower it to stop a hard model from crawling."),
+        ("Seed", 1.0, 1000000.0, "The same seed gives the same draws. Change it to check that the answer doesn't depend on luck."),
+        ("Step size", 0.0, 1.0, "One size suits most models. Steps that adapt shrink only in tight corners, so they reach places where others diverge, and cost more elsewhere."),
+        ("Scaling", 0.0, 2.0, "Together learns which parameters rise and fall as one. Automatic tries that during warm-up, and keeps it only if draws it hasn't seen agree."),
+        ("Method", 0.0, 2.0, "NUTS is the usual sampler. MAMS is a newer one that keeps a constant speed. It is here to try: on most of the examples it gives fewer useful draws, and it often needs more of them to pass the checks. A quick look draws from the nearest normal curve instead, which is fast on big data but only an approximation."),
+    ]
+}
+
+pub fn Plan.value(p: Plan, k: u64) -> f64 {
+    match k { 0 => p.chains.to_f64(), 1 => p.warmup.to_f64(), 2 => p.draws.to_f64(), 3 => p.target, 4 => p.depth.to_f64(), 5 => p.seed.to_f64(), 6 => if p.local { 1.0 } else { 0.0 }, 7 => p.scaling.to_f64(), _ => if p.quick { 1.0 } else if p.micro { 2.0 } else { 0.0 } }
+}
+
+/// How the settings are listed: the method first, since it decides which of the others count.
+const ORDER: [u64; 9] = [8, 0, 1, 2, 3, 4, 5, 6, 7]
+
+/// Whether the chosen method pays any attention to a setting.
+priv fn Plan.heeds(p: Plan, k: u64) -> bool {
+    if p.quick { return k == 8 || k == 0 || k == 2 || k == 5 }
+    !(p.micro && k == 6)
+}
+
+/// A number without a trailing ".0".
+priv fn plainly(x: f64) -> str { if x == std.f64.floor(x) && std.f64.abs(x) < 1000000000.0 { std.text.fmt_f64_fixed(x, 0) } else { "$x" } }
+
+/// Change one setting. Anything that isn't a number is ignored, and the rest is held to its range.
+pub fn Plan.set(mut p: Plan, k: u64, x: f64) {
+    if k > 8 || !std.f64.is_finite(x) { return }
+    let all = knobs()
+    let v = std.f64.clamp(x, all[k].1, all[k].2)
+    let n = std.f64.floor(v + 0.5).to_u64()
+    match k {
+        0 => { p.chains = n },
+        1 => { p.warmup = n },
+        2 => { p.draws = n },
+        3 => { p.target = v },
+        4 => { p.depth = n },
+        5 => { p.seed = n },
+        6 => { p.local = n == 1 },
+        7 => { p.scaling = n },
+        _ => {
+            p.quick = n == 1
+            p.micro = n == 2
+        },
+    }
+}
+
+/// In the order of `knobs`, with spaces between.
+pub fn Plan.words(p: Plan) -> str { "${p.chains} ${p.warmup} ${p.draws} ${p.target} ${p.depth} ${p.seed} ${plainly(p.value(6))} ${p.scaling} ${plainly(p.value(8))}" }
+
+priv fn plan_of(words: str) -> Plan {
+    let p = Plan {}
+    let k: u64 = 0
+    for w in std.text.split(words, " ") {
+        let x = try { std.num.parse_f64(w)? } catch { std.Malformed { .. } => std.f64.NAN }
+        p.set(k, x)
+        if std.f64.is_finite(x) { k += 1 }
+    }
+    // Saved before there was a choice of scaling, when each parameter had its own.
+    if k > 0 && k < 8 { p.scaling = 0 }
+    p
+}
+
+/// The plan as it will run: fewer draws when the page could not hold them all.
+pub fn App.fitting(a: App) -> Plan {
+    let p = a.plan
+    let wide = std.num.max(a.labels.len(), 1)
+    for s in a.sites { wide += s.blanks.len() }
+    let most = std.num.max(ROOM / (p.chains * wide), 100)
+    p.draws = std.num.min(p.draws, most)
+    p
+}
+
+/// Show the settings, and have the browser remember them with the work.
+pub fn App.settle(mut a: App) {
+    let plain = Plan {}
+    let html = ""
+    let all = knobs()
+    for k in ORDER {
+        if !a.plan.heeds(k) { continue }
+        let (name, low, high, why) = all[k]
+        let v = a.plan.value(k)
+        let own = if v == plain.value(k) { "" } else { " <em>usually ${if k >= 6 { chosen(k, plain.value(k)).0.lower() } else { plainly(plain.value(k)) }}</em>" }
+        if k >= 6 {
+            let list = ""
+            let each = choices(k)
+            for i in 0..each.len() { list.push("<option value=\"$i\"${if v == i.to_f64() { " selected" } else { "" }}>${each[i].0}</option>") }
+            html.push("<li${if k == 8 { " class=\"method\"" } else { "" }}><label for=\"set$k\">$name</label><select id=\"set$k\" data-act=\"set\" data-n=\"$k\" aria-describedby=\"why$k\">$list</select><p id=\"why$k\" class=\"note\">$why$own</p></li>")
+            continue
+        }
+        html.push("<li><label for=\"set$k\">$name</label><input id=\"set$k\" data-act=\"set\" data-n=\"$k\" type=\"number\" inputmode=\"decimal\" min=\"${plainly(low)}\" max=\"${plainly(high)}\" step=\"${if k == 3 { "0.01" } else { "1" }}\" value=\"${plainly(v)}\" aria-describedby=\"why$k\"><p id=\"why$k\" class=\"note\">$why$own</p></li>")
+    }
+    let same = a.plan.words() == plain.words()
+    let work = (a.plan.chains * (a.plan.warmup + a.plan.draws)).to_f64() / (plain.chains * (plain.warmup + plain.draws)).to_f64()
+    let back = if same { "" } else { " <button type=\"button\" id=\"plain\" class=\"text\" data-act=\"plain\">Back to the usual settings</button>" }
+    let cost = if same { "These suit most models. Fit once, then change what the result asks for." } else { "About ${figure(work)} times the usual number of steps." }
+    a.send("html", "#settings", "<p class=\"note\">$cost$back</p><ul class=\"knobs\">$html</ul>")
+    let words = a.plan.words()
+    a.send("settings", "", move words)
+}
+
+/// A setting changed, so save it with the visitor's work.
+pub fn App.tuned(mut a: App) {
+    a.settle()
+    if a.mine && a.model.len() + a.data.len() > 0 { a.send("keep", "", "Pasted rows") }
+}

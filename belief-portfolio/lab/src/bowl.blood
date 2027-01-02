@@ -1,0 +1,270 @@
+/// The sampler at work on a model with two unknowns. The log density is turned over, so that likely places are low,
+/// and the sampler's path runs over it like a ball over a bowl.
+namespace lab.bowl
+
+const EXTENT: f64 = 3.4
+/// Places the density is worked out at, along each unknown.
+const GRID: u64 = 73
+/// Lines drawn in each direction.
+const ROWS: u64 = 49
+const ACROSS: u64 = 13
+/// Places on the path each second.
+const PACE: f64 = 26.0
+/// Draws whose whole path is shown, and draws in all.
+const SHOWN: u64 = 60
+const DRAWS: u64 = 1000
+/// Draws a second once the paths have been seen.
+const RAIN: f64 = 260.0
+/// Deepest point of the bowl.
+const DEPTH: f64 = 3.3
+
+const PAPER: u64 = 0x0a0a0a
+const RED: u64 = 0xff4c60
+const BALL: u64 = 0xffffff
+
+@derive(Copy)
+priv struct Hold {
+    x: f64
+    y: f64
+    yaw: f64
+    pitch: f64
+}
+
+pub struct Bowl {
+    model: ppl.Model
+    pub names: Vec<str>
+    low: [f64; 2]
+    high: [f64; 2]
+    /// The density at each place, 1 at the peak.
+    rel: Vec<f64>
+    path: Vec<f64>
+    draws: Vec<f64>
+    /// Places on the path where a draw was kept.
+    stops: Vec<u64>
+    clock: f64
+    yaw: f64
+    pitch: f64
+    yaw_goal: f64
+    pitch_goal: f64
+    hold: Option<Hold>
+    still: bool
+    cam: lab.canvas.Camera
+    pub painter: lab.canvas.Painter
+}
+
+pub fn new(src: str, csv: str, still: bool) -> Option<Bowl> {
+    let made = try { Option.Some<ppl.Model>(ppl.compile(src, csv)?) } catch { ppl.Bad { .. } => Option.None<ppl.Model> }
+    let .Some(m) = made else { return .None }
+    if m.graph.size != 2 || m.labels.len() != 2 { return .None }
+    let .Some(run) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 7919, draws: DRAWS, traced: SHOWN }) else { return .None }
+    let low: [f64; 2] = [0.0, 0.0]
+    let high: [f64; 2] = [0.0, 0.0]
+    for j in 0..2u64 {
+        let xs: Vec<f64> = []
+        for i in 0..run.draws.len() / 2 { xs.push(run.draws[2 * i + j]) }
+        let s = ppl.diagnose.summarize(xs, 1)
+        low[j] = s.mean - 3.9 * s.sd
+        high[j] = s.mean + 3.9 * s.sd
+    }
+    let lp: Vec<f64> = []
+    let top = -std.f64.INFINITY
+    let slope: Vec<f64> = [0.0, 0.0]
+    for r in 0..GRID {
+        for c in 0..GRID {
+            let a = low[0] + (high[0] - low[0]) * c.to_f64() / (GRID - 1).to_f64()
+            let b = low[1] + (high[1] - low[1]) * r.to_f64() / (GRID - 1).to_f64()
+            let x = m.graph.gradient([a, b], mut slope)
+            lp.push(x)
+            top = std.f64.max(top, x)
+        }
+    }
+    let rel: Vec<f64> = []
+    for x in lp { rel.push(std.f64.exp(x - top)) }
+    let stops: Vec<u64> = []
+    let next: u64 = 0
+    for k in 0..run.path.len() / 2 {
+        if next < DRAWS && run.path[2 * k] == run.draws[2 * next] && run.path[2 * k + 1] == run.draws[2 * next + 1] {
+            stops.push(k)
+            next += 1
+        }
+    }
+    let names = m.labels.clone()
+    .Some(Bowl {
+        model: move m
+        names
+        low
+        high
+        rel
+        path: run.path.clone()
+        draws: run.draws.clone()
+        stops
+        clock: if still { 1000000.0 } else { 0.0 }
+        yaw: -0.5
+        pitch: 0.74
+        yaw_goal: -0.5
+        pitch_goal: 0.74
+        hold: .None
+        still
+        cam: lab.canvas.orbit(lab.canvas.v3(0.0, 0.0, 0.0), 0.0, 0.4, 13.0, 1.0, 1.0, 0.0)
+        painter: lab.canvas.Painter.new()
+    })
+}
+
+/// Start the sampler again.
+pub fn Bowl.again(mut b: Bowl) { b.clock = if b.still { 1000000.0 } else { 0.0 } }
+
+/// Look straight down, or from the side.
+pub fn Bowl.tilt(mut b: Bowl) -> bool {
+    let down = b.pitch_goal < 1.3
+    b.pitch_goal = if down { 1.52 } else { 0.74 }
+    b.yaw_goal = if down { 0.0 } else { -0.5 }
+    down
+}
+
+pub fn Bowl.turn(mut b: Bowl, yaw: f64, pitch: f64) {
+    b.yaw_goal += yaw
+    b.pitch_goal = std.f64.clamp(b.pitch_goal + pitch, 0.25, 1.52)
+}
+
+/// The pointer: 0 moved, 1 pressed, 2 let go.
+pub fn Bowl.touch(mut b: Bowl, kind: u64, x: f64, y: f64) {
+    if kind == 1 { b.hold = .Some(Hold { x, y, yaw: b.yaw_goal, pitch: b.pitch_goal }) }
+    if kind == 2 { b.hold = .None }
+    let .Some(h) = b.hold else { return }
+    b.yaw_goal = h.yaw - (x - h.x) * 0.006
+    b.pitch_goal = std.f64.clamp(h.pitch + (y - h.y) * 0.005, 0.25, 1.52)
+}
+
+priv fn Bowl.places(b: Bowl) -> u64 { b.path.len() / 2 }
+
+/// How many draws have been kept by now.
+pub fn Bowl.kept(b: Bowl) -> u64 {
+    let at = b.clock * PACE
+    let end = b.places().to_f64()
+    if at >= end { return std.num.min(b.draws.len() / 2, b.stops.len() + ((at - end) / PACE * RAIN).to_u64()) }
+    let n: u64 = 0
+    for s in b.stops { if s.to_f64() <= at { n += 1 } }
+    n
+}
+
+pub fn Bowl.moving(b: Bowl) -> bool { b.kept() < b.draws.len() / 2 }
+
+/// Where the sampler is, the log density there and its slope along each unknown.
+pub fn Bowl.here(mut b: Bowl) -> ([f64; 2], f64, [f64; 2]) {
+    let at = b.ball()
+    let slope: Vec<f64> = [0.0, 0.0]
+    let lp = b.model.graph.gradient([at[0], at[1]], mut slope)
+    (at, lp, [slope[0], slope[1]])
+}
+
+priv fn Bowl.ball(b: Bowl) -> [f64; 2] {
+    let n = b.places()
+    let t = b.clock * PACE
+    if n == 0 { return [b.low[0], b.low[1]] }
+    if t >= (n - 1).to_f64() {
+        let k = b.kept()
+        return if k > b.stops.len() { [b.draws[2 * k - 2], b.draws[2 * k - 1]] } else { [b.path[2 * n - 2], b.path[2 * n - 1]] }
+    }
+    let k = t.to_u64()
+    let u = t - k.to_f64()
+    [b.path[2 * k] + (b.path[2 * k + 2] - b.path[2 * k]) * u, b.path[2 * k + 1] + (b.path[2 * k + 3] - b.path[2 * k + 1]) * u]
+}
+
+/// The density between the places it was worked out at.
+priv fn Bowl.level(b: Bowl, u: f64, v: f64) -> f64 {
+    let most = (GRID - 1).to_f64()
+    let x = std.f64.clamp(u, 0.0, 1.0) * most
+    let y = std.f64.clamp(v, 0.0, 1.0) * most
+    let c = std.num.min(x.to_u64(), GRID - 2)
+    let r = std.num.min(y.to_u64(), GRID - 2)
+    let (s, t) = (x - c.to_f64(), y - r.to_f64())
+    let near = b.rel[r * GRID + c] * (1.0 - s) + b.rel[r * GRID + c + 1] * s
+    let far = b.rel[(r + 1) * GRID + c] * (1.0 - s) + b.rel[(r + 1) * GRID + c + 1] * s
+    near * (1.0 - t) + far * t
+}
+
+priv fn Bowl.spot(b: Bowl, u: f64, v: f64) -> (lab.canvas.V3, f64) {
+    let rel = b.level(u, v)
+    let y = 0.5 * DEPTH - DEPTH * std.f64.exp(std.f64.ln(std.f64.max(rel, 0.0000000001)) / 3.5)
+    (lab.canvas.v3((2.0 * u - 1.0) * EXTENT, y, (1.0 - 2.0 * v) * EXTENT), rel)
+}
+
+priv fn Bowl.over(b: Bowl, q: [f64; 2]) -> lab.canvas.V3 { b.spot((q[0] - b.low[0]) / (b.high[0] - b.low[0]), (q[1] - b.low[1]) / (b.high[1] - b.low[1])).0 }
+
+/// Advance by `dt` seconds and paint. Returns whether anything still moves.
+pub fn Bowl.frame(mut b: Bowl, dt: f64, w: f64, h: f64) -> bool {
+    b.clock += dt
+    let t: f64 = if b.still { 1.0 } else { 1.0 - std.f64.exp(-dt * 9.0) }
+    b.yaw += (b.yaw_goal - b.yaw) * t
+    b.pitch += (b.pitch_goal - b.pitch) * t
+    let dist = 13.4 * std.f64.max(1.0, 1.3 * h / std.f64.max(w, 1.0))
+    b.cam = lab.canvas.orbit(lab.canvas.v3(0.0, 0.0, 0.0), b.yaw, b.pitch, dist, std.f64.max(w, 1.0), std.f64.max(h, 1.0), 0.0)
+    b.painter.reset()
+    b.lines()
+    b.marks()
+    b.moving() || std.f64.abs(b.yaw_goal - b.yaw) + std.f64.abs(b.pitch_goal - b.pitch) > 0.001
+}
+
+priv fn Bowl.lines(mut b: Bowl) {
+    let paper = lab.canvas.rgb(PAPER)
+    let (dim, red) = (lab.canvas.rgb(0x4a4643), lab.canvas.rgb(RED))
+    let cam = b.cam
+    let n: u64 = 72
+    for r in 0..ROWS {
+        let v = r.to_f64() / (ROWS - 1).to_f64()
+        b.painter.lift()
+        for i in 0..=n {
+            let (p, rel) = b.spot(i.to_f64() / n.to_f64(), v)
+            let top = cam.clip(p)
+            // A wall in the background's colour hides whatever stands behind this line.
+            b.painter.vertex(top, paper.pack(1.0))
+            b.painter.vertex(cam.clip(lab.canvas.v3(p.x, p.y - 0.16, p.z)), paper.pack(1.0))
+            b.painter.to(top, dim.mix(red, std.f64.smoothstep(0.0, 0.35, rel)).pack(1.0), 1.3)
+        }
+        b.painter.stroke(cam, 0.004)
+    }
+    for c in 0..ACROSS {
+        let u = c.to_f64() / (ACROSS - 1).to_f64()
+        for i in 0..=n {
+            let (p, rel) = b.spot(u, i.to_f64() / n.to_f64())
+            b.painter.to(cam.clip(p), dim.mix(red, std.f64.smoothstep(0.0, 0.5, rel)).pack(0.55), 1.0)
+        }
+        b.painter.stroke(cam, 0.003)
+    }
+}
+
+priv fn Bowl.marks(mut b: Bowl) {
+    let cam = b.cam
+    let (paper, kept, ball) = (lab.canvas.rgb(PAPER), lab.canvas.rgb(0xd1bc8c), lab.canvas.rgb(BALL))
+    for i in 0..b.kept() {
+        let at = cam.clip(b.over([b.draws[2 * i], b.draws[2 * i + 1]]))
+        b.painter.disc(cam, at, 3.4, 10, paper.pack(1.0), 0.010)
+        b.painter.disc(cam, at, 2.3, 10, kept.pack(1.0), 0.011)
+    }
+    let n = b.places()
+    let t = b.clock * PACE
+    if n < 2 || t >= n.to_f64() { return }
+    let now = t.to_u64()
+    let from = if now > 34 { now - 34 } else { 0 }
+    // Cut each step into pieces, so that the trail lies on the surface.
+    for k in from..now {
+        for j in 0..6u64 {
+            let u = j.to_f64() / 6.0
+            let q: [f64; 2] = [b.path[2 * k] + (b.path[2 * k + 2] - b.path[2 * k]) * u, b.path[2 * k + 1] + (b.path[2 * k + 3] - b.path[2 * k + 1]) * u]
+            let age = (now - k).to_f64() / 35.0
+            b.painter.to(cam.clip(b.over(q)), ball.pack(1.0 - age), 2.2)
+        }
+    }
+    let here = cam.clip(b.over(b.ball()))
+    b.painter.to(here, ball.pack(1.0), 2.2)
+    b.painter.stroke(cam, 0.013)
+    b.painter.disc(cam, here, 8.5, 22, paper.pack(1.0), 0.014)
+    b.painter.disc(cam, here, 6.5, 22, ball.pack(1.0), 0.015)
+}
+
+/// Where the name of each unknown belongs, in pixels.
+pub fn Bowl.label(b: Bowl, which: u64) -> (f64, f64) {
+    b.cam.pixel(if which == 0 { lab.canvas.v3(0.0, 0.5 * DEPTH, EXTENT + 0.55) } else { lab.canvas.v3(EXTENT + 0.55, 0.5 * DEPTH, 0.0) })
+}
+
+pub fn background() -> u32 { lab.canvas.rgb(PAPER).pack(1.0) }

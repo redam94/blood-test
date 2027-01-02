@@ -1,0 +1,959 @@
+namespace lab.app
+
+const CHAINS: u64 = 4
+
+/// Fit the way the page does: one chain per seed, handed over as they finish.
+priv fn fitted(mut a: App, model: str, data: str) -> str fails { ppl.Bad } {
+    assert a.edit(model, data)
+    a.begin()
+    for seed in 1..=CHAINS {
+        let m = ppl.compile(model, "$data${a.lent(model)}")?
+        if ppl.nuts.run(mut m, ppl.nuts.Settings { seed: seed * 7919, target: a.plan.target }) is .Some(r) { a.chain(r.draws, r.checks, r.predictions, r.fits, r.lost, r.capped, r.gradients, r.records, r.reach) }
+    }
+    a.finish(12.0)
+    let html = ""
+    for p in a.patches {
+        if p.target == "#result" && p.op == "html" { html = p.value.clone() }
+    }
+    html
+}
+
+/// Fit some of the examples, by number.
+priv fn examples_pass(which: [u64]) fails { ppl.Bad } {
+    let a = App.new()
+    let all = lab.examples.all()
+    for i in which {
+        a.open(i)
+        let html = fitted(mut a, all[i].model, all[i].data)?
+        assert !a.mine && a.step == CHECK && a.tab == 2
+        if !std.text.contains(html, "The sampler checks pass.") { let _ = dbg(all[i].name.clone()) }
+        assert std.text.contains(html, "The sampler checks pass.")
+        assert !std.text.contains(html, "NaN")
+    }
+}
+
+@timeout(ms: 120000)
+test "the first four examples pass their own checks" { examples_pass([0, 1, 2, 3])? }
+
+@timeout(ms: 120000)
+test "the next three examples pass their own checks" { examples_pass([4, 5, 6])? }
+
+@timeout(ms: 120000)
+test "the coal mines pass their own checks" { examples_pass([7])? }
+
+@timeout(ms: 120000)
+test "the smooth trend passes its own checks" { examples_pass([8])? }
+
+@timeout(ms: 120000)
+test "the school flu passes its own checks" { examples_pass([11])? }
+
+@timeout(ms: 120000)
+test "the two outcomes pass their own checks" { examples_pass([9])? }
+
+// The six regions take minutes here, so the browser tests fit them.
+@timeout(ms: 300000)
+test "the lynx, the exam and the patients pass their own checks" { examples_pass([13, 14, 15])? }
+
+@timeout(ms: 120000)
+test "the polls and the league pass their own checks" { examples_pass([16, 17])? }
+
+test "an example can bring a source and settings of its own" {
+    let a = App.new()
+    a.open(12)
+    assert a.others.len() == 1 && a.others[0].name == "tests" && a.others[0].sheet.names.len() == 3
+    assert a.plan.target == 0.98 && !a.mine && a.ready && a.observed == 2
+    // Opening another puts both back.
+    a.open(1)
+    assert a.others.len() == 0 && a.plan.target == 0.9 && !a.mine
+    // A change to the source makes it the visitor's own work.
+    a.open(12)
+    a.act("source", 1, "")
+    a.act("step-add", 0, "drop error")
+    assert a.mine
+}
+
+@timeout(ms: 120000)
+test "the two kinds pass their own checks" {
+    assert lab.examples.all().len() == 27
+    examples_pass([10])?
+}
+
+test "eight schools matches numerical integration" {
+    let e = lab.examples.all()
+    let m = ppl.compile(e[0].model, e[0].data)?
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 3, draws: 20000 }) else { return }
+    let want: Vec<f64> = [4.3968, 3.5977, 6.2119, 4.9402, 3.9270, 4.7571, 3.6155, 4.0426, 6.2967, 4.8543]
+    for j in 0..want.len() {
+        let mean: f64 = 0.0
+        for t in 0..20000 { mean += r.draws[t * want.len() + j] / 20000.0 }
+        assert std.f64.abs(mean - want[j]) < 0.25
+    }
+}
+
+test "names from the data cannot become markup" {
+    let a = App.new()
+    let html = fitted(mut a, "t[g] ~ normal(0, 1)", "g\n<img src=x onerror=alert(1)>\nb\"c&d\n")?
+    assert !std.text.contains(html, "<img")
+    assert std.text.contains(html, "t[&lt;img src=x onerror=alert(1)&gt;]")
+    assert std.text.contains(html, "b&quot;c&amp;d")
+}
+
+test "a quantity that is sometimes undefined is named, not drawn" {
+    for d in ["log(a)", "exp(900 * a)", "1 / (a - a)"] {
+        let a = App.new()
+        let html = fitted(mut a, "a ~ normal(0, 1)\nb = $d", "")?
+        assert std.text.contains(html, "Don't trust these numbers yet.")
+        assert std.text.contains(html, "b is undefined or too large")
+        assert !std.text.contains(html, "NaN")
+    }
+}
+
+test "a funnel is not trusted" {
+    let a = App.new()
+    let html = fitted(mut a, "v ~ normal(0, 3)\ns = exp(v / 2)\nx[g] ~ normal(0, s)", "g\na\nb\nc\nd\ne\n")?
+    assert std.text.contains(html, "Don't trust these numbers yet.")
+    assert std.text.contains(html, "noncentered")
+}
+
+test "a misspelled outcome is pointed out" {
+    let a = App.new()
+    a.patches.clear()
+    assert a.edit("m ~ normal(0, 1)\nz ~ normal(m, 1)\nYy ~ normal(m, 1)", "z,yy\n1,2\n2,3\n")
+    let status = ""
+    for p in a.patches {
+        if p.target == "#status" && p.op == "text" { status = p.value.clone() }
+    }
+    assert std.text.contains(status, "Not used: yy.")
+}
+
+test "a model that cannot make the data says what it misses" {
+    // Two far-out counts that a plain Poisson never produces.
+    let csv = "k\n"
+    for i in 0..60 { csv.push(if i % 30 == 7 { "40\n" } else { "${i % 4}\n" }) }
+    let a = App.new()
+    let poor = fitted(mut a, "rate ~ gamma(2, 1)\nk ~ poisson(rate)", csv)?
+    assert std.text.contains(poor, "The sampler checks pass.")
+    assert std.text.contains(poor, "The model misses something in the data.")
+    assert std.text.contains(poor, "the highest of k")
+    let even = "k\n"
+    let r = ppl.nuts.Rng.new(5)
+    for _ in 0..60 { even.push("${ppl.draw.one(.Poisson, 3.0, 0.0, 0.0, mut r)}\n") }
+    assert std.text.contains(fitted(mut a, "rate ~ gamma(2, 1)\nk ~ poisson(rate)", even)?, "The data looks like the model's.")
+}
+
+test "blank outcomes are listed with their predictions" {
+    let a = App.new()
+    let html = fitted(mut a, "m ~ normal(0, 1)\ny ~ normal(m, 1)\nw ~ bernoulli_logit(m)", "y,w\n1,1\n,0\n2,\n1.5,1\n")?
+    assert std.text.contains(html, "Predictions for the blank rows")
+    assert std.text.contains(html, "y[row 2]")
+    assert std.text.contains(html, "w[row 3]")
+    assert std.text.contains(html, "chance of a 1")
+    assert !std.text.contains(html, "NaN")
+}
+
+test "enormous numbers are shortened" {
+    assert figure(4.377169654760539 * std.f64.pow(10.0, 253.0)) == "4.38e253"
+    assert figure(-1500000000.0) == "\u{2212}1.50e9"
+    assert figure(999999999.0) == "999999999"
+}
+
+/// The last thing sent to one place on the page.
+priv fn shown(a: App, op: str, target: str) -> str {
+    let out = ""
+    for p in a.patches {
+        if p.op == op && p.target == target { out = p.value.clone() }
+    }
+    out
+}
+
+const SHOP: str = "id,sales,price,promo,region,note,stock\n1,10.5,2,0,north,ok,3\n2,12.1,1.5,1,north,late,\n3,9.2,3,0,south,,4\n4,14.8,1,1,south,ok,5\n5,11.0,2.5,0,north,x,2\n6,13.3,1.2,1,south,ok,6\n"
+
+test "bringing data writes a model that fits" {
+    let a = App.new()
+    a.patches.clear()
+    assert a.bring("", SHOP)
+    let model = shown(a, "value", "#model")
+    assert std.text.contains(model, "sales ~ normal(center, noise)")
+    assert std.text.contains(model, "region_level[region] ~ normal(12, 5.1)\n")
+    assert std.text.contains(model, "promo_effect * promo")
+    // The blank stock level gets a model of its own, the id is left alone, and so is the text with a blank.
+    assert std.text.contains(model, "stock ~ normal(4, 1.6)")
+    assert !std.text.contains(model, "id_effect") && !std.text.contains(model, "note")
+    let html = fitted(mut a, model, SHOP)?
+    assert std.text.contains(html, "The fit over the data")
+}
+
+test "every written model compiles" {
+    let t = ppl.Table.parse(SHOP)?
+    for outcome in 0..t.columns.len() {
+        for mask in 0..128u64 {
+            let roles: Vec<Role> = []
+            for i in 0..t.columns.len() { roles.push(if (mask >> i) % 2 == 0 { .Leave } else if i >= 4 && i < 6 { .Group } else { .Predictor }) }
+            let model = suggest(t, outcome, roles)
+            if t.columns[outcome].numbers.len() == 0 || t.columns[outcome].gaps.len() > 0 && mask % 2 == 5 { continue }
+            try { let _ = ppl.compile(model, SHOP)? } catch { ppl.Bad { message, .. } => {
+                let _ = dbg("$model\n$message")
+                assert false
+            } }
+        }
+    }
+    // Enough groups share strength.
+    let many = "g,y\n"
+    for i in 0..24u64 { many.push("g${i % 8},${i * 7 % 5}.5\n") }
+    assert std.text.contains(suggest(ppl.Table.parse(many)?, 1, [.Group, .Leave]), "g_shift[g] ~ normal(0, g_spread) noncentered")
+    // Counts and yes or no outcomes get their own distributions.
+    let c = ppl.Table.parse("visits,won\n12,0\n0,1\n3,1\n30,0\n")?
+    assert std.text.contains(suggest(c, 0, [.Leave, .Predictor]), "neg_binomial(exp(center), shape)")
+    assert std.text.contains(suggest(c, 1, [.Predictor, .Leave]), "won ~ bernoulli_logit(center)")
+}
+
+test "editing an example makes it the visitor's own" {
+    let a = App.new()
+    let (model, data) = (a.examples[0].model.clone(), a.examples[0].data.clone())
+    a.patches.clear()
+    let _ = a.edit(model, data)
+    assert shown(a, "html", "#about") == ""
+    let _ = a.edit("$model\nz = mu", data)
+    assert a.mine
+    assert std.text.contains(shown(a, "html", "#about"), "only in this browser")
+    // A model somebody has changed is never written over.
+    a.patches.clear()
+    let _ = a.edit("$model\nz = mu", SHOP)
+    assert shown(a, "value", "#model") == ""
+}
+
+test "the data is described" {
+    let a = App.new()
+    let _ = a.bring("", SHOP)
+    let view = shown(a, "html", "#data-view")
+    for words in ["outcome", "in the model", "not used", "yes or no", "50.0% ones", "1 blank", "2 different: north, south"] {
+        if !std.text.contains(view, words) { let _ = dbg(words.clone()) }
+        assert std.text.contains(view, words)
+    }
+    a.act("view", 1, "")
+    assert std.text.contains(shown(a, "html", "#data-view"), "<td class=\"gap\">blank</td>")
+    a.act("view", 0, "")
+    a.act("plot-x", 0, "4")
+    assert std.text.contains(shown(a, "html", "#explore"), "sales against region")
+    let b = App.new()
+    let _ = b.bring("", "<b>x,y\n<img src=x>,1\n\"<i>\",2\n")
+    b.act("view", 1, "")
+    for p in b.patches { assert !std.text.contains(p.value, "<img") || p.op == "value" }
+}
+
+test "a closer look follows the draws" {
+    let a = App.new()
+    let html = fitted(mut a, a.examples[0].model.clone(), a.examples[0].data.clone())?
+    assert std.text.contains(html, "id=\"detail\" data-pane=\"1\"")
+    a.patches.clear()
+    a.act("focus", 2, "")
+    let own = shown(a, "html", "#detail")
+    assert std.text.contains(own, "All of <code>theta</code>, highest first")
+    a.act("above", 0, "1000")
+    assert std.text.contains(shown(a, "html", "#detail"), "less than 0.1%")
+    a.act("above", 0, "-1000")
+    assert std.text.contains(shown(a, "html", "#detail"), "more than 99.9%")
+    a.act("save", 0, "")
+    assert std.text.lines(shown(a, "file", "summary.csv")).len() == 11
+    a.act("save", 1, "")
+    assert std.text.lines(shown(a, "file", "draws.csv")).len() == 4001
+    // Nothing on the page can point past what there is.
+    for act in ["focus", "against", "fit-x", "fit-site", "fit-by", "plot-x", "plot-y", "outcome", "role", "view", "watch-x", "save", "example"] {
+        a.act(act, 999999, "999999")
+        a.act(act, 0, "nonsense")
+    }
+}
+
+test "the live view keeps up with a long run" {
+    let a = App.new()
+    let width = a.labels.len()
+    a.sampling()
+    a.open_live()
+    a.patches.clear()
+    for t in 0..1500u64 {
+        for c in 0..CHAINS {
+            let row: Vec<f64> = []
+            for j in 0..width { row.push(std.f64.sin((t * 7 + c * 3 + j).to_f64())) }
+            a.moved(c, row, t + 1, [])
+        }
+        if t % 100 == 0 { a.paint(10.0 * (t + 1).to_f64(), 500, 1500) }
+    }
+    assert a.strands[0].times.len() <= KEPT && a.strands[0].times.len() >= KEPT / 4
+    assert a.strands[0].points.len() == a.strands[0].times.len() * width
+    a.paint(15000.0, 500, 1500)
+    assert std.text.contains(shown(a, "text", "#live-note"), "6000 of 6000 steps")
+    assert std.text.contains(shown(a, "html", "#live-map"), "head c3")
+    assert !std.text.contains(shown(a, "html", "#live-trace"), "NaN")
+}
+
+test "work brought back is left as it was" {
+    let a = App.new()
+    let _ = a.bring("sales ~ normal(11, 2)", SHOP)
+    assert shown(a, "value", "#model") == "sales ~ normal(11, 2)"
+    assert a.outcome == 1
+}
+
+test "an edit cuts the old result off from the page" {
+    let a = App.new()
+    let _ = fitted(mut a, "m ~ normal(0, 1)\ny ~ normal(m, 1)", "y\n1\n2\n3\n")?
+    let _ = a.edit("other ~ normal(0, 1)\ny ~ normal(other, 1)", "y\n1\n2\n3\n")
+    a.patches.clear()
+    a.act("save", 0, "")
+    a.act("focus", 0, "")
+    assert a.patches.len() == 0
+}
+
+test "every example is on a shelf once" {
+    let a = App.new()
+    let page = shown(a, "html", "#examples")
+    for e in a.examples { assert std.text.split(page, "<b>${e.name}</b>").len() == 2 }
+    assert std.text.split(page, "aria-pressed=\"true\"").len() == 2
+}
+
+test "the result opens on its check and turns to what is asked" {
+    let a = App.new()
+    let html = fitted(mut a, "m ~ normal(0, 1)\ny ~ normal(m, 1)", "y\n1\n2\n3\n")?
+    assert std.text.contains(html, "id=\"panes\" data-tab=\"2\"")
+    // Nothing is blank, so there is nothing to predict.
+    assert !std.text.contains(html, "id=\"tab3\"")
+    a.act("focus", 0, "")
+    assert shown(a, "@data-tab", "#panes") == "1"
+    // Wherever the last one was left, a new fit is checked first.
+    assert std.text.contains(fitted(mut a, "m ~ normal(0, 2)\ny ~ normal(m, 1)", "y\n1\n2\n3\n")?, "id=\"panes\" data-tab=\"2\"")
+    let _ = a.bring("", "")
+    assert a.step == DATA && a.tab == 6 && a.side == 1 && shown(a, "text", "#size") == ""
+}
+
+test "an outcome is guessed by whole words" {
+    let t = ppl.Table.parse("discount,units_sold,margin\n1.5,20,3\n2.5,11,4\n0.5,31,9\n")?
+    let (outcome, _) = guess(t)
+    assert outcome == 1
+    let old = ppl.Table.parse("a,b\r1,2\r3,4\r")?
+    assert old.rows == 2
+}
+
+test "settings are held to what makes sense" {
+    let a = App.new()
+    assert a.plan.words() == "4 500 1000 0.9 10 1 0 2 0"
+    for t in [(0u64, "-3", "2"), (0, "99", "8"), (1, "0", "100"), (2, "101", "101"), (2, "1e30", "20000"), (3, "1", "0.99"), (3, "-1", "0.6"), (4, "50", "10"), (5, "0", "1"), (5, "4294967296", "1000000")] {
+        a.act("set", t.0, t.1)
+        assert plainly(a.plan.value(t.0)) == t.2
+    }
+    let before = a.plan.words()
+    for word in ["", "nonsense", "NaN", "inf"] { a.act("set", 2, word) }
+    a.act("set", 77, "5")
+    assert a.plan.words() == before
+    a.act("plan", 0, "2 300 400 0.8 8 7")
+    assert a.plan.words() == "2 300 400 0.8 8 7 0 0 0"
+    a.act("plan", 0, "2 300 400 0.8 8 7 1")
+    assert a.plan.local && a.plan.words() == "2 300 400 0.8 8 7 1 0 0"
+    // All three ways of scaling come back as they were.
+    for k in 0u64..3 {
+        a.act("plan", 0, "2 300 400 0.8 8 7 1 $k 0")
+        assert a.plan.scaling == k && a.plan.words() == "2 300 400 0.8 8 7 1 $k 0"
+    }
+    // Work saved before there were settings, or damaged since, gets the usual ones.
+    a.act("plan", 0, "")
+    assert a.plan.words() == "4 500 1000 0.9 10 1 0 2 0"
+    a.act("plan", 0, "x y z")
+    assert a.plan.words() == "4 500 1000 0.9 10 1 0 2 0"
+    // An example always starts from the usual settings.
+    a.act("set", 5, "9")
+    a.act("example", 1, "")
+    assert a.plan.seed == 1
+}
+
+test "draws are cut when they would not fit in memory" {
+    let a = App.new()
+    a.act("set", 0, "8")
+    a.act("set", 2, "20000")
+    a.labels = Vec.filled<str>(500, "b")
+    assert a.fitting().draws == 3000
+    assert a.plan.draws == 20000
+}
+
+/// Fit with the settings on the page.
+priv fn planned(mut a: App, model: str, data: str) -> str fails { ppl.Bad } {
+    assert a.edit(model, data)
+    a.sampling()
+    let p = a.made
+    for i in 0..p.chains {
+        let m = ppl.compile(model, data)?
+        if ppl.nuts.run(mut m, ppl.nuts.Settings { seed: (i + 1) * 7919, warmup: p.warmup, draws: p.draws, target: p.target, depth: p.depth, local: p.local, joint: p.scaling == 1, choose: p.scaling == 2, quick: p.quick }) is .Some(r) { a.chain(r.draws, r.checks, r.predictions, r.fits, r.lost, r.capped, r.gradients, r.records, r.reach) }
+    }
+    a.finish(12.0)
+    shown(a, "html", "#result")
+}
+
+const LINE: str = "x,y\n1,2.1\n2,3.9\n3,6.2\n4,7.8\n5,10.1\n6,12.2\n7,13.8\n8,16.1\n9,18.0\n10,20.2\n11,21.9\n12,24.1\n"
+
+test "a fit uses the settings and says so" {
+    for t in [(2u64, 100u64, 101u64), (8, 100, 150)] {
+        let a = App.new()
+        a.act("set", 0, "${t.0}")
+        a.act("set", 1, "${t.1}")
+        a.act("set", 2, "${t.2}")
+        a.act("set", 4, "4")
+        let html = planned(mut a, "b ~ normal(0, 5)\ns ~ half_normal(2)\ny ~ normal(b * x, s)", LINE)?
+        assert std.text.contains(html, "${t.0 * t.2} draws from ${t.0} chains")
+        assert std.text.contains(html, "Warm-up ${t.1}, target acceptance 0.9, longest path 4, seed 1.")
+        assert !std.text.contains(html, "NaN")
+        a.act("tab", 5, "")
+        let view = shown(a, "html", "#sampler")
+        assert std.text.contains(view, "chain ${t.0}</span>") && !std.text.contains(view, "chain ${t.0 + 1}</span>")
+        assert !std.text.contains(view, "NaN")
+        a.act("save", 1, "")
+        assert std.text.lines(shown(a, "file", "draws.csv")).len() == t.0 * t.2 + 1
+    }
+}
+
+test "trying again more carefully changes the settings in view" {
+    let a = App.new()
+    let funnel = "v ~ normal(0, 3)\ns = exp(v / 2)\nx[g] ~ normal(0, s)"
+    let html = fitted(mut a, funnel, "g\na\nb\nc\nd\ne\n")?
+    assert std.text.contains(html, "data-act=\"careful\"") && std.text.contains(html, "data-act=\"adapt\"")
+    a.act("tab", 5, "")
+    let view = shown(a, "html", "#sampler")
+    assert std.text.contains(view, "Where the diverging draws are") && std.text.contains(view, "They gather where v is low")
+    a.act("adapt", 0, "")
+    assert a.plan.words() == "4 1000 4000 0.9 10 1 1 2 0"
+    a.act("careful", 0, "")
+    assert a.plan.words() == "4 1000 2000 0.98 10 1 0 2 0"
+    assert std.text.contains(shown(a, "html", "#settings"), "Back to the usual settings")
+    a.act("plain", 0, "")
+    assert a.plan.words() == "4 500 1000 0.9 10 1 0 2 0"
+}
+
+test "columns are ranked by how much they go with the outcome" {
+    let r = ppl.nuts.Rng.new(3)
+    let csv = "y,noise,bent,shop,near\n"
+    for i in 0..120u64 {
+        let bent = i.to_f64() / 30.0 - 2.0
+        let shop = i % 3
+        let y = 3.0 * bent * bent + shop.to_f64() + 0.3 * r.normal()
+        csv.push("$y,${r.normal()},$bent,s$shop,${y + 0.1 * r.normal()}\n")
+    }
+    let a = App.new()
+    let _ = a.bring("", csv)
+    a.act("plot-y", 0, "0")
+    let view = shown(a, "html", "#explore")
+    let order: Vec<u64> = []
+    for name in ["near", "bent", "noise"] {
+        let parts = std.text.split(view, "<code>$name</code>")
+        assert parts.len() == 2
+        order.push(parts[0].len())
+    }
+    assert order[0] < order[1] && order[1] < order[2]
+    assert std.text.contains(view, "bends") && std.text.contains(view, "no clear pattern")
+    assert std.text.contains(view, "y and near nearly repeat") || std.text.contains(view, "near and y nearly repeat")
+    assert !std.text.contains(view, "NaN")
+}
+
+test "exploring names odd rows, blanks and nothing unsafe" {
+    let csv = "y,<i>,g\n"
+    for i in 0..30u64 { csv.push("${if i == 7 { 900 } else { i % 5 }},${if i % 6 == 0 { "" } else { "$i" }},<b>${i % 2}\n") }
+    let a = App.new()
+    let _ = a.bring("", csv)
+    a.act("plot-y", 0, "0")
+    let view = shown(a, "html", "#explore")
+    assert std.text.contains(view, "row 8 (900)")
+    assert std.text.contains(view, "Where the blanks are") && std.text.contains(view, "5 blank")
+    assert !std.text.contains(view, "<i>,") && !std.text.contains(view, "<b>0") && !std.text.contains(view, "<code><i>")
+    // Tables with next to nothing in them.
+    for poor in ["a\n1\n", "a,b\n1,2\n", "a,b\n1,1\n1,1\n1,1\n", "a,b\nx,y\nz,w\n", "a,b\n,1\n,2\n,3\n"] {
+        let _ = a.bring("", poor)
+        for p in a.patches { assert !std.text.contains(p.value, "NaN") }
+    }
+}
+
+/// Draw from the priors the way the page does.
+priv fn tried(mut a: App, model: str, data: str, alone: bool) -> str fails { ppl.Bad } {
+    let m = ppl.compile_prior(model, data)?
+    if ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 977 * 7919, target: 0.95 }) is .Some(r) { a.priors(r.draws, r.fits, r.lost.len(), alone) }
+    shown(a, "html", "#priors")
+}
+
+test "the priors are judged by the data they make" {
+    for t in [("b ~ normal(0, 3)\ny ~ normal(b * x, 2)", "believable"), ("b ~ normal(0, 3000)\ny ~ normal(b * x, 2)", "times as wide"), ("b ~ normal(-90, 1)\ny ~ normal(b * x, 2)", "hardly reach")] {
+        let a = App.new()
+        assert a.bring(t.0, LINE)
+        let view = tried(mut a, t.0, LINE, true)?
+        if !std.text.contains(view, t.1) { let _ = dbg(t.1.clone()) }
+        assert std.text.contains(view, t.1)
+        assert std.text.contains(view, "Simulated from the priors: 1 of")
+        a.act("flip", 0, "")
+        assert std.text.contains(shown(a, "html", "#book"), "Simulated from the priors: 2 of")
+        // Another model has other priors.
+        let _ = a.edit("c ~ normal(0, 1)\ny ~ normal(c * x, 2)", LINE)
+        assert std.text.contains(shown(a, "html", "#priors"), "Nothing drawn yet")
+        a.patches.clear()
+        a.act("flip", 0, "")
+        assert a.patches.len() == 0
+    }
+    let yes = "won\n0\n1\n1\n0\n1\n0\n1\n1\n0\n1\n"
+    let a = App.new()
+    let wide = "m ~ normal(0, 50)\nwon ~ bernoulli_logit(m)"
+    assert a.bring(wide, yes)
+    assert std.text.contains(tried(mut a, wide, yes, true)?, "nearly all zeros or nearly all ones")
+}
+
+test "a fit shows what the data taught" {
+    let a = App.new()
+    let model = "b ~ normal(0, 5)\nidle ~ normal(0, 1)\ny ~ normal(b * x, 1)"
+    let _ = fitted(mut a, model, LINE)?
+    assert shown(a, "priors", "") == "" && a.patches[a.patches.len() - 1].op != "priors"
+    a.act("tab", 4, "")
+    let view = tried(mut a, model, LINE, false)?
+    assert std.text.contains(view, "% narrower") && std.text.contains(view, "learned little")
+    assert std.text.contains(shown(a, "html", "#dots"), "class=\"prior\"")
+}
+
+test "the line-up hides the data until a choice is made" {
+    let a = App.new()
+    let _ = fitted(mut a, a.examples[1].model.clone(), a.examples[1].data.clone())?
+    a.act("tab", 2, "")
+    let view = shown(a, "html", "#lineup")
+    assert std.text.split(view, "data-act=\"guess\"").len() == PANELS + 1
+    assert !std.text.contains(view, "your data\"") && !std.text.contains(view, "yours")
+    let hidden = a.hiding()
+    a.act("guess", (hidden + 1) % PANELS, "")
+    assert std.text.contains(shown(a, "html", "#lineup"), "blends in")
+    a.act("guess", hidden, "")
+    assert std.text.contains(shown(a, "html", "#lineup"), "blends in")
+    a.act("round", 0, "")
+    a.act("guess", a.hiding(), "")
+    assert std.text.contains(shown(a, "html", "#lineup"), "You found it")
+    // Over many rounds the data turns up everywhere.
+    let places = Vec.filled<u64>(PANELS, 0)
+    for k in 0..400u64 {
+        a.round = k
+        places[a.hiding()] += 1
+    }
+    for n in places { assert n > 20 && n < 90 }
+}
+
+/// The verdict on ranges for outcomes with the given sd, when the model says 1.
+priv fn verdict_on(sd: f64, seed: u64) -> str {
+    let a = App.new()
+    a.table = ppl.Table { columns: [], rows: 100 }
+    let r = ppl.nuts.Rng.new(seed)
+    let csv = "y\n"
+    for _ in 0..100 { csv.push("${sd * r.normal()}\n") }
+    let m = try { ppl.compile("m ~ normal(0, 0.01)\ny ~ normal(m, 1)", csv)? } catch { ppl.Bad { .. } => return "" }
+    a.sites = std.mem.take(mut m.sites)
+    for _ in 0..200 * a.sites[0].shown().len() { a.fits.push(r.normal()) }
+    a.honest()
+}
+
+test "the range check passes honest models and fails the others" {
+    let passed: u64 = 0
+    for seed in 1..=60u64 { if std.text.contains(verdict_on(1.0, seed), "stays in the band.") { passed += 1 } }
+    // It should pass 94% of the time.
+    assert passed >= 51
+    assert std.text.contains(verdict_on(2.0, 1), "leaves the band")
+    assert std.text.contains(verdict_on(0.4, 1), "leaves the band")
+}
+
+/// The verdict on chances from `give`, when ones really come with `truth`.
+priv fn chances_on(bend: f64, seed: u64) -> str {
+    let a = App.new()
+    a.table = ppl.Table { columns: [], rows: 200 }
+    let r = ppl.nuts.Rng.new(seed)
+    let csv = "y\n"
+    let p: Vec<f64> = []
+    for _ in 0..200 {
+        p.push(0.05 + 0.9 * r.uniform())
+        csv.push("${if r.uniform() < 0.5 + bend * (p[p.len() - 1] - 0.5) { "1" } else { "0" }}\n")
+    }
+    let m = try { ppl.compile("m ~ normal(0, 1)\ny ~ bernoulli_logit(m)", csv)? } catch { ppl.Bad { .. } => return "" }
+    a.sites = std.mem.take(mut m.sites)
+    for _ in 0..400 { for x in p { a.fits.push(if r.uniform() < x { 1.0 } else { 0.0 }) } }
+    a.honest()
+}
+
+test "honest chances pass and overconfident ones don't" {
+    let blamed: u64 = 0
+    for seed in 1..=40u64 {
+        let view = chances_on(1.0, seed)
+        assert std.text.contains(view, "Are its chances honest?")
+        if std.text.contains(view, "more than luck") { blamed += 1 }
+    }
+    // It should happen 6% of the time.
+    assert blamed <= 7
+    assert std.text.contains(chances_on(0.2, 1), "more than luck")
+}
+
+test "a stuck chain is never said to agree" {
+    let a = App.new()
+    assert a.edit("v ~ normal(0, 1)\nw ~ normal(0, 1)", "")
+    a.sampling()
+    let r = ppl.nuts.Rng.new(2)
+    for c in 0..4u64 {
+        let draws: Vec<f64> = []
+        for _ in 0..1000 {
+            draws.push(if c == 0 { -3.0 } else { r.normal() })
+            draws.push(r.normal())
+        }
+        a.chain(draws, [], [], [], [], 0, 1, [], 0.0)
+    }
+    a.finish(1.0)
+    a.act("tab", 5, "")
+    assert std.text.contains(shown(a, "html", "#sampler"), "They don't: R-hat is")
+    a.act("inspect", 0, "1")
+    assert std.text.contains(shown(a, "html", "#sampler"), "The chains agree.")
+}
+
+test "simulated data is shown for the outcome first" {
+    let a = App.new()
+    // The blank stock level has a line of its own, above the outcome's.
+    let _ = a.bring("", SHOP)
+    assert a.sites[0].name == "stock" && a.sites[a.fit_site].name == "sales"
+}
+
+test "chances that climb are pooled in order" {
+    let up = rising([0.0, 1.0, 0.0, 0.0, 1.0, 1.0])
+    assert up.len() == 6 && up[0] == 0.0 && std.f64.abs(up[1] - 1.0 / 3.0) < 0.000001 && up[3] == up[1] && up[5] == 1.0
+}
+
+test "the cut-off moves the dots and the chance together" {
+    let a = App.new()
+    let _ = fitted(mut a, a.examples[0].model.clone(), a.examples[0].data.clone())?
+    a.act("focus", 0, "")
+    a.patches.clear()
+    a.act("cut", 0, "1000")
+    assert std.text.contains(shown(a, "text", "#chance"), "less than 0.1%")
+    assert shown(a, "value", "#above") == "1000"
+    a.act("cut", 0, "nonsense")
+    assert a.above == 1000.0
+}
+
+/// Two chains of 1000 draws with these ones diverging in the second.
+priv fn failing(mut a: App, lost: [f64]) {
+    a.sampling()
+    let r = ppl.nuts.Rng.new(5)
+    for c in 0..a.made.chains {
+        let draws: Vec<f64> = []
+        for _ in 0..a.made.draws { for _ in 0..a.labels.len() { draws.push(r.normal()) } }
+        if c == 1 { a.chain(draws, [], [], [], lost, 0, 1, [], 0.0) } else { a.chain(draws, [], [], [], [], 0, 1, [], 0.0) }
+    }
+    a.finish(1.0)
+}
+
+test "divergences are tracked by chain, by draw and from fit to fit" {
+    let a = App.new()
+    let _ = a.edit("v ~ normal(0, 1)\nw ~ normal(0, 1)", "")
+    a.plan.chains = 2
+    failing(mut a, [0.0, 500.0, 999.0])
+    assert std.text.contains(shown(a, "html", "#result"), "Divergences: 3 of 2000 (0.15%).")
+    let first = a.when(1)
+    assert a.when(0).len() == 0 && first.len() == 3 && first[0] == 0.0 && first[1] == 0.5
+    a.act("tab", 5, "")
+    let view = shown(a, "html", "#sampler")
+    assert std.text.contains(view, "<span>0 of 1000</span>") && std.text.contains(view, "<span>3 of 1000 (0.30%)</span>")
+    assert !std.text.contains(view, "Did the change help?")
+
+    // The download says which ones they were.
+    a.act("save", 1, "")
+    let csv = shown(a, "file", "draws.csv")
+    let lines = std.text.split(csv, "\n")
+    assert lines[0].starts_with("chain,draw,diverged,")
+    assert lines[1].starts_with("1,1,0,") && lines[1001].starts_with("2,1,1,") && lines[1002].starts_with("2,2,0,") && lines[2000].starts_with("2,1000,1,")
+
+    // A change of settings is set against the fit before, and new data starts again.
+    a.plan.target = 0.99
+    failing(mut a, [])
+    assert std.text.contains(shown(a, "html", "#result"), "Divergences: 0 of 2000, against 3 of 2000 (0.15%) in the fit before.")
+    let after = a.divergences()
+    assert std.text.contains(after, "None of the 2000 draws diverged") && std.text.contains(after, "Target acceptance 0.9 to 0.99")
+    let _ = a.edit("v ~ normal(0, 2)\nw ~ normal(0, 1)", "")
+    failing(mut a, [])
+    assert std.text.contains(a.divergences(), "Model edited")
+    let _ = a.edit("v ~ normal(0, 2)\nw ~ normal(0, 1)", "x\n1\n2\n")
+    failing(mut a, [])
+    assert a.tried.len() == 1
+    let _ = a.bring("b ~ normal(0, 1)", "")
+    failing(mut a, [])
+    assert a.tried.len() == 1 && !std.text.contains(shown(a, "html", "#result"), "in the fit before")
+}
+
+test "only so many fits are remembered, and one bad chain is named" {
+    let a = App.new()
+    let _ = a.edit("v ~ normal(0, 1)\nw ~ normal(0, 1)", "")
+    let lost: Vec<f64> = []
+    for i in 0..12u64 { lost.push(i.to_f64()) }
+    for _ in 0..15 { failing(mut a, lost) }
+    assert a.tried.len() == 12
+    assert std.text.contains(a.divergences(), "Most came from chain 2")
+}
+
+test "divergences show while the chains run" {
+    let a = App.new()
+    let _ = a.edit("v ~ normal(0, 1)\nw ~ normal(0, 1)", "")
+    a.sampling()
+    a.open_live()
+    for c in 0..4u64 { a.moved(c, [0.1, 0.2, 0.3, 0.4], 600, []) }
+    a.moved(2, [], 650, [20.0, 90.0])
+    // A finished chain hands over its whole record, whether or not it spoke before.
+    a.moved(2, [], 1500, [20.0, 90.0, 150.0])
+    a.paint(300.0, 500, 1500)
+    assert std.text.contains(shown(a, "html", "#live-bars"), "3 diverged")
+    assert std.text.contains(shown(a, "text", "#live-note"), "3 draws have diverged so far.")
+    assert std.text.contains(shown(a, "html", "#live-trace"), "class=\"rug\"")
+}
+
+test "whole numbers that tie spread evenly over their ranks" {
+    let a = App.new()
+    let _ = a.edit("v ~ normal(0, 1)\nw ~ normal(0, 1)", "")
+    a.sampling()
+    let r = ppl.nuts.Rng.new(8)
+    for _ in 0..4 {
+        let draws: Vec<f64> = []
+        for _ in 0..1000 {
+            draws.push(std.f64.floor(3.0 * r.uniform()))
+            draws.push(r.normal())
+        }
+        a.chain(draws, [], [], [], [], 0, 1, [], 0.0)
+    }
+    a.finish(1.0)
+    let places = split_ranks([2.0, 1.0, 2.0, 1.0, 2.0])
+    assert places[1] + places[3] == 3.0 && places[0] + places[2] + places[4] == 12.0 && places[0] != places[2]
+    assert std.text.contains(a.rank_plots(0), "The chains agree.")
+}
+
+test "patterns are not claimed for noise, however many groups" {
+    let r = ppl.nuts.Rng.new(3)
+    let false_groups: u64 = 0
+    let false_numbers: u64 = 0
+    for _ in 0..100 {
+        let csv = "y,x,g\n"
+        for i in 0..100u64 { csv.push("${r.normal()},${r.normal()},g${(r.uniform() * 40.0).to_u64()}\n") }
+        let a = App.new()
+        a.data = csv.clone()
+        a.table = try { ppl.Table.parse(csv)? } catch { ppl.Bad { .. } => ppl.Table { columns: [], rows: 0 } }
+        if a.tie(2, 0) is .Some(t) { if t.sure { false_groups += 1 } }
+        if a.tie(1, 0) is .Some(t) { if t.sure { false_numbers += 1 } }
+    }
+    assert false_groups <= 4 && false_numbers <= 4
+}
+
+test "draws are only said to be cut when they were" {
+    let a = App.new()
+    let _ = a.edit("v ~ normal(0, 1)\nw ~ normal(0, 1)", "")
+    a.sampling()
+    // Changed while the chains run.
+    a.act("set", 2, "3000")
+    for _ in 0..4 {
+        let draws: Vec<f64> = []
+        let r = ppl.nuts.Rng.new(1)
+        for _ in 0..2000 { draws.push(r.normal()) }
+        a.chain(draws, [], [], [], [], 0, 1, [], 0.0)
+    }
+    a.finish(1.0)
+    assert !std.text.contains(shown(a, "html", "#result"), "were cut")
+}
+
+test "every dot on a long table can be read" {
+    let csv = "day,y\n"
+    for i in 0..1500u64 { csv.push("$i,${i % 7}\n") }
+    let a = App.new()
+    let _ = a.bring("", csv)
+    assert std.text.contains(a.explore(), "row 1500: ")
+}
+
+test "chances are not judged on a handful of ones" {
+    let a = App.new()
+    a.table = ppl.Table { columns: [], rows: 200 }
+    let csv = "y\n"
+    for i in 0..200u64 { csv.push(if i % 90 == 0 { "1\n" } else { "0\n" }) }
+    let m = try { ppl.compile("m ~ normal(0, 1)\ny ~ bernoulli_logit(m)", csv)? } catch { ppl.Bad { .. } => return }
+    a.sites = std.mem.take(mut m.sites)
+    for i in 0..200u64 * 200 { a.fits.push(if i % 77 == 0 { 1.0 } else { 0.0 }) }
+    assert std.text.contains(a.honest(), "Too rare to tell: 3 of the 200 rows")
+}
+
+test "models of the same outcomes are compared, and others are not" {
+    let a = App.new()
+    let head = "a ~ normal(0, 5)\nb ~ normal(0, 5)\ns ~ half_normal(5)\n"
+    let _ = planned(mut a, "${head}y ~ normal(a, s)", LINE)?
+    a.act("tab", 2, "")
+    let alone = shown(a, "html", "#unseen")
+    assert std.text.contains(alone, "Change the model and fit again") && !std.text.contains(alone, "NaN")
+    let _ = planned(mut a, "${head}y ~ normal(a + b * x, s)", LINE)?
+    a.act("tab", 2, "")
+    let both = shown(a, "html", "#unseen")
+    assert std.text.contains(both, "This fit<details>") && std.text.contains(both, "1 fit ago<details>")
+    assert std.text.contains(both, "The best one predicts clearly better")
+    // The line fits far better, so it comes first.
+    assert std.text.find(both, "This fit")? < std.text.find(both, "1 fit ago")?
+    // The log of the outcome is another outcome.
+    let _ = planned(mut a, "${head}log(y) ~ normal(a + b * x, s)", LINE)?
+    a.act("tab", 2, "")
+    assert std.text.contains(shown(a, "html", "#unseen"), "Change the model and fit again")
+}
+
+test "a prior that sways the answer is named" {
+    let a = App.new()
+    let _ = planned(mut a, "b ~ normal(0, 0.05)\ns ~ half_normal(20)\ny ~ normal(b * x, s)", LINE)?
+    assert std.text.contains(a.leaning(), "<th scope=\"row\">b</th>")
+    let _ = planned(mut a, "b ~ normal(0, 50)\ns ~ half_normal(50)\ny ~ normal(b * x, s)", LINE)?
+    assert std.text.contains(a.leaning(), "Not much.")
+}
+
+test "the recovery test starts from the fit, fills in and is judged" {
+    let a = App.new()
+    let src = "b ~ normal(0, 5)\ns ~ half_normal(2)\ny ~ normal(b * x, s)"
+    let _ = planned(mut a, src, LINE)?
+    a.act("tab", 2, "")
+    assert std.text.contains(shown(a, "html", "#recovery"), "Test the fit")
+    a.act("recover", 0, "")
+    assert shown(a, "recover", "") == "100 500 500 0.9 10 1 8"
+    // Even for b, squashed for s, and nothing that compares for the density.
+    for i in 0..60u64 { a.trial([(i.to_f64() * 7.0 % 60.0 + 0.5) / 60.0, 0.4 + 0.2 * i.to_f64() / 60.0, std.f64.NAN], if i == 3 { 2 } else { 0 }) }
+    a.trial([], 0)
+    let now = shown(a, "html", "#recovery")
+    assert std.text.contains(now, "61 of 100 rounds so far") && !std.text.contains(now, "Range too wide")
+    a.recovered()
+    let html = shown(a, "html", "#recovery")
+    assert std.text.contains(html, "Not reliably") && std.text.contains(html, "unevenly for s.") && std.text.contains(html, "Range too wide") && std.text.contains(html, ">Even<")
+    assert std.text.contains(html, "1 more came to nothing") && std.text.contains(html, "1 of them had draws that diverged")
+    assert !std.text.contains(html, "Everything together</th>") && !std.text.contains(html, "NaN")
+    // News that comes late is ignored, and another fit clears it away.
+    a.trial([0.5, 0.5, 0.5], 0)
+    assert a.trials.len() == 60
+    a.sampling()
+    assert a.trials.len() == 0
+    // A model of its own past can't be tested this way, and it says so.
+    let _ = planned(mut a, "b ~ normal(0, 1)\ns ~ half_normal(2)\ny ~ normal(b * lag(y, 0), s)", LINE)?
+    a.act("tab", 2, "")
+    assert std.text.contains(shown(a, "html", "#recovery"), "y is also used somewhere other than")
+}
+
+test "a quick look is never called a fit" {
+    let a = App.new()
+    a.act("set", 8, "1")
+    let model = "a ~ normal(0, 10)\nb ~ normal(0, 10)\ny ~ normal(a + b * x, 0.3)"
+    let html = planned(mut a, model, LINE)?
+    assert std.text.contains(html, "This is a quick look.") && std.text.contains(html, "Run the full fit before you report a number")
+    assert std.text.contains(html, "Approximate, by Pathfinder") && !std.text.contains(html, "sampler checks pass")
+    a.act("full", 0, "")
+    assert !a.plan.quick
+    assert std.text.contains(planned(mut a, model, LINE)?, "The sampler checks pass.")
+    // Whole numbers have no slope, and the page says what to do about it.
+    a.act("set", 8, "1")
+    a.sampling()
+    a.failed(false)
+    assert std.text.contains(shown(a, "text", "#status"), "Set Method to Full fit")
+}
+
+test "an easier form is offered, and the result says what changed" {
+    let a = App.new()
+    let schools = lab.examples.all()[0].data.clone()
+    let centred = "mu ~ normal(0, 5)\ntau ~ half_cauchy(5)\ntheta[school] ~ normal(mu, tau)\neffect ~ normal(theta[school], error)"
+    let html = planned(mut a, centred, schools)?
+    assert std.text.contains(html, "data-act=\"ease\"")
+    let r = ppl.rewrite.easier(centred, schools)
+    assert r.changes.len() == 1
+    a.eased(std.text.join(r.changes, "\n"))
+    let after = planned(mut a, r.model, schools)?
+    assert std.text.contains(after, "rewritten into an easier form: theta[school] noncentered.") && std.text.contains(after, "The sampler checks pass.")
+    // Said once, and not again for the next fit.
+    assert !std.text.contains(planned(mut a, r.model, schools)?, "rewritten")
+    a.eased("")
+    assert std.text.contains(shown(a, "text", "#status"), "No easier form was found")
+}
+
+test "a model with its own log density shows what it can" {
+    let a = App.new()
+    let html = planned(mut a, "m ~ normal(0, 10)\ns ~ half_normal(5)\nlog_density(-abs(y - m) / s - log(s))", LINE)?
+    assert std.text.contains(html, "The sampler checks pass.") && !std.text.contains(html, "nothing is observed")
+    for tab in 0..7u64 { a.act("tab", tab, "") }
+    assert std.text.contains(html, "There is no model check here")
+    let _ = planned(mut a, "m ~ normal(0, 10)\ns ~ half_normal(5)\ny ~ normal(m, s)\nlog_density(-0.001 * (y - m)^2)", LINE)?
+    a.act("tab", 2, "")
+    assert std.text.contains(shown(a, "html", "#unseen"), "log_density scores the data")
+}
+
+test "the form keeps carryover inside each series, and no example leaks" {
+    let csv = "week,shop,ads,y\n1,a,1,1\n2,a,0,2\n3,a,3,3\n1,b,10,4\n2,b,0,5\n3,b,20,6\n"
+    let a = App.new()
+    let _ = a.bring("", csv)
+    a.act("role", 2, "5")
+    a.act("role", 1, "2")
+    assert std.text.contains(a.written, "adstock(ads, ads_carry, shop)")
+    let _ = a.edit("b ~ normal(0, 1)\ny ~ normal(b * adstock(ads, 0.5), 1)", csv)
+    assert a.hints.len() == 1 && a.hints[0].fix == "adstock(ads, 0.5, shop)"
+    for e in lab.examples.all() { assert ppl.compile(e.model, e.together())?.leaks.len() == 0 }
+}
+
+/// The posterior mean of one quantity of an example, after an edit to its model.
+priv fn settles_at(i: u64, label: str, model: str) -> f64 fails { ppl.Bad } {
+    let e = lab.examples.all()[i].clone()
+    let m = ppl.compile(model, e.data)?
+    let at: u64 = 0
+    for j in 0..m.labels.len() { if m.labels[j] == label { at = j } }
+    let wide = m.labels.len()
+    let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 3, draws: 1000, target: e.target }) else { return std.f64.NAN }
+    let sum: f64 = 0.0
+    for t in 0..1000 { sum += r.draws[t * wide + at] / 1000.0 }
+    sum
+}
+
+@timeout(ms: 120000)
+test "group averages take away an effect that was never there" {
+    let model = lab.examples.all()[20].model.clone()
+    assert std.f64.abs(settles_at(20, "ads_effect", model)?) < 0.15
+    let plain = std.text.replace(std.text.replace(model, " + between * average[shop]", ""), "between ~ normal(0, 1)\n", "")
+    assert plain.len() < model.len() - 40
+    assert settles_at(20, "ads_effect", plain)? > 0.3
+    assert std.f64.abs(settles_at(21, "ads_effect", lab.examples.all()[21].model)?) < 0.15
+}
+
+@timeout(ms: 120000)
+test "the seat belt law changes only the seats it covered" {
+    let model = lab.examples.all()[22].model.clone()
+    assert std.f64.abs(settles_at(22, "front_change", model)? + 30.0) < 4.0
+    assert std.f64.abs(settles_at(22, "rear_change", model)?) < 5.0
+}
+
+@timeout(ms: 120000)
+test "examples from the sciences pass their own checks" { examples_pass([24, 26])? }
+
+test "the method decides which settings are listed, and none change meaning" {
+    let a = App.new()
+    let page = shown(a, "html", "#settings")
+    let first = std.text.find(page, "id=\"set8\"")?
+    let chains = std.text.find(page, "id=\"set0\"")?
+    assert first < chains && std.text.contains(page, "id=\"set6\"")
+    a.act("set", 8, "2")
+    page = shown(a, "html", "#settings")
+    assert a.plan.micro && !std.text.contains(page, "id=\"set6\"") && std.text.contains(page, "id=\"set3\"")
+    assert a.plan.words() == "4 500 1000 0.9 10 1 0 2 2"
+    a.act("set", 8, "1")
+    page = shown(a, "html", "#settings")
+    assert !std.text.contains(page, "id=\"set3\"") && std.text.contains(page, "id=\"set2\"")
+}
+
+test "a fit can have a chart for each group" {
+    let a = App.new()
+    let model = "b[g] ~ normal(0, 5)\ny ~ normal(b[g] + x, 1)"
+    let _ = fitted(mut a, model, "g,x,y\nn,1,2\nn,2,3\nn,3,4\ns,1,5\ns,2,6\ns,3,7\n")?
+    let one = a.fitted()
+    assert std.text.contains(one, "id=\"fit-by\"") && !std.text.contains(one, "class=\"split\"")
+    a.act("fit-by", 0, "0")
+    let two = a.fitted()
+    assert std.text.split(two, "<h4>").len() == 3 && std.text.contains(two, "<h4>g s</h4>")
+    // Every row is still counted once, and a column with no groups can't be chosen.
+    assert std.text.contains(two, "of 6 points")
+    a.act("fit-by", 0, "99")
+    assert a.fitted() == one
+}
+
+test "a long list of results starts with the single numbers" {
+    let a = App.new()
+    let data = "g,y\n"
+    for i in 0..70 { data.push("g$i,${i % 5}\n") }
+    let html = fitted(mut a, "b[g] ~ normal(0, 1)\ny ~ normal(b[g], 1)\nanswer = b[\"g1\"]", data)?
+    let answer = std.text.find(html, ">answer</button>")?
+    assert answer < std.text.find(html, ">b[g0]</button>")? && !std.text.contains(html, ">b[g65]</button>")
+    assert std.text.contains(html, "Showing 60 of 71 quantities, single numbers first.")
+}

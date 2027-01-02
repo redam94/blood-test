@@ -1,0 +1,75 @@
+/// Priors for many coefficients of which few matter.
+namespace ppl
+
+/// A positive parameter for each of `n` places, with its density.
+priv fn Parser.positive(mut p: Parser, n: u64, dist: ppl.dist.Dist, a: u64, b: u64) -> u64 {
+    let z = p.g.input(n)
+    p.g.volume(.Exp, z)
+    let x = p.g.unary(.Exp, z)
+    p.g.density(dist, x, a, b, ppl.graph.NONE)
+    x
+}
+
+/// `b[20] ~ horseshoe(scale, slab)` or `b[20] ~ r2d2(share, certainty, sd)`.
+///
+/// The horseshoe gives each coefficient a scale of its own with a very long tail, and one scale they share. `scale` is where
+/// the shared one is likely to be. The slab keeps the few large ones from running off (Piironen and Vehtari 2017).
+///
+/// R2D2 starts from how much of the outcome's variance the predictors explain together, and shares that out among them
+/// (Zhang, Naughton, Bondell and Reich 2022). Predictors should be standardized for either.
+pub fn Parser.shrunk(mut p: Parser, t: Token, move name: str, shape: u64, horseshoe: bool) fails { Bad } {
+    let usage = if horseshoe { "horseshoe(scale, slab)" } else { "r2d2(share, certainty, sd)" }
+    let word = if horseshoe { "horseshoe" } else { "r2d2" }
+    let none = ppl.graph.NONE
+    if p.wide != ONE { fail bad_at(t, "$word is for one coefficient in each place, as in b[20] ~ $usage.") }
+    let n = p.size(shape)
+    if n < 2 { fail bad_at(t, "$word compares coefficients with each other, so it needs at least two.") }
+    if p.g.size + 2 * n + 2 > MAX_SIZE { fail bad_at(t, "$word needs two parameters for each coefficient, and that is more than $MAX_SIZE.") }
+    let zero = p.g.number(0.0)
+    let one = p.g.number(1.0)
+    let first = p.single(if horseshoe { .Positive } else { .Unit }, usage)?
+    p.eat(44, if horseshoe { "and how large the real ones can be, as in $usage" } else { "and how sure you are of it, as in $usage" })?
+    let second = p.single(.Positive, usage)?
+    let spread = if horseshoe {
+        p.eat(41, "to close horseshoe")?
+        let shared = p.positive(1, .HalfCauchy, first, none)
+        let own = p.positive(n, .HalfCauchy, one, none)
+        let two = p.g.number(2.0)
+        let wide = p.positive(1, .InvGamma, two, two)
+        // Each scale is shared * own, held below the slab's.
+        let scale = p.g.binary(.Mul, own, shared)
+        let squared = p.g.unary(.Square, second)
+        let slab = p.g.binary(.Mul, wide, squared)
+        let square = p.g.unary(.Square, scale)
+        let both = p.g.binary(.Add, square, slab)
+        let left = p.g.binary(.Div, slab, both)
+        let held = p.g.unary(.Sqrt, left)
+        p.g.binary(.Mul, scale, held)
+    } else {
+        p.eat(44, "and the sd of the outcome around its mean, as in $usage")?
+        let noise = p.single(.Positive, usage)?
+        p.eat(41, "to close r2d2")?
+        let z = p.g.input(1)
+        p.g.volume(.Logistic, z)
+        let explained = p.g.unary(.Logistic, z)
+        let a = p.g.binary(.Mul, first, second)
+        let rest = p.g.binary(.Sub, one, first)
+        let b = p.g.binary(.Mul, rest, second)
+        p.g.density(.Beta, explained, a, b, none)
+        // Against the noise, the share explained is its odds.
+        let odds = p.g.unary(.Exp, z)
+        let half = p.g.number(0.5)
+        let parts = p.positive(n, .Gamma, half, one)
+        let sum = p.g.unary(.Sum, parts)
+        let share = p.g.binary(.Div, parts, sum)
+        let variance = p.g.binary(.Mul, share, odds)
+        let root = p.g.unary(.Sqrt, variance)
+        p.g.binary(.Mul, root, noise)
+    }
+    let z = p.g.input(n)
+    p.g.density(.Normal, z, zero, one, none)
+    let node = p.g.binary(.Mul, z, spread)
+    let v = p.made(t, node, shape)?
+    p.reports.push(Report { name: name.clone(), val: v })
+    p.symbols.push(Symbol { name, val: v, role: .Parameter })
+}

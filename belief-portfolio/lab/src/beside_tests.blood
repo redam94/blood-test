@@ -1,0 +1,96 @@
+namespace lab.app
+
+const SPEND: str = "region,week,tv,sales\nN,1,1,12\nN,2,2,15\nN,3,3,17\nN,4,4,21\nS,1,1,22\nS,2,3,30\nS,3,2,27\nS,4,5,38\n"
+const TRIALS: str = "region,lift,err\nN,2.5,0.5\nS,4.5,0.5\n"
+const SPLIT: str = "a[region] ~ normal(10, 10)\nb[region] ~ normal(0, 5)\ns ~ half_normal(3)\nsales ~ normal(a[region] + b[region] * tv, s)\n"
+
+/// The last thing sent for the workers to read behind the table.
+priv fn sent_beside(a: App) -> str { shown(a, "beside", "") }
+
+test "a copied outcome is pointed out, and one press reads it from its source" {
+    let a = App.new()
+    let _ = a.bring("", SPEND)
+    a.act("other", 0, "trials.csv\n$TRIALS")
+    a.act("source", 0, "")
+    a.act("recipe", 0, "join trials by region")
+    let joined = "${SPLIT}lift ~ normal(b[region], err)  # the trials"
+    assert a.edit(joined, SPEND)
+    assert a.hints.len() == 1
+    let f = a.hints[0].clone()
+    assert std.text.contains(f.message, "trials has 2 values of lift, and the join repeats them over 8 rows. Each one counts about 4 times")
+    assert f.line == 5 && f.fix == "trials.lift ~ normal(b[trials.region], trials.err)"
+    a.act("fix", 0, "")
+    assert shown(a, "swap", "5 1 30") == f.fix
+    let cured = "${SPLIT}${f.fix}  # the trials"
+    assert a.edit(cured, SPEND) && a.hints.len() == 0
+    assert std.text.contains(sent_beside(a), "trials\nregion,lift,err")
+    // Without a source in the model nothing goes along.
+    let _ = a.edit(SPLIT, SPEND)
+    assert sent_beside(a) == ""
+}
+
+test "a line that needs the main table is only pointed out" {
+    let a = App.new()
+    let _ = a.bring("", SPEND)
+    a.act("other", 0, "trials.csv\n$TRIALS")
+    a.act("source", 0, "")
+    a.act("recipe", 0, "join trials by region")
+    for tail in ["lift ~ normal(b[region] * tv, err)", "m = b[region] * tv\nlift ~ normal(m, err)", "lift ~ normal(b[region],\n  err)"] {
+        assert a.edit("$SPLIT$tail", SPEND)
+        assert a.hints.len() == 1 && a.hints[0].fix == ""
+    }
+    // Widened by hand to count once.
+    assert a.edit("${SPLIT}lift ~ normal(b[region], err * sqrt(4))", SPEND) && a.hints.len() == 0
+    // As a predictor it is meant to be repeated.
+    assert a.edit("${SPLIT}c ~ normal(0, 1)\nlog(sales) ~ normal(c * lift, 1)", SPEND) && a.hints.len() == 0
+}
+
+test "a source the model reads is cleaned, fitted and checked with it" {
+    let a = App.new()
+    let _ = a.bring("", SPEND)
+    a.act("other", 0, "trials.csv\n$TRIALS")
+    a.act("source", 0, "")
+    let model = "${SPLIT}trials.lift ~ normal(b[trials.region], trials.err)"
+    assert a.edit(model, SPEND)
+    a.act("clean", 0, "")
+    a.show_sources()
+    assert std.text.contains(shown(a, "html", "#sources-list"), "Read by the model")
+    a.sampling()
+    let p = a.made
+    let whole = "${a.data}${a.lent(model)}"
+    for i in 0..p.chains {
+        let m = ppl.compile(model, whole)?
+        if ppl.nuts.run(mut m, ppl.nuts.Settings { seed: i + 1, warmup: p.warmup, draws: p.draws }) is .Some(r) { a.chain(r.draws, r.checks, r.predictions, r.fits, r.lost, r.capped, r.gradients, r.records, r.reach) }
+    }
+    a.finish(5.0)
+    let html = shown(a, "html", "#result")
+    assert std.text.contains(html, "<option value=\"0\" selected") && std.text.contains(html, "trials.lift</code>:") && !std.text.contains(html, "NaN")
+    a.act("tab", 2, "")
+    assert std.text.contains(shown(a, "html", "#unseen"), "Only <code>sales</code> counts here")
+    // Chosen, it is judged on its own, without charts over a table it isn't in.
+    a.act("main", 0, "1")
+    assert a.main() == 1 && a.sites[a.fit_site].name == "sales"
+    // A step on the source reaches the model and puts the fit out of date.
+    a.act("source", 1, "")
+    a.act("step-add", 0, "drop err")
+    assert a.source == 1
+    assert !a.edit(model, SPEND)
+    assert std.text.contains(a.flaws[0].message, "trials has no column called err.")
+    a.act("step-table", 0, "")
+    assert !a.edit(model, SPEND)
+    assert std.text.contains(a.flaws[0].message, "There is no source called trials.")
+}
+
+test "a source's columns are offered as they are typed" {
+    let a = App.new()
+    let _ = a.bring("", SPEND)
+    a.act("other", 0, "trials.csv\n$TRIALS")
+    a.act("source", 0, "")
+    a.act("words", 1, "y = trials.")
+    let list = shown(a, "html", "#words")
+    assert std.text.contains(list, "data-word=\"trials.lift\"") && std.text.contains(list, "data-over=\"7\"")
+    a.act("words", 1, "y = trials.li")
+    assert std.text.contains(shown(a, "html", "#words"), "data-word=\"trials.lift\" data-over=\"9\"")
+    let _ = a.edit("${SPLIT}trials.lift ~ normal(0, 1)", SPEND)
+    assert std.text.contains(shown(a, "html", "#ink"), "<i class=\"v\">trials.lift</i>")
+}

@@ -1,0 +1,345 @@
+/// The files beside the main table. Each has its own original and its own steps, and is joined once it is clean.
+///
+/// The workspace works on the fields of `App` that belong to the main table. `trade` puts those of the open source in
+/// their place for as long as one action takes, so everything outside the workspace only ever sees the main table.
+namespace lab.app
+
+/// What the workspace keeps for one source.
+pub struct Side {
+    raw: str = ""
+    recipe: Vec<Stage> = []
+    clean: ppl.Cleaned = ppl.Cleaned { sheet: ppl.Sheet { names: [], cells: [], from: [] }, done: [], trouble: "" }
+    last: ppl.Cleaned = ppl.Cleaned { sheet: ppl.Sheet { names: [], cells: [], from: [] }, done: [], trouble: "" }
+    trouble: str = ""
+    concerns: Vec<ppl.Concern> = []
+    swept: bool = false
+    spared: Vec<str> = []
+    draft: Draft = Draft {}
+    editing: u64 = NONE
+    past: Vec<str> = []
+    peek: u64 = 0
+    table: ppl.Table = ppl.Table { columns: [], rows: 0 }
+}
+
+/// Swap the open source with the main table. Always done twice within one action.
+pub fn App.trade(mut a: App) {
+    if a.source == 0 || a.source > a.sides.len() { return }
+    let s = std.mem.replace(mut a.sides[a.source - 1], Side {})
+    std.mem.swap(mut a.raw, mut s.raw)
+    std.mem.swap(mut a.recipe, mut s.recipe)
+    std.mem.swap(mut a.clean, mut s.clean)
+    std.mem.swap(mut a.last, mut s.last)
+    std.mem.swap(mut a.trouble, mut s.trouble)
+    std.mem.swap(mut a.concerns, mut s.concerns)
+    std.mem.swap(mut a.swept, mut s.swept)
+    std.mem.swap(mut a.spared, mut s.spared)
+    std.mem.swap(mut a.draft, mut s.draft)
+    std.mem.swap(mut a.editing, mut s.editing)
+    std.mem.swap(mut a.past, mut s.past)
+    std.mem.swap(mut a.peek, mut s.peek)
+    std.mem.swap(mut a.table, mut s.table)
+    a.sides[a.source - 1] = move s
+}
+
+/// Run the open source's steps, and hand the result to the main table's joins.
+priv fn App.settle_side(mut a: App) {
+    if a.source == 0 { return }
+    a.trade()
+    a.rework()
+    // Without steps there is still a table to join and to show.
+    if a.steps_on().len() == 0 {
+        a.clean = a.made_by(a.raw, [], 0)
+        a.last = a.clean.clone()
+    }
+    a.table = try { ppl.Table.parse(a.clean.sheet.csv())? } catch { ppl.Bad { .. } => ppl.Table { columns: [], rows: 0 } }
+    let why = if a.trouble.len() > 0 { "Its step ${a.stopped()} can't run." } else if a.clean.sheet.names.len() == 0 { "It can't be read yet." } else { "" }
+    let sheet = a.clean.sheet.clone()
+    a.trade()
+    a.others[a.source - 1].sheet = move sheet
+    a.others[a.source - 1].trouble = why
+    a.touched = false
+    if a.lends(a.source - 1) { a.restep = true }
+}
+
+/// Whether the main table's steps take from this source.
+priv fn App.lends(a: App, k: u64) -> bool { a.joined(k) || a.quoted_in(k) }
+
+priv fn App.joined(a: App, k: u64) -> bool {
+    for s in a.recipe { if s.on && ppl.lender(s.text) == a.others[k].name { return true } }
+    false
+}
+
+/// Whether the model reads from this source itself.
+priv fn App.quoted_in(a: App, k: u64) -> bool { ppl.sources_of(a.model).contains(a.others[k].name) }
+
+/// The sources a model reads from, written the way the compiler takes them, to go behind the main table.
+pub fn App.lent(a: App, model: str) -> str {
+    let out = ""
+    if !std.text.contains(model, ".") { return out }
+    for name in ppl.sources_of(model) {
+        for t in a.others {
+            if t.name != name { continue }
+            let why = if t.trouble.len() > 0 { t.trouble.clone() } else if t.sheet.names.len() == 0 { "It can't be read yet." } else { "" }
+            out.push(ppl.enclose(t.name, if why.len() > 0 { "" } else { t.sheet.csv() }, why))
+        }
+    }
+    out
+}
+
+/// Outcomes that a join copied down the main table. Each copy would count as another observation.
+pub fn App.repeats(a: App) -> Vec<ppl.Flaw> {
+    let out: Vec<ppl.Flaw> = []
+    for s in a.sites {
+        if s.source.len() > 0 || s.helper || s.values.len() != a.table.rows { continue }
+        for step in a.recipe {
+            if !step.on || !step.text.trim().starts_with("join ") { continue }
+            for t in a.others {
+                if t.name != ppl.lender(step.text) { continue }
+                let .Some(k) = t.sheet.find(s.name) else { continue }
+                let own: u64 = 0
+                for c in t.sheet.cells[k] { if c.trim().len() > 0 { own += 1 } }
+                if own == 0 || s.seen.len() <= own { continue }
+                let times = (s.seen.len() + own / 2) / own
+                let (line, col, end) = ppl.find_word(a.model, 1, s.name)
+                for p in a.pieces {
+                    if p.name != s.name || p.stand != .Observed { continue }
+                    let place = ppl.find_word(a.model, p.line, s.name)
+                    line = place.0
+                    col = place.1
+                    end = place.2
+                }
+                // A line that already mentions how often they repeat has most likely been corrected by hand.
+                let lines = std.text.split(a.model, "\n")
+                let by_hand = false
+                if line >= 1 && line <= lines.len() {
+                    for w in std.text.split(std.text.replace(std.text.replace(lines[line - 1], "(", " "), ")", " "), " ") { by_hand = by_hand || w == "$times" }
+                }
+                if by_hand { continue }
+                let f = ppl.Flaw { line, col, end: std.num.max(end, col + 1), message: "${t.name} has ${count(own, "value")} of ${s.name}, and the join repeats them over ${s.seen.len()} rows. Each one counts about $times times, so the fit will be far too sure of itself. Read them from the source instead, as ${t.name}.${s.name}." }
+                if a.rewired(s.name, t) is .Some((fix, stop)) {
+                    f.fix = fix
+                    f.end = stop
+                }
+                out.push(move f)
+            }
+        }
+    }
+    out
+}
+
+/// The line about a column, reading everything it can from a source instead. Nothing if the line needs more than the
+/// source has. Also where the line ends.
+priv fn App.rewired(a: App, name: str, t: ppl.Other) -> Option<(str, u64)> {
+    let at: u64 = 0
+    for p in a.pieces { if p.name == name && p.stand == .Observed { at = p.line } }
+    let lines = std.text.split(a.model, "\n")
+    if at == 0 || at > lines.len() { return .None }
+    // Everything on the line has to go along with the source's rows.
+    for p in a.pieces {
+        if p.name != name || p.stand != .Observed { continue }
+        for x in p.from {
+            if t.sheet.find(x).is_some() { continue }
+            for q in a.pieces { if q.name == x && q.plate == "row" { return .None } }
+        }
+    }
+    let owned = std.bytes.of_str(lines[at - 1])
+    let s = owned.view_of()
+    let out = ""
+    let (i, depth): (u64, u64) = (0, 0)
+    let stop: u64 = 0
+    let begun = false
+    while i < s.len() && s[i] != 35 {
+        let from = i
+        if wordy(s[i]) && !(s[i] >= 48 && s[i] <= 57) {
+            i = ppl.word_end(s, i)
+            let word = std.text.from_utf8_lossy(s[from..i])
+            // It has to start with the column itself.
+            if !begun && word != name { return .None }
+            begun = true
+            let column = false
+            for c in a.table.columns { column = column || c.name == word }
+            if t.sheet.find(word).is_some() { out.push("${t.name}.$word") } else if column { return .None } else { out.push(word) }
+            stop = i
+            continue
+        }
+        if s[i] == 40 || s[i] == 91 { depth += 1 }
+        if s[i] == 41 || s[i] == 93 { depth = std.num.max(depth, 1) - 1 }
+        i += 1
+        while i < s.len() && s[i] >= 128 { i += 1 }
+        if begun { out.push(std.text.from_utf8_lossy(s[from..i])) }
+        if s[from] != 32 && s[from] != 9 && s[from] != 13 { stop = i }
+    }
+    // A statement that goes on below can't be put back in one piece.
+    if depth > 0 || !begun || ppl.find_word(lines[at - 1], 1, name).1 == 0 { return .None }
+    let last = out.trim()
+    if last.len() == 0 || std.text.contains("~,+-*/^=", last[last.len() - 1..last.len()]) { return .None }
+    .Some((last, stop + 1))
+}
+
+/// Save the sources with the work. Adding one to an example makes it the visitor's own.
+priv fn App.hand_over(mut a: App) {
+    let out = ""
+    for i in 0..a.others.len() {
+        let steps = a.steps_of(i)
+        out.push("${a.others[i].name} ${a.sides[i].raw.len()} ${steps.len()}\n${a.sides[i].raw}$steps")
+    }
+    a.send("tables", "", move out)
+}
+
+priv fn App.steps_of(a: App, i: u64) -> str {
+    let out: Vec<str> = []
+    for s in a.sides[i].recipe { out.push(if s.on { s.text.clone() } else { "# ${s.text}" }) }
+    std.text.join(out, "\n")
+}
+
+priv fn App.save_sources(mut a: App) {
+    a.hand_over()
+    if !a.mine {
+        a.changed = true
+        a.own()
+    }
+    a.send("keep", "", if a.changed { "${a.examples[a.example].name}, changed" } else { "Pasted rows" })
+}
+
+priv fn length(text: str) -> u64 {
+    let x = try { std.num.parse_f64(text)? } catch { std.Malformed { .. } => 0.0 }
+    if x >= 1.0 && x < 1e9 { x.to_u64() } else { 0 }
+}
+
+/// Take back what `hand_over` gave: a line with a name and two lengths, then that much original and that much of steps.
+/// Work saved before sources had steps has one length.
+pub fn App.take_tables(mut a: App, text: str) {
+    a.others = []
+    a.sides = []
+    a.source = 0
+    a.told = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let rest = text[at..text.len()]
+        let end = try { rest.find("\n")? } catch { std.NotFound { .. } => break }
+        let parts = std.text.split(rest[0..end].clone(), " ")
+        if parts.len() < 2 || parts.len() > 3 { break }
+        let size = length(parts[1])
+        let more = if parts.len() == 3 { length(parts[2]) } else { 0 }
+        let from = at + end + 1
+        if size == 0 || from + size + more > text.len() { break }
+        a.others.push(ppl.Other { name: parts[0].clone(), sheet: ppl.Sheet { names: [], cells: [], from: [] } })
+        a.sides.push(Side { raw: text[from..from + size].clone(), recipe: recipe_of(text[from + size..from + size + more]) })
+        a.source = a.others.len()
+        a.settle_side()
+        at = from + size + more
+    }
+    a.source = 0
+    a.hand_over()
+}
+
+/// A file for the sources. `text` is its name and then what is in it. `n` is 0 to add it, 1 if it was too large to open,
+/// and 2 to put it in the place of the open source's original, which keeps the steps.
+pub fn App.add_table(mut a: App, text: str, n: u64) {
+    let cut = try { text.find("\n")? } catch { std.NotFound { .. } => return }
+    let file = text[0..cut].clone()
+    let raw = text[cut + 1..text.len()].clone()
+    a.told = if n == 1 { "$file is over 20 MB, which is more than the lab can take." } else if raw.trim().len() == 0 { "$file is empty." } else { "" }
+    if a.told.len() > 0 { return a.show_sources() }
+    if n == 2 {
+        if a.source == 0 { return }
+        a.sides[a.source - 1].raw = move raw
+    } else {
+        let name = ppl.table_name(file, a.others)
+        a.others.push(ppl.Other { name, sheet: ppl.Sheet { names: [], cells: [], from: [] } })
+        a.sides.push(Side { raw })
+        a.source = a.others.len()
+    }
+    a.settle_side()
+    a.save_sources()
+    a.show_clean()
+    a.steer()
+}
+
+/// Something in the workspace was used. Whatever source is open, the main table's fields are its own again afterwards.
+pub fn App.tend(mut a: App, act: str, n: u64, value: str) {
+    if act == "source" {
+        if n > a.others.len() { return }
+        a.source = n
+        a.told = ""
+        a.show_clean()
+        return a.steer()
+    }
+    if act == "step-table" { return a.remove_source(n) }
+    if act == "step-join" { return a.start_join() }
+    a.trade()
+    if act == "try" { a.foresee(value) } else if act.starts_with("step-") && act != "step-edit" { a.work(act, n, value) } else { a.shape(act, n, value) }
+    a.trade()
+    if a.source == 0 { return }
+    if a.touched {
+        a.settle_side()
+        a.save_sources()
+        a.show_clean()
+        a.steer()
+    } else if act == "step-spare" { a.show_clean() }
+}
+
+priv fn App.remove_source(mut a: App, n: u64) {
+    if n >= a.others.len() { return }
+    if a.lends(n) { a.restep = true }
+    let (kept, sides): (Vec<ppl.Other>, Vec<Side>) = ([], [])
+    for i in 0..a.others.len() {
+        if i == n { continue }
+        kept.push(a.others[i].clone())
+        sides.push(std.mem.replace(mut a.sides[i], Side {}))
+    }
+    a.others = move kept
+    a.sides = move sides
+    a.source = if a.source == n + 1 { 0 } else if a.source > n + 1 { a.source - 1 } else { a.source }
+    a.told = ""
+    a.draft = Draft {}
+    a.save_sources()
+    a.show_clean()
+    a.steer()
+}
+
+/// Go to the main table with a join of the open source ready to add, by the column that both have.
+priv fn App.start_join(mut a: App) {
+    if a.source == 0 { return }
+    let k = a.source - 1
+    a.source = 0
+    a.sweep()
+    a.editing = NONE
+    a.draft = Draft { tool: JOIN, choice: k }
+    for n in a.clean.sheet.names { if a.draft.column.len() == 0 && a.others[k].sheet.find(n).is_some() { a.draft.column = n.clone() } }
+    a.draft.text = a.worded()
+    a.show_clean()
+    a.steer()
+}
+
+/// The heading over the open source, what to do with it, and the way on.
+pub fn App.source_purpose(a: App) -> (str, str, str) {
+    let t = a.others[a.source - 1].clone()
+    let back = "<button type=\"button\" class=\"next\" data-act=\"source\" data-n=\"0\">Back to the main table</button>"
+    if t.sheet.names.len() == 0 { return ("${escape(t.name)} needs a hand before it can be read", "Take the suggestion below, say how to read it, or replace the file with a corrected one.", "") }
+    if t.trouble.len() > 0 { return ("Clean ${escape(t.name)}", "One of its steps can't run, so it can't be joined yet.", "") }
+    if a.lends(a.source - 1) { return ("Clean ${escape(t.name)}", if a.joined(a.source - 1) { "The main table takes it as these steps leave it." } else { "The model reads it as these steps leave it." }, back) }
+    ("Clean ${escape(t.name)}", "It has its own steps. Join it when each of the main table's rows needs something from it. If its rows are measurements of their own, such as a few tests, leave it as it is and write <code>${escape(t.name)}.column</code> in the model.", "<button type=\"button\" class=\"next\" data-act=\"step-join\" data-n=\"0\">Join it to the main table</button>")
+}
+
+priv fn source_row(n: u64, open: bool, name: str, state: str, words: str, gone: str) -> str {
+    "<li data-state=\"$state\"><button type=\"button\" id=\"source$n\" data-act=\"source\" data-n=\"$n\" aria-pressed=\"$open\"><b>$name</b><span>$words</span></button>$gone</li>"
+}
+
+pub fn App.show_sources(mut a: App) {
+    let many = a.others.len()
+    let steps = a.steps_on().len()
+    let state = if a.trouble.len() > 0 { "bad" } else { "ok" }
+    let words = if a.table.columns.len() == 0 { "Can't be read yet" } else if a.trouble.len() > 0 { "Step ${a.stopped()} can't run" } else { "${count(a.table.rows, "row")}, ${count(steps, "step")}. The model gets this one" }
+    let html = source_row(0, a.source == 0, "Main table", state, words, "")
+    for i in 0..many {
+        let t = a.others[i].clone()
+        let on: u64 = 0
+        for s in a.sides[i].recipe { if s.on { on += 1 } }
+        let (state, words) = if t.sheet.names.len() == 0 { ("bad", "Can't be read yet") } else if t.trouble.len() > 0 { ("bad", t.trouble.clone()) } else { ("ok", "${count(t.sheet.from.len(), "row")}, ${count(on, "step")}. ${if a.joined(i) && a.quoted_in(i) { "Joined, and read by the model" } else if a.joined(i) { "Joined" } else if a.quoted_in(i) { "Read by the model" } else { "Not joined yet" }}") }
+        html.push(source_row(i + 1, a.source == i + 1, "<code>${escape(t.name)}</code>", state, words, icon("step-table", i, "Remove the source ${t.name}", "M4 4L12 12M12 4L4 12")))
+    }
+    let list = if many == 0 { "<p class=\"note\">Add another file to bring in more columns, such as prices for each store, or more rows. It gets steps of its own.</p>" } else { "<ul>$html</ul>" }
+    a.send("html", "#sources-list", "<h2>Sources</h2>$list${if a.told.len() > 0 { "<p class=\"note\" data-state=\"bad\" role=\"alert\">${escape(a.told)}</p>" } else { "" }}")
+    a.send("text", "#swap-name", if a.source == 0 { "Replace the main table's file" } else { "Replace this file" })
+}

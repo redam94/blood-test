@@ -1,0 +1,164 @@
+/// The chains as they move, drawn while a fit runs.
+namespace lab.app
+
+/// Quantities that can be watched, and points kept for each chain.
+const WATCHED: u64 = 40
+const KEPT: u64 = 500
+
+/// One chain's path so far. When it fills up, every other point goes and the pace halves.
+priv struct Strand {
+    /// `wide` numbers for each point.
+    points: Vec<f64> = []
+    /// Which transition each point is.
+    times: Vec<f64> = []
+    stride: u64 = 1
+    seen: u64 = 0
+    done: u64 = 0
+    /// Transitions that diverged, warm-up aside.
+    failed: Vec<f64> = []
+}
+
+/// Take in what a chain has done since it last spoke: one row of quantities for each transition,
+/// and which of its kept draws diverged. With no rows, the chain is done and `lost` is all of them.
+pub fn App.moved(mut a: App, chain: u64, rows: [f64], done: u64, lost: [f64]) {
+    let width = a.labels.len()
+    if width == 0 || chain >= a.made.chains { return }
+    while a.strands.len() < a.made.chains { a.strands.push(Strand {}) }
+    let wide = std.num.min(width, WATCHED)
+    let n = rows.len() / width
+    for i in 0..n {
+        a.strands[chain].seen += 1
+        if a.strands[chain].seen % a.strands[chain].stride != 0 { continue }
+        for j in 0..wide { a.strands[chain].points.push(rows[i * width + j]) }
+        a.strands[chain].times.push((done + i + 1 - n).to_f64())
+        if a.strands[chain].times.len() < KEPT { continue }
+        a.strands[chain].stride *= 2
+        for k in 0..KEPT / 2 {
+            for j in 0..wide { a.strands[chain].points[k * wide + j] = a.strands[chain].points[(2 * k + 1) * wide + j] }
+            a.strands[chain].times[k] = a.strands[chain].times[2 * k + 1]
+        }
+        a.strands[chain].points.truncate(KEPT / 2 * wide)
+        a.strands[chain].times.truncate(KEPT / 2)
+    }
+    a.strands[chain].done = done
+    if n == 0 { a.strands[chain].failed.clear() }
+    for t in lost { a.strands[chain].failed.push(a.made.warmup.to_f64() + t + 1.0) }
+}
+
+/// One watched quantity along a chain.
+pub fn App.strand(a: App, chain: u64, j: u64) -> Vec<f64> {
+    let wide = std.num.min(a.labels.len(), WATCHED)
+    let out: Vec<f64> = []
+    let i = j
+    while i < a.strands[chain].points.len() {
+        out.push(a.strands[chain].points[i])
+        i += wide
+    }
+    out
+}
+
+/// Ends of the newer half of every chain, so the view closes in as the chains settle.
+pub fn App.recent(a: App, j: u64) -> (f64, f64) {
+    let xs: Vec<f64> = []
+    for c in 0..a.strands.len() {
+        let own = a.strand(c, j)
+        for i in own.len() / 2..own.len() { xs.push(own[i]) }
+    }
+    ends(xs)
+}
+
+/// Set out the live view. Its parts are repainted separately, so that a choice in progress is not lost.
+pub fn App.open_live(mut a: App) {
+    let wide = std.num.min(a.labels.len(), WATCHED)
+    if wide == 0 { return }
+    a.wiped = true
+    if a.watch_x >= wide { a.watch_x = 0 }
+    if a.watch_y >= wide || a.watch_y == a.watch_x { a.watch_y = if a.watch_x == 0 && wide > 1 { 1 } else { 0 } }
+    let xs = ""
+    let ys = ""
+    for j in 0..wide {
+        xs.push(option(j, a.labels[j], a.watch_x == j))
+        ys.push(option(j, a.labels[j], a.watch_y == j))
+    }
+    let pair = if wide > 1 { " <label>and <select id=\"watch-y\" data-act=\"watch-y\">$ys</select></label>" } else { "" }
+    a.send("html", "#result", "<section class=\"live\"><h2>${a.made.chains} chains, looking for the answer</h2><p class=\"note\" id=\"live-note\"></p><div id=\"live-bars\"></div><p class=\"picks\"><label>Watch <select id=\"watch-x\" data-act=\"watch-x\">$xs</select></label>$pair</p><div id=\"live-map\"></div><div id=\"live-trace\"></div><p class=\"note\">Good chains end up wandering over the same ground. One that stays apart is a warning.</p></section>")
+    a.send("@data-stale", "#result", "false")
+}
+
+/// Repaint the live view. `ms` is how long the fit has run, and `total` the transitions in a chain.
+pub fn App.paint(mut a: App, ms: f64, warmup: u64, total: u64) {
+    if a.strands.len() < a.made.chains || total == 0 { return }
+    let bars = ""
+    let made: u64 = 0
+    let slowest = total
+    let apart: u64 = 0
+    for c in 0..a.made.chains {
+        let s = a.strands[c].done
+        made += s
+        slowest = std.num.min(slowest, s)
+        let failed = a.strands[c].failed.len()
+        apart += failed
+        let count = if failed > 0 { ", <b class=\"bad\">$failed diverged</b>" } else { "" }
+        let stage = if s >= total { "done" } else if s >= warmup { "sampling" } else { "warming up" }
+        let share = 100.0 * s.to_f64() / total.to_f64()
+        bars.push("<p class=\"bar c$c\"><span>Chain ${c + 1}</span><i><b style=\"width:${std.text.fmt_f64_fixed(share, 1)}%\"></b><u style=\"left:${std.text.fmt_f64_fixed(100.0 * warmup.to_f64() / total.to_f64(), 1)}%\"></u></i><span>$stage$count</span></p>")
+    }
+    a.send("html", "#live-bars", move bars)
+    let left = if slowest > 0 { ms / slowest.to_f64() * (total - slowest).to_f64() / 1000.0 } else { 0.0 }
+    let wait = if slowest < total / 20 { "" } else if left < 1.5 { " Nearly there." } else { " About ${whole(left)} seconds left." }
+    let bad = if apart > 0 { " ${if apart == 1 { "1 draw has" } else { "$apart draws have" }} diverged so far." } else { "" }
+    a.send("text", "#live-note", "$made of ${total * a.made.chains} steps.$wait$bad")
+
+    let two = std.num.min(a.labels.len(), WATCHED) > 1
+    let (x0, x1) = a.recent(a.watch_x)
+    let want: [f64; 4] = [x0, x1, 0.0, 1.0]
+    if two {
+        let (y0, y1) = a.recent(a.watch_y)
+        want[2] = y0
+        want[3] = y1
+    }
+    // Ease the view towards where it should be, so that it does not jump.
+    let ease = 1.0 - std.f64.exp(-std.f64.max(0.0, ms - a.painted) / 200.0)
+    a.painted = ms
+    for i in 0..4 { a.frame[i] = if a.framed { a.frame[i] + ease * (want[i] - a.frame[i]) } else { want[i] } }
+    a.framed = true
+    let name = a.labels[a.watch_x].clone()
+    let map = ""
+    let traces = "<path class=\"warm\" d=\"M0 0H${std.text.fmt_f64_fixed(600.0 * warmup.to_f64() / total.to_f64(), 1)}V300H0Z\"/>"
+    let heads = ""
+    let failures: Vec<f64> = []
+    for c in 0..a.made.chains {
+        let xs = a.strand(c, a.watch_x)
+        let n = xs.len()
+        if n == 0 { continue }
+        for i in 0..n { xs[i] = place(xs[i], a.frame[0], a.frame[1]) }
+        let times: Vec<f64> = []
+        let held: Vec<f64> = []
+        let step = n / 250 + 1
+        for i in 0..n {
+            if i % step != 0 && i + 1 != n { continue }
+            times.push(a.strands[c].times[i] / total.to_f64())
+            held.push(std.f64.clamp(xs[i], 0.0, 1.0))
+        }
+        traces.push(line(times, held, "c$c"))
+        for t in a.strands[c].failed { failures.push(t / total.to_f64()) }
+        if !two { continue }
+        let ys = a.strand(c, a.watch_y)
+        for i in 0..n { ys[i] = place(ys[i], a.frame[2], a.frame[3]) }
+        map.push(dots(xs, ys, "dot c$c"))
+        let tail = if n > 10 { n - 10 } else { 0 }
+        for i in tail..n {
+            xs[i] = std.f64.clamp(xs[i], 0.0, 1.0)
+            ys[i] = std.f64.clamp(ys[i], 0.0, 1.0)
+        }
+        heads.push(line(xs[tail..n], ys[tail..n], "tail c$c"))
+        heads.push(dots(xs[n - 1..n], ys[n - 1..n], "head c$c"))
+    }
+    traces.push(rug(failures))
+    let f = a.frame
+    if two {
+        let other = a.labels[a.watch_y].clone()
+        a.send("html", "#live-map", framed("$map$heads", name, other, (figure(f[0]), figure(f[1])), (figure(f[2]), figure(f[3])), "Where each chain has been, $other against $name"))
+    }
+    a.send("html", "#live-trace", framed(traces, "step", name, ("1", "$total"), (figure(f[0]), figure(f[1])), "$name along each chain, with the warm-up shaded"))
+}

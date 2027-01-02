@@ -1,0 +1,203 @@
+/// Dense linear algebra on flat, row-major slices, with the reverse sweeps that derivatives need.
+///
+/// Nothing here allocates. A matrix that cannot be factored gives NaN, which the sampler rejects.
+namespace ppl.linear
+
+/// Up to this many columns, a plain loop beats starting a vector one.
+const SMALL: u64 = 4
+
+priv fn dot(a: [f64], b: [f64]) -> f64 {
+    let sum = std.simd.f64x2.splat(0.0)
+    let i: u64 = 0
+    while i + 2 <= a.len() {
+        sum = sum + std.simd.f64x2.load_slice(a, i) * std.simd.f64x2.load_slice(b, i)
+        i += 2
+    }
+    std.simd.f64x2.reduce_add(sum) + (if i < a.len() { a[i] * b[i] } else { 0.0 })
+}
+
+/// y += x * s
+priv fn axpy(mut y: [f64], x: [f64], s: f64) {
+    if s == 0.0 { return }
+    let k = std.simd.f64x2.splat(s)
+    let i: u64 = 0
+    while i + 2 <= y.len() {
+        std.simd.f64x2.store_slice(std.simd.f64x2.load_slice(y, i) + std.simd.f64x2.load_slice(x, i) * k, mut y, i)
+        i += 2
+    }
+    if i < y.len() { y[i] += x[i] * s }
+}
+
+/// out += a b, where a has k columns.
+pub fn multiply(mut out: [f64], a: [f64], b: [f64], k: u64) {
+    let n = a.len() / k
+    let m = b.len() / k
+    if m == 1 {
+        for i in 0..n { out[i] += dot(a[i * k..(i + 1) * k], b) }
+        return
+    }
+    for i in 0..n {
+        if m <= SMALL {
+            for j in 0..k {
+                let s = a[i * k + j]
+                for c in 0..m { out[i * m + c] += b[j * m + c] * s }
+            }
+            continue
+        }
+        for j in 0..k { axpy(mut out[i * m..(i + 1) * m], b[j * m..(j + 1) * m], a[i * k + j]) }
+    }
+}
+
+/// Derivatives of `multiply`: da += w bT.
+pub fn multiply_left(mut da: [f64], w: [f64], b: [f64], k: u64) {
+    let n = da.len() / k
+    let m = b.len() / k
+    if m == 1 {
+        for i in 0..n { axpy(mut da[i * k..(i + 1) * k], b, w[i]) }
+        return
+    }
+    for i in 0..n {
+        for j in 0..k { da[i * k + j] += dot(w[i * m..(i + 1) * m], b[j * m..(j + 1) * m]) }
+    }
+}
+
+/// Derivatives of `multiply`: db += aT w.
+pub fn multiply_right(mut db: [f64], w: [f64], a: [f64], k: u64) {
+    let n = a.len() / k
+    let m = db.len() / k
+    for i in 0..n {
+        if m == 1 {
+            axpy(mut db, a[i * k..(i + 1) * k], w[i])
+        } else if m <= SMALL {
+            for j in 0..k {
+                let s = a[i * k + j]
+                for c in 0..m { db[j * m + c] += w[i * m + c] * s }
+            }
+        } else {
+            for j in 0..k { axpy(mut db[j * m..(j + 1) * m], w[i * m..(i + 1) * m], a[i * k + j]) }
+        }
+    }
+}
+
+pub fn transpose(mut out: [f64], a: [f64], k: u64) {
+    let n = a.len() / k
+    for i in 0..n {
+        for j in 0..k { out[j * n + i] += a[i * k + j] }
+    }
+}
+
+/// The lower factor of a symmetric matrix. Only its lower triangle is read.
+pub fn cholesky(mut l: [f64], a: [f64], n: u64) {
+    std.slice.fill(mut l, 0.0)
+    for i in 0..n {
+        for j in 0..i { l[i * n + j] = (a[i * n + j] - dot(l[i * n..i * n + j], l[j * n..j * n + j])) / l[j * n + j] }
+        let rest = a[i * n + i] - dot(l[i * n..i * n + i], l[i * n..i * n + i])
+        if !(rest > 0.0) {
+            std.slice.fill(mut l, std.f64.NAN)
+            return
+        }
+        l[i * n + i] = std.f64.sqrt(rest)
+    }
+}
+
+/// Undo `cholesky` one step at a time, last step first. `w` holds the derivatives of the factor
+/// and is used up. Derivatives go to the lower triangle, the only part `cholesky` reads.
+pub fn cholesky_back(mut da: [f64], mut w: [f64], l: [f64], n: u64) {
+    let i = n
+    while i > 0 {
+        i -= 1
+        let g = w[i * n + i] / (2.0 * l[i * n + i])
+        da[i * n + i] += g
+        axpy(mut w[i * n..i * n + i], l[i * n..i * n + i], -2.0 * g)
+        let j = i
+        while j > 0 {
+            j -= 1
+            let h = w[i * n + j] / l[j * n + j]
+            da[i * n + j] += h
+            w[j * n + j] -= h * l[i * n + j]
+            axpy(mut w[i * n..i * n + j], l[j * n..j * n + j], -h)
+            axpy(mut w[j * n..j * n + j], l[i * n..i * n + j], -h)
+        }
+    }
+}
+
+/// Solve L x = b in place, for lower triangular L and any number of columns.
+pub fn forward(l: [f64], mut x: [f64], n: u64) {
+    let m = x.len() / n
+    for i in 0..n {
+        if m == 1 {
+            x[i] = (x[i] - dot(l[i * n..i * n + i], x[0..i])) / l[i * n + i]
+            continue
+        }
+        for c in 0..m {
+            let s = x[i * m + c]
+            for j in 0..i { s -= l[i * n + j] * x[j * m + c] }
+            x[i * m + c] = s / l[i * n + i]
+        }
+    }
+}
+
+/// Solve LT x = b in place.
+pub fn backward(l: [f64], mut x: [f64], n: u64) {
+    let m = x.len() / n
+    let i = n
+    while i > 0 {
+        i -= 1
+        for c in 0..m { x[i * m + c] /= l[i * n + i] }
+        if m == 1 {
+            let s = x[i]
+            axpy(mut x[0..i], l[i * n..i * n + i], -s)
+            continue
+        }
+        for j in 0..i {
+            for c in 0..m { x[j * m + c] -= l[i * n + j] * x[i * m + c] }
+        }
+    }
+}
+
+/// Overwrite `a` with its inverse by Gauss-Jordan elimination, and return the log of the size of
+/// its determinant. `spare` needs n numbers.
+pub fn invert(mut a: [f64], mut spare: [f64], n: u64) -> f64 {
+    let size: f64 = 0.0
+    // Row swaps, undone as column swaps at the end. The spare numbers remember them.
+    for p in 0..n {
+        let best = p
+        for i in p..n {
+            if std.f64.abs(a[i * n + p]) > std.f64.abs(a[best * n + p]) { best = i }
+        }
+        let pivot = a[best * n + p]
+        if !(std.f64.abs(pivot) > 0.0) {
+            std.slice.fill(mut a, std.f64.NAN)
+            return std.f64.NAN
+        }
+        size += std.f64.ln(std.f64.abs(pivot))
+        spare[p] = best.to_f64()
+        if best != p {
+            for c in 0..n {
+                let t = a[p * n + c]
+                a[p * n + c] = a[best * n + c]
+                a[best * n + c] = t
+            }
+        }
+        a[p * n + p] = 1.0
+        for c in 0..n { a[p * n + c] /= pivot }
+        for i in 0..n {
+            if i == p { continue }
+            let f = a[i * n + p]
+            a[i * n + p] = 0.0
+            for c in 0..n { a[i * n + c] -= f * a[p * n + c] }
+        }
+    }
+    let p = n
+    while p > 0 {
+        p -= 1
+        let best = spare[p].to_u64()
+        if best == p { continue }
+        for r in 0..n {
+            let t = a[r * n + p]
+            a[r * n + p] = a[r * n + best]
+            a[r * n + best] = t
+        }
+    }
+    size
+}

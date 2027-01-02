@@ -1,0 +1,254 @@
+/// The editor's other half: colours for the language, a mark under every mistake, and words to finish.
+namespace lab.app
+
+/// What a word is to a reader: k for the language's own small words, d a distribution, f a function,
+/// v a column, p a name the model gave.
+pub fn App.class_of(a: App, word: str, called: bool, dists: [str], functions: [str]) -> str {
+    if called {
+        if among(word, dists) { return "d" }
+        return "f"
+    }
+    if word == "noncentered" || word == "summed" || word == "inf" { return "k" }
+    for c in a.table.columns { if c.name == word { return "v" } }
+    if std.text.contains(word, ".") { return "v" }
+    if among(word, functions) { return "f" }
+    "p"
+}
+
+priv fn among(word: str, all: [str]) -> bool {
+    for x in all { if x == word { return true } }
+    false
+}
+
+priv fn wordy(c: u8) -> bool { (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 || (c >= 48 && c <= 57) }
+
+/// Colour the model, with a line number beside every line. Never fails, whatever the text is.
+pub fn App.paint_code(mut a: App, src: str) {
+    let owned = std.bytes.of_str(src)
+    let s = owned.view_of()
+    let dists: Vec<str> = []
+    let functions: Vec<str> = []
+    for (usage, _, dist) in ppl.words() { if dist { dists.push(ppl.head(usage)) } else { functions.push(ppl.head(usage)) } }
+    for f in a.functions { functions.push(ppl.head(f)) }
+    let on = if a.chosen < a.pieces.len() { a.pieces[a.chosen].line } else { 0 }
+    let (html, gutter) = ("", "")
+    let line: u64 = 1
+    let i: u64 = 0
+    loop {
+        let start = i
+        let marks: Vec<(u64, u64, bool)> = []
+        // Old marks may not belong to what has been typed since.
+        for f in a.flaws { if !a.typed && !f.data && f.line == line { marks.push((start + f.col - 1, start + f.end - 1, true)) } }
+        for f in a.hints { if !a.typed && f.line == line { marks.push((start + f.col - 1, start + f.end - 1, false)) } }
+        let level = ""
+        for (_, _, bad) in marks { if bad { level = " data-level=\"bad\"" } else if level.len() == 0 { level = " data-level=\"warn\"" } }
+        html.push(if line == on { "<div data-on=\"true\">" } else { "<div>" })
+        while i < s.len() && s[i] != 10 {
+            let from = i
+            let class = ""
+            let c = s[i]
+            if c == 35 {
+                while i < s.len() && s[i] != 10 { i += 1 }
+                class = "c"
+            } else if ppl.is_quote(c) {
+                i = std.num.max(i + 1, ppl.quote_end(s, i))
+                class = "s"
+            } else if c >= 48 && c <= 57 {
+                while i < s.len() && (wordy(s[i]) || s[i] == 46) { i += 1 }
+                class = "n"
+            } else if wordy(c) {
+                i = std.num.max(i + 1, ppl.word_end(s, i))
+                let j = i
+                while j < s.len() && s[j] == 32 { j += 1 }
+                class = a.class_of(std.text.from_utf8_lossy(s[from..i]), j < s.len() && s[j] == 40, dists, functions)
+            } else {
+                i += 1
+                // Anything that isn't plain text goes through in one piece.
+                while i < s.len() && s[i] >= 128 { i += 1 }
+                if c == 126 { class = "t" }
+            }
+            let hit = ""
+            for (x, y, bad) in marks { if from < y && i > x { hit = if bad { " data-bad=\"true\"" } else if hit.len() == 0 { " data-warn=\"true\"" } else { hit } } }
+            let word = escape(std.text.from_utf8_lossy(s[from..i]))
+            if class.len() + hit.len() > 0 { html.push("<i class=\"$class\"$hit>$word</i>") } else { html.push(word) }
+        }
+        // A mistake at the very end of a line has nothing under it to mark.
+        for (x, _, bad) in marks { if bad && x >= i { html.push("<i data-bad=\"true\"> </i>")
+            break } }
+        html.push("<br></div>")
+        gutter.push("<div$level>$line</div>")
+        if i >= s.len() { break }
+        i += 1
+        line += 1
+    }
+    a.send("html", "#ink", move html)
+    a.send("html", "#gutter", move gutter)
+}
+
+/// Everything wrong with the model, each with its place and, where there is one, its cure.
+pub fn App.list_problems(mut a: App) {
+    let out = ""
+    let fixes: u64 = 0
+    for (level, some) in [("bad", a.flaws.clone()), ("warn", a.hints.clone())] {
+        for f in some {
+            let place = if f.data { "<button type=\"button\" class=\"text\" data-act=\"go\" data-n=\"0\">Data, line ${f.line}</button>" } else { "<button type=\"button\" class=\"text\" data-act=\"line\" data-n=\"${f.line}\">Line ${f.line}</button>" }
+            let cure = if f.fix.len() > 0 { " <button type=\"button\" class=\"quiet\" data-act=\"fix\" data-n=\"$fixes\">Change to <code>${escape(f.fix)}</code></button>" } else { "" }
+            fixes += 1
+            out.push("<li data-level=\"$level\">$place <span>${escape(f.message)}</span>$cure</li>")
+        }
+    }
+    a.send("html", "#problems", move out)
+}
+
+/// Put a cure in place of its mistake. The page does it, so that it can be undone.
+pub fn App.cure(mut a: App, k: u64) {
+    let all: Vec<ppl.Flaw> = a.flaws.clone()
+    for f in a.hints { all.push(f.clone()) }
+    if a.typed || k >= all.len() || all[k].fix.len() == 0 { return }
+    a.send("swap", "${all[k].line} ${all[k].col} ${all[k].end}", all[k].fix.clone())
+}
+
+/// Things worth a second look in a model that compiles.
+pub fn App.advice(a: App, unused: [str]) -> Vec<ppl.Flaw> {
+    let out: Vec<ppl.Flaw> = []
+    if a.observed == 0 { return out }
+    // Follow the arrows back from the data.
+    let told: Vec<str> = []
+    for p in a.pieces { if p.stand == .Observed || p.stand == .Term { told.push(p.name.clone()) } }
+    let i: u64 = 0
+    while i < told.len() {
+        for p in a.pieces {
+            if p.name != told[i] { continue }
+            for x in p.from { if !told.contains(x) { told.push(x.clone()) } }
+        }
+        i += 1
+    }
+    for p in a.pieces {
+        if (p.stand != .Parameter && p.stand != .Whole) || told.contains(p.name) { continue }
+        let fix = ppl.nearest(p.name, unused)
+        let message = if fix.len() > 0 { "${p.name} is read as a new parameter. Did you mean the column $fix?" } else { "Nothing observed depends on ${p.name}, so the data can't say anything about it." }
+        let (line, col, end) = ppl.find_word(a.model, p.line, p.name)
+        if end == 0 {
+            end = col + 1
+            fix = ""
+        }
+        out.push(ppl.Flaw { line, col, end, message, fix })
+    }
+    out
+}
+
+/// How to write a function or distribution, by name.
+pub fn App.usage_of(a: App, name: str) -> str {
+    for (usage, _, _) in ppl.words() { if ppl.head(usage) == name { return usage.clone() } }
+    for f in a.functions { if ppl.head(f) == name { return f.clone() } }
+    ""
+}
+
+/// Words that could come next, given the text up to the caret, and how to finish the call it is in.
+pub fn App.complete(mut a: App, before: str, asked: bool) {
+    let owned = std.bytes.of_str(before)
+    let s = owned.view_of()
+    let calls: Vec<(str, u64)> = []
+    let comment = false
+    let mark: u8 = 10
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        if comment {
+            if c == 10 { comment = false }
+            i += 1
+            continue
+        }
+        // Nothing is offered inside quotes, which hold the name of a group.
+        if ppl.is_quote(c) {
+            let end = ppl.quote_end(s, i)
+            if end == i {
+                comment = true
+                i += 1
+            } else { i = end }
+            from = i
+            mark = 97
+            continue
+        }
+        if wordy(c) {
+            from = i
+            i = std.num.max(i + 1, ppl.word_end(s, i))
+            // A source's name with its dot is the start of a column.
+            if i + 1 == s.len() && s[i] == 46 && !(c >= 48 && c <= 57) { i += 1 }
+            if i < s.len() && s[i] == 40 {
+                calls.push((std.text.from_utf8_lossy(s[from..i]), 0))
+                mark = 40
+                i += 1
+            } else if i < s.len() { mark = 97 }
+            continue
+        }
+        if c == 35 { comment = true } else if c == 40 || c == 91 { calls.push(("", 0)) } else if (c == 41 || c == 93) && calls.len() > 0 { calls.truncate(calls.len() - 1) } else if c == 44 && calls.len() > 0 {
+            let k = calls.len() - 1
+            calls[k] = (calls[k].0.clone(), calls[k].1 + 1)
+        }
+        if c != 32 && c != 9 { mark = c }
+        i += 1
+        from = i
+    }
+    let hint = ""
+    if calls.len() > 0 && !comment {
+        let (name, at) = calls[calls.len() - 1].clone()
+        let usage = a.usage_of(name)
+        if usage.len() > 0 {
+            // Bold the part being written. A bracket inside a part keeps its commas.
+            let bytes = std.bytes.of_str(usage)
+            let u = bytes.view_of()
+            let (depth, part): (u64, u64) = (0, 0)
+            let on = false
+            for c in u {
+                let word = std.text.from_utf8_lossy([c])
+                if (c == 41 && depth == 1) || (c == 44 && depth == 1) {
+                    if on { hint.push("</b>") }
+                    on = false
+                }
+                hint.push(escape(word))
+                if c == 40 { depth += 1 }
+                if c == 41 && depth > 0 { depth -= 1 }
+                if (c == 40 && depth == 1) || (c == 44 && depth == 1) {
+                    if c == 44 { part += 1 }
+                    if part == at {
+                        hint.push("<b>")
+                        on = true
+                    }
+                }
+            }
+        }
+    }
+    a.send("html", "#hint", move hint)
+    let word = std.text.from_utf8_lossy(s[std.num.min(from, s.len())..s.len()])
+    let out = ""
+    let numeric = word.len() > 0 && s[from] >= 48 && s[from] <= 57
+    if !comment && !numeric && (word.len() > 0 || asked) {
+        let wrapped = calls.len() > 0 && among(calls[calls.len() - 1].0, ["mixture", "hidden_markov", "censored", "truncated", "ordered", "guided", "integrated"])
+        let dists = mark == 126 || (wrapped && (mark == 40 || mark == 44))
+        let all: Vec<(str, str, str)> = []
+        if mark == 41 { all.push(("noncentered", "noncentered", "an easier form for group effects"))
+            all.push(("summed", "summed", "go through every value of a whole number")) }
+        if !dists && mark != 41 {
+            for c in a.table.columns { all.push((c.name.clone(), c.name.clone(), "a column")) }
+            for t in a.others { for n in t.sheet.names { all.push(("${t.name}.$n", "${t.name}.$n", "a column of a source")) } }
+            for p in a.pieces { if p.stand == .Parameter || p.stand == .Whole || p.stand == .Derived { all.push((p.name.clone(), p.name.clone(), kind_of(p.stand))) } }
+            for f in a.functions { all.push(("${ppl.head(f)}(", f.clone(), "your own function")) }
+        }
+        if mark != 10 && mark != 41 { for (usage, about, dist) in ppl.words() { if dist == dists { all.push(("${ppl.head(usage)}(", usage.clone(), about.clone())) } } }
+        let small = word.lower()
+        let shown: Vec<str> = []
+        for pass in 0..2 {
+            for (insert, usage, about) in all {
+                let name = insert.lower()
+                let starts = name.starts_with(small)
+                let good = if pass == 0 { starts } else { !starts && small.len() > 2 && std.text.contains(name, small) }
+                if !good || insert == word || shown.len() >= 8 || shown.contains(insert) { continue }
+                out.push("<li id=\"word${shown.len()}\" role=\"option\" aria-selected=\"${shown.len() == 0}\" data-word=\"${escape(insert)}\" data-over=\"${word.len()}\"><code>${escape(usage)}</code> <span>${escape(about)}</span></li>")
+                shown.push(insert.clone())
+            }
+        }
+    }
+    a.send("html", "#words", move out)
+}

@@ -1,0 +1,128 @@
+/// The way through a piece of work, one step at a time: what each step is for, how it stands, and what comes next.
+/// It guides and never blocks. Any step can be opened at any time.
+namespace lab.app
+
+const DATA: u64 = 0
+const MODEL: u64 = 1
+const PRIORS: u64 = 2
+const FIT: u64 = 3
+const CHECK: u64 = 4
+const RESULTS: u64 = 5
+
+/// Open a step, with the part of the editor and the part of the result that go with it.
+pub fn App.go(mut a: App, step: u64) {
+    a.step = std.num.min(step, RESULTS)
+    let side = match a.step { DATA => 1, MODEL => a.maker, FIT => 2, _ => 0 }
+    a.turn(side)
+    if a.step != MODEL {
+        let part = match a.step { DATA => 6, PRIORS => 4, FIT => 5, CHECK => 2, _ => if a.tab == 1 || a.tab == 3 { a.tab } else { 0 } }
+        if a.stage > 0 { a.show(part) } else { a.tab = part }
+    }
+    a.note_visit()
+    a.steer()
+}
+
+/// Whether there is a finished fit of the model as it now stands.
+pub fn App.settled(a: App) -> bool { a.stage == 2 && !a.stale && !a.running }
+
+/// Which step a part of the result belongs to.
+priv fn step_of(part: u64) -> u64 {
+    match part { 6 => DATA, 4 => PRIORS, 5 => FIT, 2 => CHECK, _ => RESULTS }
+}
+
+/// Remember that the reader has looked at what is on this step.
+pub fn App.note_visit(mut a: App) {
+    let there = match a.step { PRIORS => a.asked, CHECK => a.settled(), RESULTS => a.settled(), _ => true }
+    if there { a.visited[a.step] = true }
+}
+
+priv fn count(n: u64, one: str) -> str { "$n $one${if n == 1 { "" } else { "s" }}" }
+
+/// How a step stands: done, bad, warn, busy or todo, and in a few words.
+pub fn App.standing(a: App, step: u64) -> (str, str) {
+    let fitted = a.settled()
+    let blank = a.model.trim().len() == 0
+    match step {
+        DATA => if a.table.columns.len() == 0 { (if a.concerns.len() > 0 && a.raw.trim().len() > 0 { "bad" } else { "todo" }, if a.raw.trim().len() > 0 { "Can't be read yet" } else { "Nothing yet" }) } else if a.trouble.len() > 0 { ("bad", "Step ${a.stopped()} can't run") } else { ("done", "${count(a.table.rows, "row")}, ${count(a.table.columns.len(), "column")}") },
+        MODEL => if blank { ("todo", "Nothing yet") } else if a.flaws.len() > 0 { ("bad", "${count(a.flaws.len(), "mistake")}") } else if a.hints.len() > 0 { ("warn", "${count(a.hints.len(), "suggestion")}") } else { ("done", count(a.unknowns, "parameter")) },
+        PRIORS => if a.ready && a.observed == 0 { ("todo", "Nothing observed") } else if a.asked && a.visited[PRIORS] { ("done", "Looked at") } else { ("todo", "Not looked at") },
+        FIT => if a.running { ("busy", "Sampling") } else if a.stage != 2 { ("todo", "Not fitted") } else if a.stale { ("warn", "Out of date") } else if a.good { ("done", a.took.clone()) } else { ("bad", "Can't be trusted yet") },
+        CHECK => if !fitted { ("todo", "Needs a fit") } else { a.found() },
+        _ => if !fitted { ("todo", "Needs a fit") } else if !a.good { ("warn", "Not safe to use yet") } else if a.visited[RESULTS] { ("done", "${a.labels.len()} quantit${if a.labels.len() == 1 { "y" } else { "ies" }}") } else { ("todo", "Ready to read") },
+    }
+}
+
+priv fn onward(step: u64, words: str) -> str { "<button type=\"button\" class=\"next\" data-act=\"go\" data-n=\"$step\">$words</button>" }
+
+priv fn run(words: str) -> str { "<button type=\"submit\" form=\"editor\" class=\"next\">$words</button>" }
+
+/// What a step is for, in a heading and a sentence, and the button that leads on.
+pub fn App.purpose(a: App) -> (str, str, str) {
+    let fitted = a.settled()
+    if a.running && a.step >= CHECK { return ("Still sampling", "This step opens up when the chains are done.", onward(FIT, "Watch the chains")) }
+    if a.trouble.len() > 0 && a.step != DATA && !(a.running) { return ("Mend the cleaning first", "Step ${a.stopped()} can't run, so the table isn't ready for a model.", onward(DATA, "Back to the data")) }
+    match a.step {
+        DATA => if a.view == CLEAN && a.source > 0 { a.source_purpose() } else if a.view == CLEAN && a.raw.trim().len() > 0 {
+            if a.table.columns.len() == 0 { ("This needs a hand before it can be read", "Take one of the suggestions below, or correct the text under Explore.", "") } else { ("Clean the data", "Each step runs on what the one above it leaves. The model only sees the table at the end.", if a.trouble.len() > 0 { "" } else { onward(MODEL, "Next: the model") }) }
+        } else if a.table.columns.len() == 0 {
+            ("Bring some data", "Open a file, drop one on the page, or paste rows. The first row names the columns.", "")
+        } else {
+            ("Get to know the data", "Look for odd rows, for blanks, and for what moves with the outcome.", onward(MODEL, "Next: the model"))
+        },
+        MODEL => if a.flaws.len() > 0 && a.model.trim().len() > 0 {
+            ("${count(a.flaws.len(), "mistake")} to fix", "Each one is marked in the code, with what it needs below.", "")
+        } else {
+            ("Say how the data came about", "Give each unknown a prior, then say how the outcome depends on them. The graph follows as you go.", if a.ready { if a.observed > 0 { onward(PRIORS, "Next: try the priors") } else { run("Next: fit") } } else { "" })
+        },
+        PRIORS => if !a.ready { ("Finish the model first", "The priors can be drawn once the model has no mistakes.", onward(MODEL, "Back to the model")) } else if a.observed == 0 {
+            ("There is nothing to compare with", "No line of the model explains a column, so the priors can't be set against data. Fit the model to see them.", run("Next: fit"))
+        } else if a.asked {
+            ("Would you believe this data?", "These are data sets that your priors would make. If they look impossible, tighten the priors before you fit.", if fitted { onward(FIT, "Next: the fit") } else { run("Next: fit") })
+        } else {
+            ("See what you assume", "Draw data from the priors alone, before the model meets yours.", "<button type=\"button\" class=\"next\" data-act=\"priors\">Draw from the priors</button>")
+        },
+        FIT => if a.running { ("Sampling", "Each chain explores on its own. They should end up covering the same ground.", "") } else if !a.ready { ("Finish the model first", "It can be fitted once it has no mistakes.", onward(MODEL, "Back to the model")) } else if !fitted {
+            (if a.stage == 2 { "Fit it again" } else { "Fit the model" }, if a.stage == 2 { "The last fit doesn't belong to the model as it stands." } else { "The usual settings suit most models, so there is no need to change them first." }, run("Fit the model"))
+        } else if a.good { ("The fit is sound", "The numbers follow from the model. Whether the model is any good is the next question.", if a.sites.len() > 0 { onward(CHECK, "Next: check the model") } else { onward(RESULTS, "Next: the results") }) } else {
+            ("The sampler needs help", "Take the suggestions in order, and fit again after each one.", "")
+        },
+        CHECK => if !fitted { ("Fit the model first", "Then see whether it can make data like yours.", run("Fit the model")) } else { ("Could this model have made your data?", "If it couldn't, its answers can mislead however well it was sampled. Change the model and fit again.", onward(RESULTS, "Next: the results")) },
+        _ => if fitted && !a.good { ("Don't use these numbers yet", "They are shown so that you can see what went wrong.", onward(FIT, "Back to the fit")) } else if !fitted { ("Fit the model first", "The estimates appear here, with how unsure each one is.", run("Fit the model")) } else { ("What the data say, given the model", "Every number comes with a range. Press a name to look closer.", if a.sites.len() > 0 && !a.visited[CHECK] { onward(CHECK, "Check the model too") } else { "" }) },
+    }
+}
+
+/// Show where the reader is, how every step stands, and what to do next.
+pub fn App.steer(mut a: App) {
+    let names = ["Data", "Model", "Priors", "Fit", "Check", "Results"]
+    let rail = ""
+    for i in 0..6 {
+        let (state, words) = a.standing(i)
+        let mark = match state {
+            "done" => "<svg viewBox=\"0 0 12 12\" aria-hidden=\"true\"><path d=\"M2.5 6.4L5 8.8L9.5 3.6\"/></svg>",
+            "bad" => "<svg viewBox=\"0 0 12 12\" aria-hidden=\"true\"><path d=\"M6 2.4V6.8M6 9.4V9.5\"/></svg>",
+            _ => "${i + 1}",
+        }
+        rail.push("<li><button type=\"button\" id=\"step$i\" data-act=\"go\" data-n=\"$i\" data-state=\"$state\"${if a.step == i { " aria-current=\"step\"" } else { "" }}><i>$mark</i><b>${names[i]}</b><span>${escape(words)}</span></button></li>")
+    }
+    a.send("html", "#rail", move rail)
+    let (title, words, next) = a.purpose()
+    a.send("html", "#guide", "<div><h1>$title</h1><p>$words</p></div>$next")
+    a.send("@data-step", "body", "${a.step}")
+    let name = a.title()
+    a.send("text", "#title", move name)
+}
+
+/// What this piece of work is called.
+pub fn App.title(a: App) -> str {
+    if !a.mine { return a.examples[a.example].name.clone() }
+    if a.changed { "${a.examples[a.example].name}, changed" } else { "Your work" }
+}
+
+/// Draw the examples as the graphs they are. Left until someone can see them.
+pub fn App.sketch_shelf(mut a: App) {
+    if a.thumbs.len() > 0 { return }
+    for e in a.examples {
+        a.thumbs.push(try { thumbnail(ppl.compile(e.model, e.together())?.pieces) } catch { ppl.Bad { .. } => "" })
+    }
+    a.tabs()
+}

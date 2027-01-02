@@ -1,0 +1,353 @@
+/// What the fitted model expects the data to look like.
+///
+/// Whole simulated data sets are far too big to keep, so each is reduced to a few numbers and a
+/// histogram as soon as it is drawn. Predictions for blank outcomes are kept draw by draw.
+namespace ppl
+
+/// Numbers kept for each simulated data set: mean, sd, lowest (for counts, the share of zeros) and highest.
+pub const STATS: u64 = 4
+/// Histogram bars that follow them, as shares of the rows.
+pub const BINS: u64 = 30
+/// Blank outcomes predicted. More than this could not be read anyway.
+pub const MAX_PREDICTED: u64 = 200
+/// Statements, and rows of each, whose simulated values are kept whole for drawing against the data.
+pub const FITTED: u64 = 4
+pub const MAX_FITTED: u64 = 300
+/// Simulated values each chain aims for, however many rows there are.
+const EFFORT: u64 = 100000
+
+/// One observed statement.
+pub struct Site {
+    pub name: str
+    pub support: ppl.dist.Support
+    /// The observed values, without blanks.
+    pub seen: Vec<f64>
+    /// All of them, row by row, with NaN for blanks.
+    pub values: Vec<f64>
+    /// Data rows, counted from 0, whose outcome is predicted.
+    pub blanks: Vec<u64>
+    /// Where the histogram starts and how wide its bars are.
+    pub low: f64
+    pub width: f64
+    dist: ppl.dist.Dist
+    args: [u64; 3]
+    rows: u64
+    gaps: Vec<u64>
+    /// For columns modelled together: this column's row of the correlation's Cholesky factor.
+    mix: Vec<u64>
+    /// Weights in `k` columns, for categories or for the components in `parts`.
+    weights: u64 = ppl.graph.NONE
+    k: u64 = 0
+    parts: Vec<ppl.graph.Part> = []
+    limits: ppl.limits.Limits = ppl.limits.Limits {}
+    /// The state behind it, if that moves from row to row. `weights` then hold what the other rows say about it.
+    chain: Option<Chain> = .None
+    /// Which of the model's joint statements this column belongs to, and its place there.
+    joint: u64 = ppl.graph.NONE
+    slot: u64 = 0
+    /// Whether all the rows are a single draw.
+    pub across: bool = false
+    /// Whether it is only here to fill in blanks for the lines below it.
+    pub helper: bool = false
+    /// The source its rows are in, or nothing for the main table.
+    pub source: str = ""
+}
+
+/// How a hidden state starts and moves. See `Term.Hidden`.
+pub struct Chain {
+    start: u64
+    step: u64
+    before: Vec<u64>
+    /// Log density of each row given the ones before it.
+    says: u64
+}
+
+/// Pick one of a few weights.
+priv fn among(w: [f64], mut r: ppl.nuts.Rng) -> u64 {
+    let sum: f64 = 0.0
+    for x in w { sum += x }
+    let at = r.uniform() * sum
+    for c in 0..w.len() {
+        at -= w[c]
+        if at < 0.0 { return c }
+    }
+    w.len() - 1
+}
+
+@derive(Copy, Eq)
+priv enum Family { Normal, Student, Dirichlet, Multinomial }
+
+/// A statement whose rows are each one draw across several columns.
+pub struct Joint {
+    kind: Family
+    /// The mean, or the weights: one row for all, or one each.
+    a: u64
+    /// The covariance's Cholesky factor.
+    b: u64
+    df: u64
+    k: u64
+    /// Trials in each row.
+    total: Vec<f64>
+}
+
+/// Simulate one row, into `out`.
+priv fn Joint.one(j: Joint, g: ppl.graph.Graph, i: u64, mut r: ppl.nuts.Rng, mut out: Vec<f64>) {
+    let k = j.k
+    let start = if g.v[j.a].len() <= k { 0u64 } else { i * k }
+    out.clear()
+    if j.kind == .Multinomial {
+        let left = j.total[i]
+        let share: f64 = 0.0
+        for c in 0..k { share += g.v[j.a][start + c] }
+        for c in 0..k {
+            let own = g.v[j.a][start + c]
+            let hits = if c + 1 == k { left } else { ppl.draw.one(.Binomial, left, std.f64.clamp(own / share, 0.0, 1.0), 0.0, mut r) }
+            out.push(hits)
+            left -= hits
+            share -= own
+        }
+        return
+    }
+    if j.kind == .Dirichlet {
+        let sum: f64 = 0.0
+        for c in 0..k {
+            out.push(ppl.draw.one(.Gamma, g.v[j.a][start + c], 1.0, 0.0, mut r))
+            sum += out[c]
+        }
+        for c in 0..k { out[c] /= sum }
+        return
+    }
+    // A Student t is a normal whose spread is itself drawn, once for the whole row.
+    let wide = if j.kind == .Student { std.f64.sqrt(g.v[j.df][0] / ppl.draw.one(.Gamma, g.v[j.df][0] / 2.0, 0.5, 0.0, mut r)) } else { 1.0 }
+    let noise: Vec<f64> = []
+    for c in 0..k {
+        noise.push(r.normal())
+        let z: f64 = 0.0
+        for d in 0..c + 1 { z += g.v[j.b][c * k + d] * noise[d] }
+        out.push(z * wide + (if g.v[j.a].len() == 1 { g.v[j.a][0] } else { g.v[j.a][start + c] }))
+    }
+}
+
+/// Pick a column with chances in proportion to its weight.
+priv fn Site.choose(s: Site, g: ppl.graph.Graph, i: u64, mut r: ppl.nuts.Rng) -> u64 {
+    let start = if g.v[s.weights].len() == s.k { 0u64 } else { i * s.k }
+    let sum: f64 = 0.0
+    for c in 0..s.k { sum += g.v[s.weights][start + c] }
+    let at = r.uniform() * sum
+    for c in 0..s.k {
+        at -= g.v[s.weights][start + c]
+        if at < 0.0 { return c }
+    }
+    s.k - 1
+}
+
+priv fn site_of(move name: str, info: ppl.dist.Info, args: [u64; 3], y: [f64], gaps: [u64], predict: bool, move mix: Vec<u64>) -> Site {
+    let seen: Vec<f64> = []
+    for x in y {
+        if !std.f64.is_nan(x) { seen.push(x) }
+    }
+    let (low, width) = bars(seen, info.support)
+    let blanks = if predict { gaps.to_vec() } else { [] }
+    Site { name, support: info.support, values: y.to_vec(), seen, blanks, low, width, dist: info.dist, args, rows: y.len(), gaps: gaps.to_vec(), mix }
+}
+
+/// A histogram range with room on both sides of the data.
+priv fn bars(xs: [f64], support: ppl.dist.Support) -> (f64, f64) {
+    let bins = BINS.to_f64()
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    for x in xs {
+        low = std.f64.min(low, x)
+        high = std.f64.max(high, x)
+    }
+    if support == .Binary { return (0.0, 1.0) }
+    let room = 0.3 * (high - low)
+    if support == .Count || support == .Category {
+        low = std.f64.max(0.0, std.f64.floor(low - room))
+        return (low, std.f64.ceil((std.f64.ceil(high + room) + 1.0 - low) / bins))
+    }
+    if !(room > 0.0) { room = std.f64.max(std.f64.abs(high), 1.0) }
+    low -= room
+    high += room
+    if support == .Positive || support == .Unit { low = std.f64.max(0.0, low) }
+    if support == .Unit { high = std.f64.min(1.0, high) }
+    (low, (high - low) / bins)
+}
+
+/// Add the numbers kept for one data set to `out`.
+pub fn Site.measure(s: Site, xs: [f64], mut out: Vec<f64>) {
+    let n = xs.len().to_f64()
+    let mean: f64 = 0.0
+    let ss: f64 = 0.0
+    let count: f64 = 0.0
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    let zeros: f64 = 0.0
+    let start = out.len()
+    for _ in 0..STATS + BINS { out.push(0.0) }
+    for x in xs {
+        count += 1.0
+        let gap = x - mean
+        mean += gap / count
+        ss += gap * (x - mean)
+        low = std.f64.min(low, x)
+        high = std.f64.max(high, x)
+        if x == 0.0 { zeros += 1.0 }
+        let at = std.f64.floor((x - s.low) / s.width)
+        if at >= 0.0 && at < BINS.to_f64() { out[start + STATS + at.to_u64()] += 1.0 / n }
+    }
+    out[start] = mean
+    out[start + 1] = if count > 1.0 { std.f64.sqrt(ss / (count - 1.0)) } else { 0.0 }
+    out[start + 2] = if s.support == .Count { zeros / n } else { low }
+    out[start + 3] = high
+}
+
+@inline
+priv fn at(xs: [f64], i: u64) -> f64 { if xs.len() == 1 { xs[0] } else { xs[i] } }
+
+/// Simulate one row at the parameters last reported.
+/// Draw row `i` from one component.
+priv fn ppl.graph.Part.draw(part: ppl.graph.Part, g: ppl.graph.Graph, i: u64, mut r: ppl.nuts.Rng) -> f64 {
+    let b = if part.args[1] == ppl.graph.NONE { 0.0 } else { at(g.v[part.args[1]], i) }
+    let d = if part.args[2] == ppl.graph.NONE { 0.0 } else { at(g.v[part.args[2]], i) }
+    ppl.draw.one(part.dist, at(g.v[part.args[0]], i), b, d, mut r)
+}
+
+priv fn Site.one(s: Site, g: ppl.graph.Graph, i: u64, mut r: ppl.nuts.Rng) -> f64 {
+    if s.weights != ppl.graph.NONE {
+        let c = s.choose(g, i, mut r)
+        if s.parts.len() == 0 { return (c + 1).to_f64() }
+        return s.parts[c].draw(g, i, mut r)
+    }
+    let a = at(g.v[s.args[0]], i)
+    let b = if s.args[1] == ppl.graph.NONE { 0.0 } else { at(g.v[s.args[1]], i) }
+    let c = if s.args[2] == ppl.graph.NONE { 0.0 } else { at(g.v[s.args[2]], i) }
+    if s.limits.form == .Ordered { return ppl.limits.draw_class(a, g.v[s.limits.low], mut r) }
+    if s.limits.form != .Plain { return ppl.limits.draw(s.limits.form, s.dist, a, b, c, at(g.v[s.limits.low], i), at(g.v[s.limits.high], i), mut r) }
+    ppl.draw.one(s.dist, a, b, c, mut r)
+}
+
+/// Simulate every observed statement at the parameters last reported, blanks included.
+///
+/// `out` gets one list for each entry of `sites`.
+pub fn Model.simulate(m: Model, mut r: ppl.nuts.Rng, mut out: Vec<Vec<f64>>) {
+    out.clear()
+    let noise: Vec<Vec<f64>> = []
+    let row: Vec<f64> = []
+    for s in m.sites {
+        let xs = Vec.with_capacity<f64>(s.rows)
+        if s.chain is .Some(c) {
+            // A history of its own, not the one the data went through.
+            let state: Vec<u64> = []
+            for i in 0..s.rows {
+                let from = c.before[i]
+                let now = if from == ppl.graph.NONE { among(m.graph.v[c.start], mut r) } else { among(m.graph.v[c.step][state[from] * s.k..(state[from] + 1) * s.k], mut r) }
+                state.push(now)
+                xs.push(s.parts[now].draw(m.graph, i, mut r))
+            }
+            out.push(move xs)
+            continue
+        }
+        if s.across {
+            m.joints[s.joint].one(m.graph, 0, mut r, mut row)
+            out.push(row.clone())
+            continue
+        }
+        if s.joint != ppl.graph.NONE {
+            // The first column draws for all of them, and the rest are filled in alongside.
+            if s.slot == 0 {
+                let first = out.len()
+                let k = m.joints[s.joint].k
+                for _ in 0..k { out.push([]) }
+                for i in 0..s.rows {
+                    m.joints[s.joint].one(m.graph, i, mut r, mut row)
+                    for c in 0..k { out[first + c].push(row[c]) }
+                }
+            }
+            continue
+        }
+        if s.mix.len() == 0 {
+            for i in 0..s.rows { xs.push(s.one(m.graph, i, mut r)) }
+        } else {
+            if s.mix.len() == 1 { noise.clear() }
+            let own: Vec<f64> = []
+            for i in 0..s.rows {
+                own.push(r.normal())
+                let z = own[i] * m.graph.v[s.mix[s.mix.len() - 1]][0]
+                for j in 0..noise.len() { z += noise[j][i] * m.graph.v[s.mix[j]][0] }
+                xs.push(at(m.graph.v[s.args[0]], i) + z * at(m.graph.v[s.args[1]], i))
+            }
+            noise.push(move own)
+        }
+        out.push(move xs)
+    }
+}
+
+/// Rows that are blank in the data.
+pub fn Site.holes(s: Site) -> [u64] { s.gaps }
+
+/// The rows kept for drawing: all of them, or an even spread.
+pub fn Site.shown(s: Site) -> Vec<u64> {
+    let n = std.num.min(s.rows, MAX_FITTED)
+    let out: Vec<u64> = []
+    for i in 0..n { out.push(i * s.rows / n) }
+    out
+}
+
+/// Follows a chain, simulating as it goes.
+pub struct Watch {
+    /// Separate from the sampler's, so watching a chain never changes it.
+    rng: ppl.nuts.Rng
+    every: u64
+    sets: Vec<Vec<f64>> = []
+    pub checks: Vec<f64> = []
+    pub predictions: Vec<f64> = []
+    /// For each simulated data set, the shown rows of the first statements in turn.
+    pub fits: Vec<f64> = []
+    /// See `Model.tell`.
+    pub records: Vec<f64> = []
+    record: Record
+    told: u64
+}
+
+pub fn Watch.new(m: Model, seed: u64, draws: u64) -> Watch {
+    let cells: u64 = 1
+    for s in m.sites { cells += s.rows }
+    let sets = std.num.max(25, std.num.min(200, EFFORT / cells))
+    // The priors alone have nothing to compare with.
+    let record = if m.prior { Record {} } else { m.outline() }
+    let told = record.every(draws)
+    Watch { record: move record, told, rng: ppl.nuts.Rng.new(seed ^ 0x5bd1e995a7c3f10d), every: std.num.max(1, draws / sets) }
+}
+
+pub fn Watch.add(mut w: Watch, m: Model, t: u64) {
+    if w.record.on && t % w.told == 0 { m.tell(w.record, mut w.records) }
+    let shown: u64 = 0
+    for s in m.sites {
+        for row in s.blanks {
+            if shown == MAX_PREDICTED { break }
+            w.predictions.push(s.one(m.graph, row, mut w.rng))
+            shown += 1
+        }
+    }
+    if m.sites.len() == 0 || t % w.every != 0 { return }
+    m.simulate(mut w.rng, mut w.sets)
+    for k in 0..std.num.min(m.sites.len(), FITTED) {
+        for row in m.sites[k].shown() { w.fits.push(w.sets[k][row]) }
+    }
+    for k in 0..m.sites.len() {
+        // Compare like with like: only the rows that were observed.
+        let hole: u64 = 0
+        let kept: u64 = 0
+        for i in 0..w.sets[k].len() {
+            if hole < m.sites[k].gaps.len() && m.sites[k].gaps[hole] == i {
+                hole += 1
+            } else {
+                w.sets[k][kept] = w.sets[k][i]
+                kept += 1
+            }
+        }
+        w.sets[k].truncate(kept)
+        m.sites[k].measure(w.sets[k], mut w.checks)
+    }
+}

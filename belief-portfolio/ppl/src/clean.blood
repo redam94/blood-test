@@ -1,0 +1,753 @@
+/// Cleaning: steps in plain words that turn the table someone has into the one a model needs.
+///
+/// Steps always run from the original, in order, so nothing is ever lost. A step that can't do what it
+/// says stops everything after it. It never does half of it, or something else.
+namespace ppl
+
+/// A table as text, with the row of the original that each row came from.
+pub struct Sheet {
+    pub names: Vec<str>
+    pub cells: Vec<Vec<str>>
+    pub from: Vec<u64>
+}
+
+/// What one step did.
+pub struct Done {
+    pub rows_before: u64
+    pub rows_after: u64
+    /// Cells with other contents than before.
+    pub cells: u64
+    /// Cells that hold nothing now and held something before, or that a formula had no answer for.
+    pub blanked: u64
+    /// What to say about it, where the counts don't tell.
+    pub note: str = ""
+}
+
+pub struct Cleaned {
+    pub sheet: Sheet
+    pub done: Vec<Done>
+    /// Why the step after the last one in `done` couldn't run. Empty if they all did.
+    pub trouble: str
+}
+
+/// Values worked out by a formula: numbers with NaN for blank, or words.
+pub struct Vals {
+    num: Vec<f64>
+    text: Vec<str>
+    words: bool
+}
+
+@derive(Copy, Eq)
+pub enum Bit { Word, Quoted, Number, Sign, End }
+
+pub struct Chip {
+    kind: Bit
+    text: str
+    num: f64
+}
+
+pub struct Reader {
+    chips: Vec<Chip>
+    i: u64
+    depth: u64
+}
+
+priv fn wrong(move message: str) -> Bad { Bad { data: true, line: 1, col: 1, message } }
+
+pub fn is_blank(s: str) -> bool { blank(s.trim()) }
+
+priv fn number_in(s: str) -> f64 {
+    let x = try { std.num.parse_f64(s.trim())? } catch { std.Malformed { .. } => std.f64.NAN }
+    if std.f64.is_finite(x) { x } else { std.f64.NAN }
+}
+
+/// A number as text that reads back as the same number.
+pub fn written(x: f64) -> str {
+    if !std.f64.is_finite(x) { return "" }
+    if x == std.f64.floor(x) && std.f64.abs(x) < 1e15 { return std.text.fmt_f64_fixed(x, 0) }
+    "$x"
+}
+
+pub fn Sheet.find(s: Sheet, name: str) -> Option<u64> {
+    for i in 0..s.names.len() { if s.names[i] == name { return .Some(i) } }
+    .None
+}
+
+/// The numbers of a column, or nothing if some cell is a word.
+pub fn Sheet.numbers(s: Sheet, i: u64) -> Option<Vec<f64>> {
+    let out: Vec<f64> = []
+    for c in s.cells[i] {
+        if is_blank(c) {
+            out.push(std.f64.NAN)
+            continue
+        }
+        let x = number_in(c)
+        if std.f64.is_nan(x) { return .None }
+        out.push(x)
+    }
+    .Some(out)
+}
+
+/// Whether the quote at `from` is closed by one that ends its cell.
+priv fn closes(s: [u8], from: u64, sep: u8) -> bool {
+    let i = from + 1
+    while i < s.len() {
+        if s[i] == 34 {
+            if i + 1 < s.len() && s[i + 1] == 34 {
+                i += 2
+                continue
+            }
+            i += 1
+            while i < s.len() && s[i] == 32 { i += 1 }
+            return i >= s.len() || s[i] == sep || s[i] == 10 || s[i] == 13
+        }
+        i += 1
+    }
+    false
+}
+
+/// The start of the bin that x falls in. 0.15 / 0.05 comes out just under 3, but 0.15 starts the third bin.
+priv fn bin_start(x: f64, width: f64) -> f64 {
+    let q = x / width
+    let near = std.f64.floor(q + 0.5)
+    let k = if std.f64.abs(q - near) <= 1e-9 * std.f64.max(1.0, std.f64.abs(q)) { near } else { std.f64.floor(q) }
+    // 3 / 20 is 0.15, while 3 * 0.05 is 0.15000000000000002.
+    let parts = std.f64.floor(1.0 / width + 0.5)
+    if parts >= 1.0 && std.f64.abs(1.0 / width - parts) < 1e-9 * parts { k / parts } else { k * width }
+}
+
+/// Split into rows of cells, minding quotes, which may hold separators and new lines.
+priv fn cut(raw: str, skip: u64) -> (Vec<Vec<str>>, Vec<u64>) {
+    let owned = std.bytes.of_str(raw)
+    let s = owned.view_of()
+    let i: u64 = 0
+    let line: u64 = 1
+    while i < s.len() && line <= skip {
+        if s[i] == 10 || (s[i] == 13 && (i + 1 >= s.len() || s[i + 1] != 10)) { line += 1 }
+        i += 1
+    }
+    // The first line decides what separates cells.
+    let k = i
+    let (tabs, semis, commas) = (false, false, false)
+    while k < s.len() && (s[k] == 10 || s[k] == 13) { k += 1 }
+    while k < s.len() && s[k] != 10 && s[k] != 13 {
+        if s[k] == 9 { tabs = true }
+        if s[k] == 59 { semis = true }
+        if s[k] == 44 { commas = true }
+        k += 1
+    }
+    let sep: u8 = if tabs { 9 } else if semis && !commas { 59 } else { 44 }
+    let rows: Vec<Vec<str>> = []
+    let at: Vec<u64> = []
+    let row: Vec<str> = []
+    let start = i
+    let begun = line
+    let (quoted, inside, something) = (false, false, false)
+    // Lines of nothing but tabs are blank rows if another row follows, and leftovers if not.
+    let held: u64 = 0
+    while i <= s.len() {
+        let end = i == s.len()
+        // A quote opens only at the start of a cell, so that 5" pipe stays as it is, and only if another
+        // closes that cell. Otherwise one stray mark would swallow every row after it.
+        if !end && s[i] == 34 && (quoted || (!inside && closes(s, i, sep))) { quoted = !quoted }
+        if !end && s[i] > 32 {
+            something = true
+            inside = true
+        }
+        let turn = end || (!quoted && (s[i] == 10 || s[i] == 13))
+        if turn || (!quoted && s[i] == sep) {
+            row.push(cell(std.text.from_utf8_lossy(s[start..i])))
+            start = i + 1
+            inside = false
+        }
+        if !end && (s[i] == 10 || (s[i] == 13 && (i + 1 >= s.len() || s[i + 1] != 10))) { line += 1 }
+        if turn {
+            if something {
+                for _ in 0..held {
+                    rows.push(Vec.filled<str>(rows[0].len(), ""))
+                    at.push(begun)
+                }
+                held = 0
+                rows.push(std.mem.take(mut row))
+                at.push(begun)
+            } else if row.len() > 1 && rows.len() > 0 { held += 1 }
+            row = []
+            something = false
+            begun = line
+        }
+        i += 1
+    }
+    (rows, at)
+}
+
+/// Read the original. The first few kinds of step say how.
+priv fn opened(raw: str, skip: u64, pad: bool, number: bool) -> Sheet fails { Bad } {
+    // Where quotes are involved there is more than one way to read a line. A model without steps gets what
+    // `Table.parse` makes of it, so if that can read the original, the steps start from the same cells.
+    if skip == 0 && std.text.contains(raw, "\"") {
+        let same = try { Option.Some<Table>(Table.parse(raw)?) } catch { Bad { .. } => Option.None<Table> }
+        if same is .Some(t) {
+            if t.columns.len() > 0 {
+                let out = Sheet { names: [], cells: [], from: [] }
+                for c in t.columns {
+                    out.names.push(c.name.clone())
+                    out.cells.push(c.text.clone())
+                }
+                for r in 1..t.rows + 1 { out.from.push(r) }
+                return out
+            }
+        }
+    }
+    let (rows, at) = cut(raw, skip)
+    if rows.len() == 0 { fail wrong("There is no data yet.") }
+    let names: Vec<str> = []
+    for k in 0..rows[0].len() {
+        let name = clean(rows[0][k])
+        if name.len() == 0 {
+            if !number { fail wrong("Column ${k + 1} has no name. The step \"number repeated names\" would give it one.") }
+            name = "column_${k + 1}"
+        }
+        if names.contains(name) {
+            if !number { fail wrong("Two columns are called $name. The step \"number repeated names\" would tell them apart.") }
+            let n: u64 = 2
+            while names.contains("${name}_$n") { n += 1 }
+            name = "${name}_$n"
+        }
+        names.push(name)
+    }
+    if names.len() > MAX_COLUMNS { fail wrong("That is more than $MAX_COLUMNS columns.") }
+    if rows.len() - 1 > MAX_ROWS { fail wrong("That is more than $MAX_ROWS rows.") }
+    let cells: Vec<Vec<str>> = []
+    for _ in names { cells.push([]) }
+    let from: Vec<u64> = []
+    for r in 1..rows.len() {
+        // Values past the last column have nowhere to go, unless they are empty.
+        for k in names.len()..std.num.max(rows[r].len(), names.len()) { if rows[r][k].len() > 0 { fail wrong("Line ${at[r]} has ${rows[r].len()} values, but the header names ${names.len()} columns. If the names are further down, skip the lines above them. Otherwise correct that line in the text.") } }
+        if rows[r].len() != names.len() && !pad { fail wrong("Line ${at[r]} has ${rows[r].len()} values, but there are ${names.len()} columns. The step \"pad short rows\" would fill it out with blanks.") }
+        for k in 0..names.len() { cells[k].push(if k < rows[r].len() { flat(rows[r][k]) } else { "" }) }
+        from.push(r)
+    }
+    if from.len() == 0 { fail wrong("The table has a header but no rows.") }
+    Sheet { names, cells, from }
+}
+
+/// A cell on one line.
+priv fn flat(s: str) -> str {
+    if !std.text.contains(s, "\n") && !std.text.contains(s, "\r") { return s.clone() }
+    std.text.replace(std.text.replace(std.text.replace(s, "\r\n", " "), "\n", " "), "\r", " ")
+}
+
+/// The table as text that `Table.parse` reads back cell for cell.
+pub fn Sheet.csv(s: Sheet) -> str {
+    let out = std.text.join(s.names, ",")
+    out.push("\n")
+    for r in 0..s.from.len() {
+        for k in 0..s.names.len() {
+            if k > 0 { out.push(",") }
+            let c = s.cells[k][r]
+            let guard = std.text.contains(c, ",") || std.text.contains(c, "\"") || c.trim().len() != c.len() || (c.len() == 0 && s.names.len() == 1)
+            if guard {
+                out.push("\"")
+                out.push(std.text.replace(c, "\"", "\"\""))
+                out.push("\"")
+            } else { out.push(c) }
+        }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn chips(src: str) -> Vec<Chip> fails { Bad } {
+    let owned = std.bytes.of_str(src)
+    let s = owned.view_of()
+    let out: Vec<Chip> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        let start = i
+        if c == 32 || c == 9 || c == 10 || c == 13 {
+            i += 1
+            continue
+        }
+        if c == 34 || c == 39 {
+            i += 1
+            while i < s.len() && s[i] != c { i += 1 }
+            if i >= s.len() { fail wrong("A quote is opened and never closed.") }
+            out.push(Chip { kind: .Quoted, text: std.text.from_utf8_lossy(s[start + 1..i]), num: std.f64.NAN })
+            i += 1
+        } else if is_letter(c) {
+            while i < s.len() && (is_letter(s[i]) || is_digit(s[i])) { i += 1 }
+            out.push(Chip { kind: .Word, text: std.text.from_utf8_lossy(s[start..i]), num: std.f64.NAN })
+        } else if is_digit(c) || (c == 46 && i + 1 < s.len() && is_digit(s[i + 1])) {
+            while i < s.len() && (is_digit(s[i]) || s[i] == 46) { i += 1 }
+            if i + 1 < s.len() && (s[i] == 101 || s[i] == 69) && (is_digit(s[i + 1]) || ((s[i + 1] == 45 || s[i + 1] == 43) && i + 2 < s.len() && is_digit(s[i + 2]))) {
+                i += 2
+                while i < s.len() && is_digit(s[i]) { i += 1 }
+            }
+            let text = std.text.from_utf8_lossy(s[start..i])
+            let num = number_in(text)
+            if std.f64.is_nan(num) { fail wrong("$text isn't a number.") }
+            out.push(Chip { kind: .Number, text, num })
+        } else {
+            i += 1
+            if i < s.len() && s[i] == 61 && (c == 60 || c == 62 || c == 33 || c == 61) { i += 1 }
+            // Letters from other alphabets come through whole, so that the message can show them.
+            while c >= 128 && i < s.len() && s[i] >= 128 { i += 1 }
+            out.push(Chip { kind: .Sign, text: std.text.from_utf8_lossy(s[start..i]), num: std.f64.NAN })
+        }
+    }
+    out.push(Chip { kind: .End, text: "", num: std.f64.NAN })
+    out
+}
+
+pub fn Reader.at(r: Reader, word: str) -> bool {
+    let c = r.chips[std.num.min(r.i, r.chips.len() - 1)]
+    c.kind != .Quoted && c.kind != .End && c.text == word
+}
+
+pub fn Reader.take(mut r: Reader, word: str) -> bool {
+    let yes = r.at(word)
+    if yes { r.i += 1 }
+    yes
+}
+
+pub fn Reader.need(mut r: Reader, word: str, after: str) fails { Bad } { if !r.take(word) { fail wrong("Expected \"$word\" $after.") } }
+
+pub fn Reader.over(r: Reader) -> bool { r.chips[r.i].kind == .End }
+
+pub fn Reader.finish(r: Reader) fails { Bad } { if !r.over() { fail wrong("I don't know what to do with \"${r.chips[r.i].text}\" here.") } }
+
+/// A new name for a column.
+pub fn Reader.name(mut r: Reader) -> str fails { Bad } {
+    let c = r.chips[r.i]
+    if c.kind != .Word { fail wrong("Expected a column's name${if c.text.len() > 0 { ", not \"${c.text}\"" } else { "" }}. Names are letters, digits and _.") }
+    let name = c.text.clone()
+    r.i += 1
+    name
+}
+
+pub fn Reader.column(mut r: Reader, s: Sheet) -> u64 fails { Bad } {
+    let name = r.name()?
+    if s.find(name) is .Some(i) { return i }
+    let near = nearest(name, s.names)
+    fail wrong("There is no column called $name at this point.${if near.len() > 0 { " Did you mean $near?" } else { "" }}")
+}
+
+pub fn Reader.columns(mut r: Reader, s: Sheet) -> Vec<u64> fails { Bad } {
+    let out: Vec<u64> = []
+    loop {
+        let i = r.column(s)?
+        if !out.contains(i) { out.push(i) }
+        if !r.take(",") { break }
+    }
+    out
+}
+
+/// A value to look for or put in: a word, something in quotes, or a number with or without a minus.
+pub fn Reader.value(mut r: Reader) -> str fails { Bad } {
+    let minus = r.take("-")
+    let c = r.chips[r.i]
+    if c.kind == .End || c.kind == .Sign || (minus && c.kind != .Number) { fail wrong("Expected a value. Put quotes around anything that isn't a number or a single word.") }
+    let text = if minus { "-${c.text}" } else { c.text.clone() }
+    r.i += 1
+    text
+}
+
+/// Whether a cell holds this value. Numbers match however they are written.
+priv fn holds(c: str, value: str, num: f64) -> bool {
+    c.trim() == value.trim() || (!std.f64.is_nan(num) && number_in(c) == num)
+}
+
+priv fn Vals.of(xs: Vec<f64>) -> Vals { Vals { num: xs.clone(), text: [], words: false } }
+
+priv fn numeric(v: Vals, what: str) fails { Bad } { if v.words { fail wrong("$what needs numbers, but this is text.") } }
+
+pub fn Reader.formula(mut r: Reader, s: Sheet) -> Vals fails { Bad } {
+    r.depth += 1
+    if r.depth > 40 { fail wrong("That formula has too many brackets inside each other.") }
+    let v = r.either(s)?
+    r.depth -= 1
+    v
+}
+
+/// `x = 5 or 9` would be true of every row, because 9 isn't zero. Nobody means that.
+pub fn Reader.whole_test(r: Reader, word: str) fails { Bad } {
+    if r.i >= r.chips.len() || r.chips[r.i].kind == .Word || r.chips[r.i].kind == .Sign { return }
+    let next = if r.i + 1 < r.chips.len() { r.chips[r.i + 1].text.clone() } else { "" }
+    if next == "" || next == "and" || next == "or" || next == ")" || next == "," { fail wrong("Write the whole test again after \"$word\", as in x = 5 $word x = 9.") }
+}
+
+pub fn Reader.either(mut r: Reader, s: Sheet) -> Vals fails { Bad } {
+    let a = r.all_of(s)?
+    while r.take("or") {
+        r.whole_test("or")?
+        let b = r.all_of(s)?
+        numeric(a, "\"or\"")?
+        numeric(b, "\"or\"")?
+        for i in 0..a.num.len() {
+            let (x, y) = (a.num[i], b.num[i])
+            a.num[i] = if (!std.f64.is_nan(x) && x != 0.0) || (!std.f64.is_nan(y) && y != 0.0) { 1.0 } else if std.f64.is_nan(x) || std.f64.is_nan(y) { std.f64.NAN } else { 0.0 }
+        }
+    }
+    a
+}
+
+pub fn Reader.all_of(mut r: Reader, s: Sheet) -> Vals fails { Bad } {
+    let a = r.denied(s)?
+    while r.take("and") {
+        r.whole_test("and")?
+        let b = r.denied(s)?
+        numeric(a, "\"and\"")?
+        numeric(b, "\"and\"")?
+        for i in 0..a.num.len() {
+            let (x, y) = (a.num[i], b.num[i])
+            a.num[i] = if x == 0.0 || y == 0.0 { 0.0 } else if std.f64.is_nan(x) || std.f64.is_nan(y) { std.f64.NAN } else { 1.0 }
+        }
+    }
+    a
+}
+
+pub fn Reader.denied(mut r: Reader, s: Sheet) -> Vals fails { Bad } {
+    let flip = false
+    while r.take("not") { flip = !flip }
+    let a = r.compared(s)?
+    if flip {
+        numeric(a, "\"not\"")?
+        for i in 0..a.num.len() { if !std.f64.is_nan(a.num[i]) { a.num[i] = if a.num[i] == 0.0 { 1.0 } else { 0.0 } } }
+    }
+    a
+}
+
+pub fn Reader.compared(mut r: Reader, s: Sheet) -> Vals fails { Bad } {
+    let a = r.sum(s)?
+    if r.take("is") {
+        let no = r.take("not")
+        r.need("blank", "after \"is\"")?
+        let out: Vec<f64> = []
+        for i in 0..s.from.len() {
+            let gone = if a.words { a.text[i].trim().len() == 0 } else { std.f64.is_nan(a.num[i]) }
+            out.push(if gone != no { 1.0 } else { 0.0 })
+        }
+        return Vals { num: out, text: [], words: false }
+    }
+    let sign = ""
+    for x in ["<=", ">=", "!=", "==", "=", "<", ">"] { if sign.len() == 0 && r.take(x) { sign = x.clone() } }
+    if sign.len() == 0 { return a }
+    let b = r.sum(s)?
+    if a.words != b.words { fail wrong("One side of \"$sign\" is text and the other is numbers.") }
+    let out: Vec<f64> = []
+    for i in 0..s.from.len() {
+        let gone = if a.words { a.text[i].trim().len() == 0 || b.text[i].trim().len() == 0 } else { std.f64.is_nan(a.num[i]) || std.f64.is_nan(b.num[i]) }
+        if gone {
+            out.push(std.f64.NAN)
+            continue
+        }
+        let (less, same) = if a.words { (a.text[i].cmp(b.text[i]) == .Less, a.text[i] == b.text[i]) } else { (a.num[i] < b.num[i], a.num[i] == b.num[i]) }
+        let yes = match sign { "<" => less, "<=" => less || same, ">" => !less && !same, ">=" => !less, "!=" => !same, _ => same }
+        out.push(if yes { 1.0 } else { 0.0 })
+    }
+    Vals { num: out, text: [], words: false }
+}
+
+pub fn Reader.sum(mut r: Reader, s: Sheet) -> Vals fails { Bad } {
+    let a = r.product(s)?
+    loop {
+        let minus = r.at("-")
+        if !minus && !r.at("+") { break }
+        r.i += 1
+        let b = r.product(s)?
+        numeric(a, "Adding")?
+        numeric(b, "Adding")?
+        for i in 0..a.num.len() { a.num[i] = if minus { a.num[i] - b.num[i] } else { a.num[i] + b.num[i] } }
+    }
+    a
+}
+
+pub fn Reader.product(mut r: Reader, s: Sheet) -> Vals fails { Bad } {
+    let a = r.signed(s)?
+    loop {
+        let over = r.at("/")
+        if !over && !r.at("*") { break }
+        r.i += 1
+        let b = r.signed(s)?
+        numeric(a, "Multiplying")?
+        numeric(b, "Multiplying")?
+        for i in 0..a.num.len() { a.num[i] = if over { a.num[i] / b.num[i] } else { a.num[i] * b.num[i] } }
+    }
+    a
+}
+
+pub fn Reader.signed(mut r: Reader, s: Sheet) -> Vals fails { Bad } {
+    r.depth += 1
+    if r.depth > 40 { fail wrong("That formula is nested too deeply.") }
+    let out = if r.take("-") {
+        let a = r.signed(s)?
+        numeric(a, "A minus")?
+        for i in 0..a.num.len() { a.num[i] = -a.num[i] }
+        a
+    } else {
+        let a = r.atom(s)?
+        if r.take("^") {
+            let b = r.signed(s)?
+            numeric(a, "A power")?
+            numeric(b, "A power")?
+            for i in 0..a.num.len() { a.num[i] = std.f64.pow(a.num[i], b.num[i]) }
+        }
+        a
+    }
+    r.depth -= 1
+    out
+}
+
+pub fn Reader.atom(mut r: Reader, s: Sheet) -> Vals fails { Bad } {
+    let n = s.from.len()
+    if r.take("(") {
+        let a = r.formula(s)?
+        r.need(")", "to close a bracket")?
+        return a
+    }
+    let kind = r.chips[r.i].kind
+    let text = r.chips[r.i].text.clone()
+    if kind == .Number {
+        let x = r.chips[r.i].num
+        r.i += 1
+        return Vals { num: Vec.filled<f64>(n, x), text: [], words: false }
+    }
+    if kind == .Quoted {
+        r.i += 1
+        return Vals { num: [], text: Vec.filled<str>(n, text), words: true }
+    }
+    if kind != .Word { fail wrong(if text.len() == 0 { "The formula stops too early." } else { "I didn't expect \"$text\" there." }) }
+    if r.i + 1 < r.chips.len() && r.chips[r.i + 1].text == "(" && r.chips[r.i + 1].kind == .Sign {
+        r.i += 2
+        let args: Vec<Vals> = []
+        if !r.take(")") {
+            loop {
+                args.push(r.formula(s)?)
+                if !r.take(",") { break }
+            }
+            r.need(")", "to close $text(")?
+        }
+        return worked(text, move args, n)?
+    }
+    let i = r.column(s)?
+    if s.numbers(i) is .Some(xs) { return Vals.of(xs) }
+    Vals { num: [], text: s.cells[i].clone(), words: true }
+}
+
+/// Which group each row is in, counted from 0 in order of appearance.
+priv fn grouped(v: Vals, n: u64) -> (Vec<u64>, u64) {
+    let seen: Map<str, u64> = Map.new()
+    let out: Vec<u64> = []
+    let many: u64 = 0
+    for i in 0..n {
+        let key = if v.words { v.text[i].clone() } else { written(v.num[i]) }
+        if seen.get_cloned(key) is .Some(g) { out.push(g) } else {
+            seen.insert(key, many)
+            out.push(many)
+            many += 1
+        }
+    }
+    (out, many)
+}
+
+priv const TOTALS: [str; 9] = ["sum", "mean", "median", "min", "max", "sd", "count", "first", "last"]
+
+priv fn is_total(name: str) -> bool {
+    for x in TOTALS { if x == name { return true } }
+    false
+}
+
+/// The order of two numbers, neither of them NaN.
+priv fn order_of(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// One number for many. Blanks are left out.
+priv fn total(name: str, xs: [f64]) -> f64 {
+    let ys: Vec<f64> = []
+    for x in xs { if !std.f64.is_nan(x) { ys.push(x) } }
+    let n = ys.len()
+    if name == "count" { return n.to_f64() }
+    if n == 0 { return std.f64.NAN }
+    let sum: f64 = 0.0
+    let (low, high) = (ys[0], ys[0])
+    for y in ys {
+        sum += y
+        low = std.f64.min(low, y)
+        high = std.f64.max(high, y)
+    }
+    match name {
+        "sum" => sum,
+        "min" => low,
+        "max" => high,
+        "first" => ys[0],
+        "last" => ys[n - 1],
+        "median" => {
+            ys.sort_unstable_by({ a, b => order_of(a, b) })
+            if n % 2 == 1 { ys[n / 2] } else { 0.5 * (ys[n / 2 - 1] + ys[n / 2]) }
+        }
+        "sd" => {
+            if n < 2 { return std.f64.NAN }
+            let mean = sum / n.to_f64()
+            let ss: f64 = 0.0
+            for y in ys { ss += (y - mean) * (y - mean) }
+            std.f64.sqrt(ss / (n - 1).to_f64())
+        }
+        _ => sum / n.to_f64(),
+    }
+}
+
+priv fn totals(name: str, xs: [f64], groups: [u64], many: u64) -> Vec<f64> {
+    let split: Vec<Vec<f64>> = []
+    for _ in 0..many { split.push([]) }
+    for i in 0..xs.len() { split[groups[i]].push(xs[i]) }
+    let out: Vec<f64> = []
+    for g in 0..many { out.push(total(name, split[g])) }
+    out
+}
+
+/// A function's answer.
+priv fn worked(name: str, move args: Vec<Vals>, n: u64) -> Vals fails { Bad } {
+    let k = args.len()
+    let most: u64 = match name { "row" => 0, "round" | "bin" | "contains" | "standardize" | "cumsum" => 2, "lag" | "if" => 3, "min" | "max" => 2, _ => if is_total(name) { 2 } else { 1 } }
+    let least: u64 = match name { "row" => 0, "bin" | "contains" => 2, "if" => 3, _ => 1 }
+    let known = false
+    for (usage, _) in formulas() { known = known || head(usage) == name }
+    if !known {
+        let all: Vec<str> = []
+        for (usage, _) in formulas() { all.push(head(usage)) }
+        let near = nearest(name, all)
+        fail wrong("$name isn't a function here.${if near.len() > 0 { " Did you mean $near?" } else { "" }}")
+    }
+    if k < least || k > most { fail wrong("$name takes ${if least == most { "$least" } else { "$least to $most" }} ${if most == 1 { "value" } else { "values" }}, not $k.") }
+    if name == "row" {
+        let xs: Vec<f64> = []
+        for i in 0..n { xs.push((i + 1).to_f64()) }
+        return Vals.of(xs)
+    }
+    if name == "if" {
+        numeric(args[0], "The first part of if")?
+        if args[1].words != args[2].words { fail wrong("if gives text on one side and numbers on the other.") }
+        let words = args[1].words
+        let out = Vals { num: [], text: [], words }
+        for i in 0..n {
+            let c = args[0].num[i]
+            let side: u64 = if c == 0.0 { 2 } else { 1 }
+            if words { out.text.push(if std.f64.is_nan(c) { "" } else { args[side].text[i].clone() }) } else { out.num.push(if std.f64.is_nan(c) { std.f64.NAN } else { args[side].num[i] }) }
+        }
+        return out
+    }
+    if name == "contains" {
+        if !args[0].words || !args[1].words { fail wrong("contains looks for text in text.") }
+        let xs: Vec<f64> = []
+        for i in 0..n { xs.push(if args[0].text[i].trim().len() == 0 { std.f64.NAN } else if std.text.contains(args[0].text[i], args[1].text[i]) { 1.0 } else { 0.0 }) }
+        return Vals.of(xs)
+    }
+    if name == "lower" || name == "upper" {
+        if !args[0].words { fail wrong("$name needs text.") }
+        let ts: Vec<str> = []
+        for t in args[0].text { ts.push(if name == "lower" { t.lower() } else { t.upper() }) }
+        return Vals { num: [], text: ts, words: true }
+    }
+    if has_word(["year", "month", "day", "weekday", "days"], name) {
+        if !args[0].words { fail wrong("$name needs dates. Use the step \"read ... as date\" first.") }
+        let xs: Vec<f64> = []
+        let start = std.f64.INFINITY
+        for t in args[0].text {
+            if t.trim().len() == 0 {
+                xs.push(std.f64.NAN)
+                continue
+            }
+            let .Some((y, m, d)) = date_in(t, false) else { fail wrong("\"$t\" isn't a date. Use the step \"read ... as date\" first.") }
+            let count = day_number(y, m, d)
+            start = std.f64.min(start, count)
+            xs.push(match name { "year" => y.to_f64(), "month" => m.to_f64(), "day" => d.to_f64(), "weekday" => weekday(count), _ => count })
+        }
+        if name == "days" { for i in 0..n { xs[i] -= start } }
+        return Vals.of(xs)
+    }
+    if name == "count" && args[0].words {
+        let xs: Vec<f64> = []
+        for t in args[0].text { xs.push(if t.trim().len() == 0 { std.f64.NAN } else { 1.0 }) }
+        args[0] = Vals.of(xs)
+    }
+    numeric(args[0], name)?
+    if name == "lag" {
+        let by = if k > 1 {
+            numeric(args[1], "The second part of lag")?
+            if n > 0 { args[1].num[0] } else { 1.0 }
+        } else { 1.0 }
+        if !(by >= 1.0 && by <= 100000.0) || by != std.f64.floor(by) { fail wrong("lag goes back a whole number of rows, 1 or more.") }
+        let (groups, many): (Vec<u64>, u64) = if k > 2 { grouped(args[2], n) } else { (Vec.filled<u64>(n, 0), 1) }
+        let past: Vec<Vec<f64>> = []
+        for _ in 0..many { past.push([]) }
+        let xs: Vec<f64> = []
+        for i in 0..n {
+            let g = groups[i]
+            let len = past[g].len()
+            xs.push(if len >= by.to_u64() { past[g][len - by.to_u64()] } else { std.f64.NAN })
+            past[g].push(args[0].num[i])
+        }
+        return Vals.of(xs)
+    }
+    if name == "standardize" || name == "cumsum" || (is_total(name) && !((name == "min" || name == "max") && k == 2 && !args[1].words)) {
+        let (groups, many): (Vec<u64>, u64) = if k > 1 { grouped(args[1], n) } else { (Vec.filled<u64>(n, 0), 1) }
+        let xs: Vec<f64> = []
+        if name == "cumsum" {
+            let sums = Vec.filled<f64>(many, 0.0)
+            for i in 0..n {
+                let x = args[0].num[i]
+                if !std.f64.is_nan(x) { sums[groups[i]] += x }
+                xs.push(if std.f64.is_nan(x) { x } else { sums[groups[i]] })
+            }
+        } else if name == "standardize" {
+            let means = totals("mean", args[0].num, groups, many)
+            let sds = totals("sd", args[0].num, groups, many)
+            for i in 0..n { xs.push((args[0].num[i] - means[groups[i]]) / sds[groups[i]]) }
+        } else {
+            let all = totals(name, args[0].num, groups, many)
+            for i in 0..n { xs.push(all[groups[i]]) }
+        }
+        return Vals.of(xs)
+    }
+    if k > 1 { numeric(args[1], name)? }
+    let xs: Vec<f64> = []
+    for i in 0..n {
+        let x = args[0].num[i]
+        let y = if k > 1 { args[1].num[i] } else { 0.0 }
+        xs.push(match name {
+            "log" => std.f64.ln(x),
+            "log10" => std.f64.ln(x) / std.f64.ln(10.0),
+            "exp" => std.f64.exp(x),
+            "sqrt" => std.f64.sqrt(x),
+            "abs" => std.f64.abs(x),
+            "floor" => std.f64.floor(x),
+            "ceiling" => std.f64.ceil(x),
+            "bin" => bin_start(x, y),
+            "min" => if std.f64.is_nan(x) || std.f64.is_nan(y) { std.f64.NAN } else { std.f64.min(x, y) },
+            "max" => if std.f64.is_nan(x) || std.f64.is_nan(y) { std.f64.NAN } else { std.f64.max(x, y) },
+            _ => {
+                let by = std.f64.pow(10.0, std.f64.floor(y))
+                std.f64.floor(x * by + 0.5) / by
+            }
+        })
+    }
+    Vals.of(xs)
+}
+
+/// Every function a formula can use, with what it gives.
+pub fn formulas() -> Vec<(str, str)> {
+    [
+        ("log(x)", "natural logarithm"), ("log10(x)", "logarithm to base 10"), ("exp(x)", "the reverse of log"), ("sqrt(x)", "square root"), ("abs(x)", "distance from zero"),
+        ("round(x, digits)", "to so many digits, or none"), ("floor(x)", "down to a whole number"), ("ceiling(x)", "up to a whole number"), ("bin(x, width)", "the start of its bin"),
+        ("standardize(x, group)", "in sds from the mean, of all rows or of its group"), ("mean(x, group)", "of all rows, or of its group"), ("sum(x, group)", "the same for sums"), ("median(x, group)", "the middle one"), ("sd(x, group)", "standard deviation"),
+        ("min(x, y)", "the smaller of two, or the smallest of a column or group"), ("max(x, y)", "the larger of two, or the largest of a column or group"), ("count(x, group)", "how many aren't blank"), ("first(x, group)", "the first that isn't blank"), ("last(x, group)", "the last that isn't blank"),
+        ("cumsum(x, group)", "the sum so far"), ("lag(x, rows, group)", "from so many rows before"), ("row()", "the row's number"), ("if(test, a, b)", "a where the test holds, b where it doesn't"),
+        ("contains(text, \"word\")", "1 where the word is in the text"), ("lower(text)", "in small letters"), ("upper(text)", "in capitals"),
+        ("days(date)", "days since the earliest date"), ("year(date)", ""), ("month(date)", "1 to 12"), ("day(date)", "of the month"), ("weekday(date)", "1 for Monday to 7 for Sunday"),
+    ]
+}
+
+priv fn has_word(all: [str], word: str) -> bool {
+    for x in all { if x == word { return true } }
+    false
+}

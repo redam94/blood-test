@@ -1,0 +1,101 @@
+/// Where each group's effect is most likely, given its rows, and how sharply. This is the peak of the
+/// Laplace approximation, with derivatives worked out through the condition that the slope there is zero.
+namespace ppl.peak
+
+const TRIES: u64 = 100
+
+@inline
+priv fn pick(xs: [f64], i: u64) -> f64 { if xs.len() == 1 { xs[0] } else { xs[i] } }
+
+/// First, second and third derivatives of one row's log likelihood in its linear predictor.
+/// Families: 0 poisson_log, 1 bernoulli_logit, 2 binomial_logit, 3 normal.
+@inline
+priv fn bend(family: u64, y: f64, eta: f64, side: f64) -> (f64, f64, f64) {
+    if family == 0 {
+        let rate = std.f64.exp(eta)
+        return (y - rate, -rate, -rate)
+    }
+    if family == 3 {
+        let sharp = 1.0 / (side * side)
+        return ((y - eta) * sharp, -sharp, 0.0)
+    }
+    let p = ppl.special.logistic(eta)
+    let v = side * p * ppl.special.logistic(-eta)
+    (y - side * p, -v, -v * (1.0 - 2.0 * p))
+}
+
+/// The peaks, then the sharpness (minus the second derivative) at each.
+pub fn find(mut out: Vec<f64>, family: u64, mean: [f64], sd: [f64], rest: [f64], side: [f64], y: [f64], group: [u64]) {
+    let n = out.len() / 2
+    let slope = Vec.filled<f64>(n, 0.0)
+    let last = Vec.filled<f64>(n, std.f64.INFINITY)
+    // Last time's peak is close to this one's.
+    for g in 0..n { if !std.f64.is_finite(out[g]) || out[n + g] == 0.0 { out[g] = pick(mean, g) } }
+    for turn in 0..TRIES {
+        for g in 0..n {
+            let w = 1.0 / (pick(sd, g) * pick(sd, g))
+            slope[g] = -(out[g] - pick(mean, g)) * w
+            out[n + g] = w
+        }
+        for i in 0..group.len() {
+            let v = y[i]
+            if std.f64.is_nan(v) { continue }
+            let g = group[i]
+            let (a, b, _) = bend(family, v, pick(rest, i) + out[g], pick(side, i))
+            slope[g] += a
+            out[n + g] -= b
+        }
+        let most: f64 = 0.0
+        for g in 0..n {
+            let step = slope[g] / out[n + g]
+            // The curve is concave but can flatten, where a full step would fly off.
+            if family != 3 { step = std.f64.clamp(step, -3.0, 3.0) }
+            // Back and forth across the peak means the steps are too long.
+            if step * last[g] < 0.0 && std.f64.abs(step) > 0.9 * std.f64.abs(last[g]) { step *= 0.5 }
+            last[g] = step
+            most = std.f64.max(most, std.f64.abs(step) * std.f64.sqrt(out[n + g]))
+            if std.f64.is_nan(step) { most = std.f64.INFINITY }
+        }
+        // Each step squares the error, so after one this small, in units of the peak's own width, only
+        // rounding is left. The sharpness is a step behind, so go round once more for it.
+        if most < 0.00000000001 { return }
+        if most == std.f64.INFINITY || turn + 1 == TRIES {
+            std.slice.fill(mut out, std.f64.NAN)
+            return
+        }
+        for g in 0..n { out[g] += last[g] }
+    }
+}
+
+/// What reaches each input when the output has slopes `w`: mean, sd, rest and side, in turn.
+pub fn back(w: [f64], out: [f64], family: u64, mean: [f64], sd: [f64], rest: [f64], side: [f64], y: [f64], group: [u64]) -> [Vec<f64>; 4] {
+    let n = out.len() / 2
+    let d_mean = Vec.filled<f64>(mean.len(), 0.0)
+    let d_sd = Vec.filled<f64>(sd.len(), 0.0)
+    let d_rest = Vec.filled<f64>(rest.len(), 0.0)
+    let d_side = Vec.filled<f64>(side.len(), 0.0)
+    // Everything that moves the peak: directly, and through how sharp it is there.
+    let moved = Vec.filled<f64>(n, 0.0)
+    for i in 0..group.len() {
+        if std.f64.is_nan(y[i]) { continue }
+        let g = group[i]
+        let (_, _, c) = bend(family, y[i], pick(rest, i) + out[g], pick(side, i))
+        moved[g] -= c * w[n + g]
+    }
+    for g in 0..n {
+        moved[g] = (moved[g] + w[g]) / out[n + g]
+        let s = pick(sd, g)
+        d_mean[if mean.len() == 1 { 0 } else { g }] += moved[g] / (s * s)
+        d_sd[if sd.len() == 1 { 0 } else { g }] += 2.0 * (moved[g] * (out[g] - pick(mean, g)) - w[n + g]) / (s * s * s)
+    }
+    for i in 0..group.len() {
+        if std.f64.is_nan(y[i]) { continue }
+        let g = group[i]
+        let eta = pick(rest, i) + out[g]
+        let s = pick(side, i)
+        let (_, b, c) = bend(family, y[i], eta, s)
+        d_rest[if rest.len() == 1 { 0 } else { i }] += moved[g] * b - w[n + g] * c
+        if family == 3 { d_side[if side.len() == 1 { 0 } else { i }] -= 2.0 * (moved[g] * (y[i] - eta) + w[n + g]) / (s * s * s) }
+    }
+    [move d_mean, move d_sd, move d_rest, move d_side]
+}

@@ -1,0 +1,279 @@
+/// What is in the data: a picture of each column, the rows themselves, and any two columns together.
+namespace lab.app
+
+const SHOWN_ROWS: u64 = 200
+const SHOWN_DOTS: u64 = 2000
+/// Different words a text column can have and still be drawn or used as a group.
+const MAX_LEVELS: u64 = 50
+/// Stands for the order of the rows where a column is expected.
+const ROW_ORDER: u64 = 1000000
+
+@derive(Copy, Eq)
+priv enum Sort { Empty, YesNo, Count, Number, Words }
+
+priv fn sort_of(c: ppl.Column) -> Sort {
+    if c.numbers.len() == 0 { return .Words }
+    let binary = true
+    let whole = true
+    let any = false
+    for x in c.numbers {
+        if std.f64.is_nan(x) { continue }
+        any = true
+        if x != 0.0 && x != 1.0 { binary = false }
+        if x < 0.0 || x != std.f64.floor(x) { whole = false }
+    }
+    if !any { .Empty } else if binary { .YesNo } else if whole { .Count } else { .Number }
+}
+
+/// The distinct words of a column, in order of appearance, with how often each comes up.
+priv fn levels(c: ppl.Column) -> (Vec<str>, Vec<u64>, Vec<u64>) {
+    let seen: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+    let counts: Vec<u64> = []
+    let index: Vec<u64> = []
+    for s in c.text {
+        if seen.get_cloned(s) is .Some(i) {
+            counts[i] += 1
+            index.push(i)
+        } else {
+            index.push(names.len())
+            seen.insert(s.clone(), names.len())
+            names.push(s.clone())
+            counts.push(1)
+        }
+    }
+    (names, counts, index)
+}
+
+priv fn mean_sd(xs: [f64]) -> (f64, f64) {
+    let n: f64 = 0.0
+    let mean: f64 = 0.0
+    let ss: f64 = 0.0
+    for x in xs {
+        if std.f64.is_nan(x) { continue }
+        n += 1.0
+        let gap = x - mean
+        mean += gap / n
+        ss += gap * (x - mean)
+    }
+    (mean, if n > 1.0 { std.f64.sqrt(ss / (n - 1.0)) } else { 0.0 })
+}
+
+/// Guess what each column of the table is for. After cleaning, columns keep what they were for.
+pub fn App.look(mut a: App, old: ppl.Table, cleaned: bool) {
+    let (outcome, roles) = guess(a.table)
+    let kept = false
+    if cleaned && old.columns.len() > 0 {
+        let from = matched(old, a.table)
+        let place = NONE
+        for i in 0..from.len() { if from[i] == a.outcome && a.table.columns[i].numbers.len() > 0 { place = i } }
+        // Text that has turned into numbers may be the outcome that was missed before.
+        let found = outcome < from.len() && from[outcome] != NONE && old.columns[from[outcome]].numbers.len() == 0 && a.table.columns[outcome].numbers.len() > 0
+        if place != NONE && !found {
+            outcome = place
+            kept = true
+        }
+        if kept || found {
+            for i in 0..from.len() {
+                let same = from[i] != NONE && (old.columns[from[i]].numbers.len() == 0) == (a.table.columns[i].numbers.len() == 0)
+                // A new column waits to be chosen, since it often says the same as the one it was made from.
+                if i == outcome || from[i] == NONE { roles[i] = .Leave } else if same && from[i] != a.outcome { roles[i] = a.roles[from[i]] }
+            }
+        }
+    }
+    a.outcome = outcome
+    a.roles = move roles
+    if !kept { a.likely = usual(a.table, outcome) }
+    let n = a.table.columns.len()
+    let first = n
+    for i in 0..n {
+        if first == n && i != outcome && a.table.columns[i].numbers.len() > 0 { first = i }
+    }
+    a.plot_x = if first < n { first } else { ROW_ORDER }
+    a.plot_y = outcome
+}
+
+priv fn bars_of(heights: [f64]) -> str {
+    let top: f64 = 0.0
+    for h in heights { top = std.f64.max(top, h) }
+    let d = ""
+    let w = 200.0 / heights.len().to_f64()
+    for i in 0..heights.len() {
+        if heights[i] == 0.0 { continue }
+        let x = i.to_f64() * w
+        d.push("M${point(x, 40.0)}V${std.text.fmt_f64_fixed(40.0 - std.f64.max(1.0, heights[i] / top * 38.0), 1)}h${std.text.fmt_f64_fixed(w * 0.86, 1)}V40Z")
+    }
+    "<svg viewBox=\"0 0 200 40\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><path d=\"$d\"/></svg>"
+}
+
+/// Where each column was in an older table, by name, or by place if only names changed.
+priv fn matched(old: ppl.Table, new: ppl.Table) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let gone: u64 = 0
+    for c in new.columns {
+        let at = NONE
+        for j in 0..old.columns.len() { if old.columns[j].name == c.name { at = j } }
+        if at == NONE { gone += 1 }
+        out.push(at)
+    }
+    if gone == 1 && old.columns.len() == new.columns.len() { for i in 0..out.len() { if out[i] == NONE && !out.contains(i) { out[i] = i } } }
+    out
+}
+
+/// A column as a small picture, in words, and by its kind.
+priv fn portrait(c: ppl.Column) -> (str, str, str) {
+    let sort = sort_of(c)
+    let words = ""
+    let picture = ""
+    if sort == .Words {
+        let (names, counts, _) = levels(c)
+        let heights: Vec<f64> = []
+        for k in 0..std.num.min(names.len(), 40) { heights.push(counts[k].to_f64()) }
+        picture = bars_of(heights)
+        let some: Vec<str> = []
+        for k in 0..std.num.min(names.len(), 3) { some.push(if names[k].len() == 0 { "blank" } else { escape(names[k]) }) }
+        words = "${names.len()} different: ${std.text.join(some, ", ")}${if names.len() > 3 { " and more" } else { "" }}"
+    } else if sort == .Empty {
+        words = "Every row is blank"
+    } else {
+        let (mean, sd) = mean_sd(c.numbers)
+        let low = std.f64.INFINITY
+        let high = -std.f64.INFINITY
+        for x in c.numbers {
+            if std.f64.is_nan(x) { continue }
+            low = std.f64.min(low, x)
+            high = std.f64.max(high, x)
+        }
+        let bins: u64 = if sort == .YesNo { 2 } else { 30 }
+        let heights = Vec.filled<f64>(bins, 0.0)
+        for x in c.numbers {
+            if std.f64.is_nan(x) { continue }
+            let at = if high > low { place(x, low, high) * bins.to_f64() } else { 0.0 }
+            heights[std.num.min(at.to_u64(), bins - 1)] += 1.0
+        }
+        picture = bars_of(heights)
+        words = if sort == .YesNo { "${figure(100.0 * mean)}% ones" } else { "${figure(low)} to ${figure(high)}, mean ${figure(mean)}, sd ${figure(sd)}" }
+    }
+    if c.gaps.len() > 0 && sort != .Empty { words.push(", ${c.gaps.len()} blank") }
+    let kind = match sort { .Words => "text", .YesNo => "yes or no", .Count => "whole number", .Number => "number", .Empty => "empty" }
+    (picture, words, kind.clone())
+}
+
+pub fn App.card(a: App, i: u64) -> str {
+    let c = a.table.columns[i]
+    let (picture, words, kind) = portrait(c)
+    let use = match a.uses[i] { 2 => "outcome", 1 => "in the model", _ => "not used" }
+    "<li data-use=\"${a.uses[i]}\"><p class=\"head\"><code>${escape(c.name)}</code> <span>$kind</span> <b>$use</b></p>$picture<p class=\"note\">$words</p></li>"
+}
+
+pub fn App.rows(a: App) -> str {
+    let head = "<th scope=\"col\">Row</th>"
+    for c in a.table.columns { head.push("<th scope=\"col\">${escape(c.name)}</th>") }
+    let body = ""
+    for r in 0..std.num.min(a.table.rows, SHOWN_ROWS) {
+        body.push("<tr><th scope=\"row\">${r + 1}</th>")
+        for c in a.table.columns {
+            let s = c.text[r]
+            let hole = s.trim().len() == 0 || (c.numbers.len() > 0 && std.f64.is_nan(c.numbers[r]))
+            body.push(if hole { "<td class=\"gap\">blank</td>" } else { "<td>${escape(s)}</td>" })
+        }
+        body.push("</tr>")
+    }
+    let more = if a.table.rows > SHOWN_ROWS { "<p class=\"note\">The first $SHOWN_ROWS of ${a.table.rows} rows.</p>" } else { "" }
+    "<div class=\"scroll sheet\" tabindex=\"0\" role=\"region\" aria-label=\"Rows\"><table><thead><tr>$head</tr></thead><tbody>$body</tbody></table></div>$more"
+}
+
+/// A column's values as places along an axis, with what to write at the ends.
+pub fn App.axis(a: App, i: u64) -> (Vec<f64>, str, (str, str)) {
+    if i >= a.table.columns.len() {
+        let xs: Vec<f64> = []
+        for r in 0..a.table.rows { xs.push((r + 1).to_f64()) }
+        return (xs, "row", ("1", "${a.table.rows}"))
+    }
+    let c = a.table.columns[i]
+    if c.numbers.len() > 0 {
+        let (low, high) = ends(c.numbers)
+        return (c.numbers.clone(), c.name.clone(), (figure(low), figure(high)))
+    }
+    let (names, _, index) = levels(c)
+    let xs: Vec<f64> = []
+    // Spread each word's rows a little, so that they do not hide each other.
+    for r in 0..index.len() { xs.push(index[r].to_f64() + 0.5 * (std.f64.fract(r.to_f64() * 0.618) - 0.5)) }
+    (xs, c.name.clone(), (escape(names[0]), escape(names[names.len() - 1])))
+}
+
+pub fn App.columns_for(a: App, chosen: u64, rows: bool) -> str {
+    let out = if rows { option(ROW_ORDER, "row order", chosen == ROW_ORDER) } else { "" }
+    for i in 0..a.table.columns.len() { out.push(option(i, a.table.columns[i].name, chosen == i)) }
+    out
+}
+
+pub fn App.pair_plot(a: App) -> str {
+    let (xs, x_name, x_ends) = a.axis(a.plot_x)
+    let (ys, y_name, y_ends) = a.axis(a.plot_y)
+    let (x0, x1) = ends(xs)
+    let (y0, y1) = ends(ys)
+    let step = xs.len() / SHOWN_DOTS + 1
+    let px: Vec<f64> = []
+    let py: Vec<f64> = []
+    let i: u64 = 0
+    while i < xs.len() {
+        px.push(place(xs[i], x0, x1))
+        py.push(place(ys[i], y0, y1))
+        i += step
+    }
+    let trend = ""
+    let words = a.plot_x < a.table.columns.len() && a.table.columns[a.plot_x].numbers.len() == 0
+    if !words && a.plot_y < a.table.columns.len() && a.table.columns[a.plot_y].numbers.len() > 0 {
+        let (kx, ky) = both(xs, ys)
+        let (sx, sy) = steps(kx, ky)
+        for k in 0..sx.len() {
+            sx[k] = place(sx[k], x0, x1)
+            sy[k] = place(sy[k], y0, y1)
+        }
+        if sx.len() > 1 { trend = line(sx, sy, "trend") }
+    }
+    let marks: Vec<(f64, f64, str)> = []
+    for k in 0..std.num.min(px.len(), MARKS) {
+        let r = k * step
+        let across = if a.plot_x < a.table.columns.len() { ", $x_name ${a.table.columns[a.plot_x].text[r]}" } else { "" }
+        marks.push((px[k], py[k], "row ${r + 1}: $y_name ${figure(ys[r])}$across"))
+    }
+    let chart = legible(framed("${dots(px, py, if px.len() > 400 { "dot small" } else { "dot" })}$trend", x_name, y_name, x_ends, y_ends, "$y_name against $x_name, one dot for each row"), [x0, x1, y0, y1], marks)
+    "<p class=\"picks\"><label>${escape(y_name)} against <select id=\"plot-x\" data-act=\"plot-x\">${a.columns_for(a.plot_x, true)}</select></label></p>$chart"
+}
+
+pub fn App.show_data(mut a: App) {
+    a.data_tabs()
+    let tabs = ""
+    let names = ["Columns", "Rows", "Text"]
+    for i in 0..3 { tabs.push("<button type=\"button\" id=\"view$i\" data-act=\"view\" data-n=\"$i\" aria-pressed=\"${a.view == i}\">${names[i]}</button>") }
+    a.send("html", "#views", move tabs)
+    let empty = a.table.columns.len() == 0
+    a.send("@data-view", "#data-box", if a.view == CLEAN { "clean" } else if a.view == 2 || empty { "text" } else { "pictures" })
+    let n = a.table.columns.len()
+    a.send("text", "#size", if empty { "" } else { "${a.table.rows} rows, $n ${if n == 1 { "column" } else { "columns" }}" })
+    let body = ""
+    if a.view == 1 {
+        body = a.rows()
+    } else if a.view == 0 && !empty {
+        let cards = ""
+        for i in 0..std.num.min(n, 40) { cards.push(a.card(i)) }
+        body = "<ul class=\"columns\">$cards</ul>"
+    }
+    a.send("html", "#data-view", move body)
+    let build = a.builder()
+    a.send("html", "#build", move build)
+    if a.view == CLEAN { a.show_clean() }
+}
+
+/// Looking at the data, or cleaning it.
+pub fn App.data_tabs(mut a: App) {
+    if a.side != 1 { return }
+    a.sweep()
+    let many = a.concerns.len()
+    let clean = a.view == CLEAN
+    a.send("html", "#side-tabs", "<button type=\"button\" id=\"look\" data-act=\"view\" data-n=\"0\" aria-pressed=\"${!clean}\">Explore</button><button type=\"button\" id=\"clean-tab\" data-act=\"view\" data-n=\"$CLEAN\" aria-pressed=\"$clean\">Clean${if many > 0 && !clean { " <small>$many to look at</small>" } else { "" }}</button>")
+    a.send("@data-bench", "body", if clean { "clean" } else { "explore" })
+    a.steer()
+}

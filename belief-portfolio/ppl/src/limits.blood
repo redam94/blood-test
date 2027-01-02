@@ -1,0 +1,255 @@
+/// Values with limits: cut off at them, gathered at them, or sorted into ordered classes.
+///
+/// Everything here works from the chance of landing below or above a point, kept as logs so that a
+/// limit far out in a tail still has a slope.
+namespace ppl.limits
+
+const ROOT_2: f64 = 1.4142135623730951
+
+@derive(Copy, Eq)
+pub enum Form {
+    /// No limits.
+    Plain,
+    /// Anything past a limit was written down as the limit.
+    Censored,
+    /// Anything past a limit was never seen.
+    Truncated,
+    /// Classes 1, 2, ... split by the cut points in `low`.
+    Ordered,
+}
+
+/// What the limits are: nodes with one number, or one for each row.
+@derive(Copy)
+pub struct Limits {
+    pub form: Form = .Plain
+    pub low: u64 = ppl.graph.NONE
+    pub high: u64 = ppl.graph.NONE
+}
+
+/// Logs of the chances below and above a point. The chance below grows by `a * exp(lg)` for each step
+/// of the first argument, and by `b * exp(lg)` for the second.
+@derive(Copy)
+priv struct Edge {
+    below: f64
+    above: f64
+    lg: f64
+    a: f64 = 0.0
+    b: f64 = 0.0
+}
+
+/// Whether a distribution can take limits.
+pub fn allowed(d: ppl.dist.Dist) -> bool {
+    match d {
+        .Normal | .HalfNormal | .LogNormal | .Laplace | .Cauchy | .HalfCauchy | .Exponential | .Weibull | .Logistic | .Poisson | .PoissonLog => true,
+        _ => false,
+    }
+}
+
+priv fn whole(d: ppl.dist.Dist) -> bool { d == .Poisson || d == .PoissonLog }
+
+/// ln(exp(a) - exp(b)) for a above b.
+priv fn log_sub(a: f64, b: f64) -> f64 {
+    if b == -std.f64.INFINITY { return a }
+    if !(a > b) { return -std.f64.INFINITY }
+    let gap = b - a
+    a + (if gap > -0.6931471805599453 { std.f64.ln(-std.f64.expm1(gap)) } else { std.f64.log1p(-std.f64.exp(gap)) })
+}
+
+/// Log of the chance that a standard normal is below z.
+pub fn log_normal_below(z: f64) -> f64 {
+    if z > 5.0 { return std.f64.log1p(-0.5 * std.f64.erfc(z / ROOT_2)) }
+    if z > -5.0 { return std.f64.ln(0.5 * std.f64.erfc(-z / ROOT_2)) }
+    if z == -std.f64.INFINITY { return z }
+    // The continued fraction of Mills' ratio, from the inside out.
+    let x = -z
+    let f = x
+    let k: f64 = 60.0
+    while k > 0.0 {
+        f = x + k / f
+        k -= 1.0
+    }
+    -0.5 * z * z - ppl.special.LN_SQRT_2PI - std.f64.ln(f)
+}
+
+/// Logs of the chances that a Poisson count is at most k, and more than k.
+priv fn count_edges(k: f64, rate: f64) -> (f64, f64) {
+    if k < 0.0 { return (-std.f64.INFINITY, 0.0) }
+    let own = k * std.f64.ln(rate) - rate - ppl.special.lgamma(k + 1.0)
+    // Add up the smaller side, starting next to k where its terms are largest.
+    if k < rate {
+        let (sum, term): (f64, f64) = (1.0, 1.0)
+        let j = k
+        while j > 0.0 && term > 0.00000000000000001 * sum {
+            term *= j / rate
+            sum += term
+            j -= 1.0
+        }
+        let below = own + std.f64.ln(sum)
+        return (below, log_sub(0.0, below))
+    }
+    let (sum, term): (f64, f64) = (0.0, 1.0)
+    let j = k + 1.0
+    loop {
+        term *= rate / j
+        sum += term
+        j += 1.0
+        if !(term > 0.00000000000000001 * sum) { break }
+    }
+    let above = own + std.f64.ln(sum)
+    (log_sub(0.0, above), above)
+}
+
+priv fn edge(d: ppl.dist.Dist, x: f64, a: f64, b: f64) -> Edge {
+    if x == std.f64.INFINITY { return Edge { below: 0.0, above: -std.f64.INFINITY, lg: -std.f64.INFINITY } }
+    let none = Edge { below: -std.f64.INFINITY, above: 0.0, lg: -std.f64.INFINITY }
+    if x == -std.f64.INFINITY { return none }
+    match d {
+        .Normal => {
+            let z = (x - a) / b
+            Edge { below: log_normal_below(z), above: log_normal_below(-z), lg: -0.5 * z * z - ppl.special.LN_SQRT_2PI - std.f64.ln(b), a: -1.0, b: -z }
+        },
+        .LogNormal => if x > 0.0 { edge(.Normal, std.f64.ln(x), a, b) } else { none },
+        .HalfNormal => {
+            if x <= 0.0 { return none }
+            let z = x / a
+            Edge { below: std.f64.ln(std.f64.erf(z / ROOT_2)), above: 0.6931471805599453 + log_normal_below(-z), lg: 0.6931471805599453 - 0.5 * z * z - ppl.special.LN_SQRT_2PI - std.f64.ln(a), a: -z }
+        },
+        .Logistic => {
+            let z = (x - a) / b
+            Edge { below: -ppl.special.softplus(-z), above: -ppl.special.softplus(z), lg: -ppl.special.softplus(-z) - ppl.special.softplus(z) - std.f64.ln(b), a: -1.0, b: -z }
+        },
+        .Laplace => {
+            let z = (x - a) / b
+            let near = -std.f64.abs(z) - 0.6931471805599453
+            let far = std.f64.log1p(-std.f64.exp(near))
+            Edge { below: if z < 0.0 { near } else { far }, above: if z < 0.0 { far } else { near }, lg: near - std.f64.ln(b), a: -1.0, b: -z }
+        },
+        .Cauchy => {
+            let z = (x - a) / b
+            Edge { below: cauchy_below(z), above: cauchy_below(-z), lg: -std.f64.ln(std.f64.PI * b) - std.f64.log1p(z * z), a: -1.0, b: -z }
+        },
+        .HalfCauchy => {
+            if x <= 0.0 { return none }
+            let z = x / a
+            Edge { below: std.f64.ln(2.0 / std.f64.PI * std.f64.atan(z)), above: 0.6931471805599453 + cauchy_below(-z), lg: std.f64.ln(2.0 / (std.f64.PI * a)) - std.f64.log1p(z * z), a: -z }
+        },
+        .Exponential => {
+            if x <= 0.0 { return none }
+            Edge { below: log_sub(0.0, -a * x), above: -a * x, lg: -a * x, a: x }
+        },
+        .Weibull => {
+            if x <= 0.0 { return none }
+            let l = std.f64.ln(x / b)
+            let u = std.f64.exp(a * l)
+            Edge { below: log_sub(0.0, -u), above: -u, lg: -u + a * l, a: l, b: -a / b }
+        },
+        .Poisson | .PoissonLog => {
+            let k = std.f64.floor(x)
+            if k < 0.0 { return none }
+            let rate = if d == .Poisson { a } else { std.f64.exp(a) }
+            let (below, above) = count_edges(k, rate)
+            Edge { below, above, lg: k * std.f64.ln(rate) - rate - ppl.special.lgamma(k + 1.0), a: if d == .Poisson { -1.0 } else { -rate } }
+        },
+        _ => none,
+    }
+}
+
+priv fn cauchy_below(z: f64) -> f64 {
+    if z < -1.0 { std.f64.ln(std.f64.atan(-1.0 / z) / std.f64.PI) } else { std.f64.ln(0.5 + std.f64.atan(z) / std.f64.PI) }
+}
+
+/// Whether the arguments make sense at all.
+priv fn sound(d: ppl.dist.Dist, a: f64, b: f64) -> bool {
+    match d {
+        .Normal | .LogNormal | .Laplace | .Cauchy | .Logistic => b > 0.0,
+        .Weibull => a > 0.0 && b > 0.0,
+        .PoissonLog => std.f64.is_finite(a) && a < 700.0,
+        _ => a > 0.0 && std.f64.is_finite(a),
+    }
+}
+
+/// Log of the chance of landing between two points, with its slopes. A count may land on either.
+priv fn between(d: ppl.dist.Dist, low: f64, high: f64, a: f64, b: f64) -> ppl.dist.Part {
+    let from = edge(d, if whole(d) { std.f64.ceil(low) - 1.0 } else { low }, a, b)
+    let to = edge(d, high, a, b)
+    let lp = if from.above < from.below { log_sub(from.above, to.above) } else { log_sub(to.below, from.below) }
+    if lp == -std.f64.INFINITY || std.f64.is_nan(lp) { return ppl.dist.Part { lp: -std.f64.INFINITY } }
+    let (u, l) = (std.f64.exp(to.lg - lp), std.f64.exp(from.lg - lp))
+    ppl.dist.Part { lp, a: u * to.a - l * from.a, b: u * to.b - l * from.b }
+}
+
+/// Log density of a value under limits, with its slopes. Terms from data alone are included.
+pub fn part(form: Form, d: ppl.dist.Dist, y: f64, a: f64, b: f64, c: f64, low: f64, high: f64, mut m: ppl.dist.Memos) -> ppl.dist.Part {
+    let nowhere = ppl.dist.Part { lp: -std.f64.INFINITY }
+    if !sound(d, a, b) { return nowhere }
+    if form == .Censored && y <= low { return between(d, -std.f64.INFINITY, low, a, b) }
+    if form == .Censored && y >= high { return between(d, high, std.f64.INFINITY, a, b) }
+    if y < low || y > high { return nowhere }
+    let own = d.part(y, a, b, c, mut m)
+    if own.lp == -std.f64.INFINITY { return own }
+    own.lp += d.constant(y, a)
+    if form == .Truncated {
+        let all = between(d, low, high, a, b)
+        if all.lp == -std.f64.INFINITY { return nowhere }
+        own.lp -= all.lp
+        own.a -= all.a
+        own.b -= all.b
+    }
+    own
+}
+
+/// Log chance of class `y`, and its slopes for the cut points below and above it. The slope for `at`
+/// is minus their sum.
+pub fn class(y: f64, at: f64, cuts: [f64]) -> (f64, f64, f64) {
+    let k = y.to_u64()
+    let low = if k >= 2 { cuts[k - 2] - at } else { -std.f64.INFINITY }
+    let high = if k <= cuts.len() { cuts[k - 1] - at } else { std.f64.INFINITY }
+    if !(high > low) { return (-std.f64.INFINITY, 0.0, 0.0) }
+    let gap = std.f64.exp(low - high)
+    let both = if low == -std.f64.INFINITY || high == std.f64.INFINITY { 0.0 } else { gap / (1.0 - gap) }
+    let (up, down) = (if high == std.f64.INFINITY { 0.0 } else { ppl.special.softplus(-high) }, if low == -std.f64.INFINITY { 0.0 } else { ppl.special.softplus(low) })
+    let lp = -up - down + (if both == 0.0 { 0.0 } else { std.f64.log1p(-gap) })
+    let pull_low = if low == -std.f64.INFINITY { 0.0 } else { -ppl.special.logistic(low) - both }
+    let pull_high = if high == std.f64.INFINITY { 0.0 } else { ppl.special.logistic(-high) + both }
+    (lp, pull_low, pull_high)
+}
+
+/// One simulated value under limits.
+pub fn draw(form: Form, d: ppl.dist.Dist, a: f64, b: f64, c: f64, low: f64, high: f64, mut r: ppl.nuts.Rng) -> f64 {
+    if form == .Censored { return std.f64.clamp(ppl.draw.one(d, a, b, c, mut r), low, high) }
+    if !sound(d, a, b) { return std.f64.NAN }
+    for _ in 0..50 {
+        let y = ppl.draw.one(d, a, b, c, mut r)
+        if y >= low && y <= high { return y }
+    }
+    // The limits are far out, so halve the way to where the wanted share lies below.
+    let want = std.f64.ln(1.0 - r.uniform()) + between(d, low, high, a, b).lp
+    let bottom = if low == -std.f64.INFINITY { std.f64.min(high, 0.0) - 1.0 } else { low }
+    let top = if high == std.f64.INFINITY { std.f64.max(low, 0.0) + 1.0 } else { high }
+    let reach: f64 = 1.0
+    while low == -std.f64.INFINITY && between(d, low, bottom, a, b).lp > want && reach < 1e300 {
+        reach *= 2.0
+        bottom -= reach
+    }
+    while high == std.f64.INFINITY && between(d, low, top, a, b).lp < want && reach < 1e300 {
+        reach *= 2.0
+        top += reach
+    }
+    for _ in 0..200 {
+        let mid = 0.5 * (bottom + top)
+        if mid == bottom || mid == top { break }
+        if between(d, low, mid, a, b).lp < want { bottom = mid } else { top = mid }
+    }
+    if whole(d) { std.f64.floor(top) } else { top }
+}
+
+/// One simulated class.
+pub fn draw_class(at: f64, cuts: [f64], mut r: ppl.nuts.Rng) -> f64 {
+    let u = 1.0 - r.uniform()
+    let k: f64 = 1.0
+    for c in cuts {
+        if u <= ppl.special.logistic(c - at) { return k }
+        k += 1.0
+    }
+    k
+}
