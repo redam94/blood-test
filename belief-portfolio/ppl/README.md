@@ -56,7 +56,7 @@ theta[H]  4.926  5.326  -4.869  15.795  1.000       2978
 Blood has no package registry, so a package is a Git repository and a tag:
 
 ```sh
-blood pkg add github:redam94/blood-draw@v0.1.1 --path=belief-portfolio/ppl
+blood pkg add github:redam94/blood-draw@v0.2.0 --path=belief-portfolio/ppl
 ```
 
 That adds `ppl` to your `package.blood` and pins its contents in `package.lock`. A program that prints also needs `caps: [.Stdio]` there. The package itself needs none.

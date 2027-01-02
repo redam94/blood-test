@@ -66,7 +66,7 @@
     <main id="doc" tabindex="-1">
       <article>
 <h1>Guide</h1>
-<p>Recipes for building on <code>ppl</code>. Each program here is a file in <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/examples/src"><code>examples/src</code></a> that runs as it stands:</p>
+<p>Recipes for building on <code>ppl</code>. Each program here is a file in <a href="https://github.com/redam94/blood-draw/blob/v0.2.0/belief-portfolio/examples/src"><code>examples/src</code></a> that runs as it stands:</p>
 <pre tabindex="0" class="sh"><code>cd belief-portfolio
 blood run examples.schools.main</code></pre>
 <ul>
@@ -301,7 +301,7 @@ sales ~ normal(base + tv_gain * tv / (tv + tv_half) + ads_gain * ads / (ads + ad
 }</code></pre>
 <p>Discrete parameters that are sampled are not part of the position, so this is for models without them.</p>
 <h2 id="run-it-in-a-browser">Run it in a browser <a class="here" href="#run-it-in-a-browser" aria-label="Link to Run it in a browser">#</a></h2>
-<p>The package uses no files, clock, network or randomness from outside, so it compiles to WebAssembly as it is. Blood Draw's own page is built this way: <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/lab-web/src/labweb.blood"><code>lab-web</code></a> is the edge between the two, <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/site/lab/worker.js"><code>worker.js</code></a> runs one chain in each worker, and <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/build.sh"><code>build.sh</code></a> is the whole build. Keep its <code>--opt 1</code>: Blood warns that some versions of clang miscompile loops above that.</p>
+<p>The package uses no files, clock, network or randomness from outside, so it compiles to WebAssembly as it is. Blood Draw's own page is built this way: <a href="https://github.com/redam94/blood-draw/blob/v0.2.0/belief-portfolio/lab-web/src/labweb.blood"><code>lab-web</code></a> is the edge between the two, <a href="https://github.com/redam94/blood-draw/blob/v0.2.0/belief-portfolio/site/lab/worker.js"><code>worker.js</code></a> runs one chain in each worker, and <a href="https://github.com/redam94/blood-draw/blob/v0.2.0/belief-portfolio/build.sh"><code>build.sh</code></a> is the whole build. Keep its <code>--opt 1</code>: Blood warns that some versions of clang miscompile loops above that.</p>
 <p class="ends"><a class="go" href="../language/">Next: Language</a></p>
       </article>
       <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Draw is an independent project written in <a href="https://blood-lang.org">Blood</a>.</p></footer>

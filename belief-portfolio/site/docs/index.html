@@ -102,7 +102,7 @@ theta[G]  6.362  5.084  -2.122  17.386  1.001       3294
 theta[H]  4.926  5.326  -4.869  15.795  1.000       2978</code></pre>
 <h2 id="install">Install <a class="here" href="#install" aria-label="Link to Install">#</a></h2>
 <p>Blood has no package registry, so a package is a Git repository and a tag:</p>
-<pre tabindex="0" class="sh"><code>blood pkg add github:redam94/blood-draw@v0.1.1 --path=belief-portfolio/ppl</code></pre>
+<pre tabindex="0" class="sh"><code>blood pkg add github:redam94/blood-draw@v0.2.0 --path=belief-portfolio/ppl</code></pre>
 <p>That adds <code>ppl</code> to your <code>package.blood</code> and pins its contents in <code>package.lock</code>. A program that prints also needs <code>caps: [.Stdio]</code> there. The package itself needs none.</p>
 <p>It is written for Blood 0.0.28. Blood changes between versions, and so may this, until both reach 1.0.</p>
 <h2 id="what-is-in-it">What is in it <a class="here" href="#what-is-in-it" aria-label="Link to What is in it">#</a></h2>
@@ -135,7 +135,7 @@ theta[H]  4.926  5.326  -4.869  15.795  1.000       2978</code></pre>
 <li><b>Chains run one after another</b> in <a href="api/#pplfit"><code>ppl.fit</code></a>. The <a href="guide/#show-progress-or-run-chains-side-by-side">guide</a> shows how to split them over workers.</li>
 <li><b>It has limits</b>, and they can be raised: 5,000,000 rows and 20,000 parameters in <a href="api/#pplfit"><code>ppl.fit</code></a>, less in a browser. <a href="language/#limits">All of them</a>.</li>
 <li><b>For bigger work</b>, Stan, PyMC and NumPyro are older and far more widely tested.</li>
-<li><b>It is free to use, change and sell</b>, under the <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/ppl/LICENSE">MIT licence</a>. Keep the copyright notice.</li>
+<li><b>It is free to use, change and sell</b>, under the <a href="https://github.com/redam94/blood-draw/blob/v0.2.0/belief-portfolio/ppl/LICENSE">MIT licence</a>. Keep the copyright notice.</li>
 </ul>
 <h2 id="work-on-it">Work on it <a class="here" href="#work-on-it" aria-label="Link to Work on it">#</a></h2>
 <pre tabindex="0" class="sh"><code>cd belief-portfolio
