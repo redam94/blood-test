@@ -119,7 +119,7 @@ After each fit the page compares the data with up to 800 data sets simulated fro
 
 The spending plan appears for models with `adstock` and two or more spend columns. It reruns the first chain, multiplies each channel by a dial inside a `do`, and climbs the average outcome over 200 draws with a fixed total and a limit for each channel. Slopes come from the same gradient code as the fit. Spend changes by the same share in every row, and carryover past the last row is not counted.
 
-Discrete parameters are updated between the sampler's moves, one at a time given the rest. That can mix slowly, so a `mixture` that sums them out is better where it fits. `f[x] ~ gp(kernel)` is exact and takes minutes near its limit of 100 different values. `fast_gp` approximates it with 40 waves, and `y ~ multi_normal(mean, kernel(...))` is exact and quick when the noise is normal.
+Discrete parameters are updated between the sampler's moves, one at a time given the rest. That can mix slowly, so a `mixture` that sums them out is better where it fits. `f[x] ~ gp(kernel)` is exact and takes minutes near its limit of 100 different values. `hsgp` approximates it with sines and stays quick with thousands of values, `fast_gp` is the same with fixed settings, and `y ~ multi_normal(mean, kernel(...))` is exact and quick when the noise is normal.
 
 A chain can be moved one step at a time with `ppl.nuts.start` and `Sampler.advance`, which is how the page draws long fits. Fits under a quarter of a second skip the animation. The visitor's own model and data are kept in the browser's local storage and are never sent anywhere. The last six pieces of work are kept, newest first.
 

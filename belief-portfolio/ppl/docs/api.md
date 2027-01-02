@@ -2,17 +2,17 @@
 
 Every type and function you can rely on, written from the source. Anything else that is public is there for the package's own files and may change without notice.
 
-- [Fit a model](#fit-a-model): [`fit`](#pplfit), [`Options`](#pploptions), [`Options.chain`](#pploptionschain), [`Fit`](#pplfit-1), [`Fit.warnings`](#pplfitwarnings), [`Fit.table`](#pplfittable), [`Fit.summary`](#pplfitsummary), [`Fit.draws`](#pplfitdraws), [`Fit.find`](#pplfitfind), [`Fit.divergences`](#pplfitdivergences), [`Fit.forecasts`](#pplfitforecasts), [`Fit.score`](#pplfitscore), [`Forecast`](#pplforecast), [`gather`](#pplgather), [`Bad`](#pplbad)
-- [Compile a model](#compile-a-model): [`compile`](#pplcompile), [`compile_prior`](#pplcompile_prior), [`Model`](#pplmodel), [`Model.report`](#pplmodelreport), [`Model.simulate`](#pplmodelsimulate), [`Model.outline`](#pplmodeloutline), [`Record`](#pplrecord), [`Record.width`](#pplrecordwidth), [`Spot`](#pplspot), [`enclose`](#pplenclose), [`sources_of`](#pplsources_of)
-- [Check and describe a model](#check-and-describe-a-model): [`review`](#pplreview), [`Review`](#pplreview-1), [`Flaw`](#pplflaw), [`Piece`](#pplpiece), [`Stand`](#pplstand), [`words`](#pplwords), [`head`](#pplhead), [`nearest`](#pplnearest), [`find_word`](#pplfind_word)
+- [Fit a model](#fit-a-model): [`fit`](#pplfit), [`Options`](#pploptions), [`Bounds`](#pplbounds), [`Bounds.roomy`](#pplboundsroomy), [`Options.chain`](#pploptionschain), [`Fit`](#pplfit-1), [`Fit.warnings`](#pplfitwarnings), [`Fit.table`](#pplfittable), [`Fit.summary`](#pplfitsummary), [`Fit.draws`](#pplfitdraws), [`Fit.find`](#pplfitfind), [`Fit.divergences`](#pplfitdivergences), [`Fit.forecasts`](#pplfitforecasts), [`Fit.score`](#pplfitscore), [`Forecast`](#pplforecast), [`gather`](#pplgather), [`Bad`](#pplbad)
+- [Compile a model](#compile-a-model): [`compile`](#pplcompile), [`compile_prior`](#pplcompile_prior), [`compile_within`](#pplcompile_within), [`Model`](#pplmodel), [`Model.report`](#pplmodelreport), [`Model.simulate`](#pplmodelsimulate), [`Model.outline`](#pplmodeloutline), [`Record`](#pplrecord), [`Record.width`](#pplrecordwidth), [`Spot`](#pplspot), [`enclose`](#pplenclose), [`sources_of`](#pplsources_of)
+- [Check and describe a model](#check-and-describe-a-model): [`review`](#pplreview), [`review_within`](#pplreview_within), [`Review`](#pplreview-1), [`Flaw`](#pplflaw), [`Piece`](#pplpiece), [`Stand`](#pplstand), [`words`](#pplwords), [`head`](#pplhead), [`nearest`](#pplnearest), [`find_word`](#pplfind_word)
 - [Run chains](#run-chains): [`nuts.Settings`](#pplnutssettings), [`nuts.run`](#pplnutsrun), [`nuts.start`](#pplnutsstart), [`nuts.Sampler`](#pplnutssampler), [`nuts.Sampler.advance`](#pplnutssampleradvance), [`nuts.Sampler.now`](#pplnutssamplernow), [`nuts.Sampler.place`](#pplnutssamplerplace), [`nuts.Sampler.worked`](#pplnutssamplerworked), [`nuts.Sampler.finish`](#pplnutssamplerfinish), [`nuts.Run`](#pplnutsrun-1), [`nuts.Rng`](#pplnutsrng), [`nuts.Rng.new`](#pplnutsrngnew), [`nuts.Rng.uniform`](#pplnutsrnguniform), [`nuts.Rng.normal`](#pplnutsrngnormal)
 - [Bring your own sampler](#bring-your-own-sampler): [`graph.Graph`](#pplgraphgraph), [`graph.Graph.gradient`](#pplgraphgraphgradient)
 - [Summaries and convergence](#summaries-and-convergence): [`diagnose.summarize`](#ppldiagnosesummarize), [`diagnose.Summary`](#ppldiagnosesummary), [`diagnose.quantile`](#ppldiagnosequantile)
-- [Check the model against the data](#check-the-model-against-the-data): [`Site`](#pplsite), [`Site.measure`](#pplsitemeasure), [`Site.shown`](#pplsiteshown), [`STATS`](#pplstats), [`BINS`](#pplbins), [`FITTED`](#pplfitted), [`MAX_FITTED`](#pplmax_fitted), [`MAX_PREDICTED`](#pplmax_predicted), [`dist.Support`](#ppldistsupport), [`recover.begin`](#pplrecoverbegin), [`recover.Rounds`](#pplrecoverrounds), [`recover.Rounds.next`](#pplrecoverroundsnext), [`recover.Round`](#pplrecoverround), [`recover.why`](#pplrecoverwhy)
+- [Check the model against the data](#check-the-model-against-the-data): [`Site`](#pplsite), [`Site.measure`](#pplsitemeasure), [`Site.shown`](#pplsiteshown), [`STATS`](#pplstats), [`BINS`](#pplbins), [`FITTED`](#pplfitted), [`MAX_FITTED`](#pplmax_fitted), [`MAX_PREDICTED`](#pplmax_predicted), [`dist.Support`](#ppldistsupport), [`recover.begin`](#pplrecoverbegin), [`recover.begin_within`](#pplrecoverbegin_within), [`recover.Rounds`](#pplrecoverrounds), [`recover.Rounds.next`](#pplrecoverroundsnext), [`recover.Round`](#pplrecoverround), [`recover.why`](#pplrecoverwhy)
 - [Compare models](#compare-models): [`loo.score`](#ppllooscore), [`loo.Score`](#ppllooscore-1), [`loo.apart`](#ppllooapart), [`loo.stacked`](#pplloostacked), [`loo.nudged`](#pplloonudged), [`loo.sensitivity`](#pplloosensitivity), [`MAX_POINTS`](#pplmax_points)
-- [Find an easier form](#find-an-easier-form): [`rewrite.easier`](#pplrewriteeasier), [`rewrite.Easier`](#pplrewriteeasier-1), [`rewrite.worth`](#pplrewriteworth)
-- [Plan spending](#plan-spending): [`budget`](#pplbudget), [`Budget`](#pplbudget-1), [`Budget.best`](#pplbudgetbest), [`Spend`](#pplspend), [`Budget.curves`](#pplbudgetcurves), [`CURVE`](#pplcurve), [`expected`](#pplexpected)
-- [Clean data](#clean-data): [`prepare`](#pplprepare), [`prepare_with`](#pplprepare_with), [`Cleaned`](#pplcleaned), [`Cleaned.further`](#pplcleanedfurther), [`Cleaned.further_with`](#pplcleanedfurther_with), [`Done`](#ppldone), [`Sheet`](#pplsheet), [`Sheet.csv`](#pplsheetcsv), [`Sheet.find`](#pplsheetfind), [`Sheet.numbers`](#pplsheetnumbers), [`Sheet.concerns`](#pplsheetconcerns), [`Concern`](#pplconcern), [`Other`](#pplother), [`table_name`](#ppltable_name), [`first_aid`](#pplfirst_aid), [`live_steps`](#ppllive_steps), [`quoted`](#pplquoted), [`is_blank`](#pplis_blank), [`formulas`](#pplformulas)
+- [Find an easier form](#find-an-easier-form): [`rewrite.easier`](#pplrewriteeasier), [`rewrite.easier_within`](#pplrewriteeasier_within), [`rewrite.Easier`](#pplrewriteeasier-1), [`rewrite.worth`](#pplrewriteworth)
+- [Plan spending](#plan-spending): [`budget`](#pplbudget), [`budget_within`](#pplbudget_within), [`Budget`](#pplbudget-1), [`Budget.best`](#pplbudgetbest), [`Spend`](#pplspend), [`Budget.curves`](#pplbudgetcurves), [`CURVE`](#pplcurve), [`expected`](#pplexpected)
+- [Clean data](#clean-data): [`prepare`](#pplprepare), [`prepare_with`](#pplprepare_with), [`prepare_within`](#pplprepare_within), [`Cleaned`](#pplcleaned), [`Cleaned.further`](#pplcleanedfurther), [`Cleaned.further_with`](#pplcleanedfurther_with), [`Done`](#ppldone), [`Sheet`](#pplsheet), [`Sheet.csv`](#pplsheetcsv), [`Sheet.find`](#pplsheetfind), [`Sheet.numbers`](#pplsheetnumbers), [`Sheet.concerns`](#pplsheetconcerns), [`Concern`](#pplconcern), [`Other`](#pplother), [`table_name`](#ppltable_name), [`first_aid`](#pplfirst_aid), [`live_steps`](#ppllive_steps), [`quoted`](#pplquoted), [`is_blank`](#pplis_blank), [`formulas`](#pplformulas)
 
 ## Fit a model
 
@@ -41,12 +41,61 @@ struct Options {
     pub settings: ppl.nuts.Settings = ppl.nuts.Settings { choose: true }
     // Leave the observed values out, so that only the priors speak.
     pub prior: bool = false
+    // How big the model and its data may be.
+    pub bounds: Bounds = Bounds.roomy()
 }
 ```
 
 How to run a fit. `ppl.Options {}` gives the lab's own defaults.
 
 Source: [`fit.blood`](../src/fit.blood)
+
+### ppl.Bounds
+
+```blood
+struct Bounds {
+    // Rows in a table.
+    pub rows: u64 = 200000
+    // Columns in a table.
+    pub columns: u64 = 200
+    // Numbers the model may keep at once, its values for every row included. Each takes 8 bytes, and 8 more for its slope.
+    pub cells: u64 = 20000000
+    // The side of a covariance matrix that is factored at every step, and so the distinct inputs of `gp` and `kernel`. The
+    // time grows with its cube.
+    pub exact: u64 = 100
+    // Parameters the sampler moves. Discrete ones are counted apart and have the same limit.
+    pub parameters: u64 = 500
+    // Groups in a column, and the length of a vector or a list.
+    pub levels: u64 = 500
+    // Columns or effects in one `multi_normal`, and the side of an `lkj`, `wishart` or `inv_wishart` matrix.
+    pub together: u64 = 10
+    // Entries a worked-out quantity may have and still be listed among the results.
+    pub listed: u64 = 500
+    // Characters in a model.
+    pub source: u64 = 20000
+    // Blank outcomes to predict. Later ones are left out of `Fit.forecasts`.
+    pub predicted: u64 = 200
+    // Observed values to follow one by one for `Fit.score`. With more than this there is no score.
+    pub points: u64 = 5000
+}
+```
+
+The sizes a model and its data are allowed, so that a slip is refused with a message instead of running out of memory.
+
+`ppl.Bounds {}` is what a browser tab can carry, and what `ppl.compile` uses. `ppl.Bounds.roomy()` is what `ppl.fit` uses.
+To go further, set a field: `ppl.Bounds { exact: 2000, ..ppl.Bounds.roomy() }`.
+
+Source: [`bounds.blood`](../src/bounds.blood)
+
+### ppl.Bounds.roomy
+
+```blood
+fn Bounds.roomy() -> Bounds
+```
+
+Room for a computer with a few gigabytes of memory to spare.
+
+Source: [`bounds.blood`](../src/bounds.blood)
 
 ### ppl.Options.chain
 
@@ -147,7 +196,7 @@ Source: [`fit.blood`](../src/fit.blood)
 fn Fit.forecasts(f: Fit) -> Vec<Forecast>
 ```
 
-Predictions for the blank outcomes, in the order of the data, at most `MAX_PREDICTED` of them.
+Predictions for the blank outcomes, in the order of the data, at most `Bounds.predicted` of them.
 
 Source: [`fit.blood`](../src/fit.blood)
 
@@ -241,6 +290,18 @@ Read a model and leave the observed values out, so that sampling it shows what t
 
 Source: [`model.blood`](../src/model.blood)
 
+### ppl.compile_within
+
+```blood
+fn compile_within(src: str, csv: str, prior: bool, bounds: Bounds) -> Model fails { Bad }
+```
+
+Read a model with other limits on its size. `prior` leaves the observed values out, as `ppl.compile_prior` does.
+
+See `ppl.Bounds`. Nothing else about the model changes: with the same seed it gives the same draws under any limits.
+
+Source: [`model.blood`](../src/model.blood)
+
 ### ppl.Model
 
 ```blood
@@ -270,6 +331,8 @@ struct Model {
     pub functions: Vec<str>
     // Why outcomes simulated from it can't stand in for the real ones, if they can't. See `ppl.recover`.
     pub lonely: str
+    // The sizes it was compiled with.
+    pub bounds: Bounds = Bounds {}
     // and private fields
 }
 ```
@@ -387,6 +450,16 @@ fn review(src: str, csv: str) -> Review
 
 Read a model that doesn't compile, and list what is wrong with it. A line that builds on a broken one
 is passed over, so that each mistake is told once.
+
+Source: [`outline.blood`](../src/outline.blood)
+
+### ppl.review_within
+
+```blood
+fn review_within(src: str, csv: str, bounds: Bounds) -> Review
+```
+
+The same, with other limits on size. See `ppl.Bounds`.
 
 Source: [`outline.blood`](../src/outline.blood)
 
@@ -669,7 +742,7 @@ struct Run {
     pub turned: bool = false
     // For each simulated data set, `ppl.STATS + ppl.BINS` numbers for every entry of `Model.sites` in turn. See `Site.measure`.
     pub checks: Vec<f64>
-    // Draws for the blank outcomes: a row for each draw, with a number for each blank, up to `ppl.MAX_PREDICTED` of them.
+    // Draws for the blank outcomes: a row for each draw, with a number for each blank, up to `ppl.Bounds.predicted` of them.
     pub predictions: Vec<f64>
     // Simulated outcomes, for drawing the fit: for each simulated data set, the rows `Site.shown` names of the first
     // `ppl.FITTED` entries of `Model.sites`.
@@ -940,6 +1013,16 @@ Fails with the reason when the model is not one this can check, and is nothing w
 
 Source: [`recover.blood`](../src/recover.blood)
 
+### ppl.recover.begin_within
+
+```blood
+fn begin_within(src: str, csv: str, plan: ppl.nuts.Settings, rounds: u64, bounds: ppl.Bounds) -> Option<Rounds> fails { ppl.Bad }
+```
+
+The same, with other limits on size. See `ppl.Bounds`.
+
+Source: [`recover.blood`](../src/recover.blood)
+
 ### ppl.recover.Rounds
 
 ```blood
@@ -1092,6 +1175,16 @@ every form, so allow for a couple of dozen small fits.
 
 Source: [`rewrite.blood`](../src/rewrite.blood)
 
+### ppl.rewrite.easier_within
+
+```blood
+fn easier_within(src: str, csv: str, bounds: ppl.Bounds) -> Easier
+```
+
+The same, with other limits on size. See `ppl.Bounds`.
+
+Source: [`rewrite.blood`](../src/rewrite.blood)
+
 ### ppl.rewrite.Easier
 
 ```blood
@@ -1135,6 +1228,16 @@ Fit the model with one chain and get ready to split the spend better.
 `name` is the outcome's column and `channels` are the columns of spend. Fails with the reason when it can't be done, and is
 nothing when the sampler can't start. Spend moves by the same share in every row, and carryover after the last row isn't
 counted. The plan is only as good as what the model says causes what.
+
+Source: [`budget.blood`](../src/budget.blood)
+
+### ppl.budget_within
+
+```blood
+fn budget_within(src: str, csv: str, name: str, channels: [str], plan: ppl.nuts.Settings, bounds: Bounds) -> Option<Budget> fails { Bad }
+```
+
+The same, with other limits on size. See `ppl.Bounds`.
 
 Source: [`budget.blood`](../src/budget.blood)
 
@@ -1245,6 +1348,16 @@ The same, with other tables at hand for the steps that need them.
 
 Source: [`prep.blood`](../src/prep.blood)
 
+### ppl.prepare_within
+
+```blood
+fn prepare_within(raw: str, steps: [str], upto: u64, tables: [Other], bounds: Bounds) -> Cleaned
+```
+
+The same, with other limits on rows and columns. See `ppl.Bounds`.
+
+Source: [`prep.blood`](../src/prep.blood)
+
 ### ppl.Cleaned
 
 ```blood
@@ -1312,6 +1425,8 @@ struct Sheet {
     pub cells: Vec<Vec<str>>
     // The row of the original that each row came from, counted from 0.
     pub from: Vec<u64>
+    // How big it may get.
+    pub most: Bounds = Bounds {}
 }
 ```
 

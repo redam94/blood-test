@@ -1321,7 +1321,7 @@ for (const name of (process.env.BROWSERS ?? "chrome,firefox,webkit").split(","))
     });
 
     describe("the documents", () => {
-      const pages = ["docs/", "docs/guide/", "docs/language/", "docs/cleaning/", "docs/api/"];
+      const pages = ["docs/", "docs/guide/", "docs/language/", "docs/math/", "docs/cleaning/", "docs/api/"];
 
       it("has no link that leads nowhere, and fits every width", { path: "docs/" }, async page => {
         const ids = new Map();

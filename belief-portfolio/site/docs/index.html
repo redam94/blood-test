@@ -52,6 +52,7 @@
       </li>
       <li><a href="guide/">Guide</a></li>
       <li><a href="language/">Language</a></li>
+      <li><a href="math/">Mathematics</a></li>
       <li><a href="cleaning/">Cleaning data</a></li>
       <li><a href="api/">API reference</a></li>
     </ul></nav>
@@ -120,6 +121,7 @@ theta[H]  4.926  5.326  -4.869  15.795  1.000       2978</code></pre>
 <ul>
 <li><a href="guide/">Guide</a>: recipes, each with a program that runs</li>
 <li><a href="language/">The language</a>: everything a model can say</li>
+<li><a href="math/">The mathematics</a>: every density, covariance and check written out, how <code>hsgp</code> works, and what things cost</li>
 <li><a href="cleaning/">Cleaning data</a>: every step</li>
 <li><a href="api/">API reference</a>: every type and function that is supported</li>
 </ul>
@@ -131,7 +133,7 @@ theta[H]  4.926  5.326  -4.869  15.795  1.000       2978</code></pre>
 <ul>
 <li><b>It fails with words.</b> Everything that can fail does so with <a href="api/#pplbad"><code>ppl.Bad</code></a>: a line, a column and what to do.</li>
 <li><b>Chains run one after another</b> in <a href="api/#pplfit"><code>ppl.fit</code></a>. The <a href="guide/#show-progress-or-run-chains-side-by-side">guide</a> shows how to split them over workers.</li>
-<li><b>It has limits</b>: 200,000 rows, 500 continuous parameters. <a href="language/#limits">All of them</a>.</li>
+<li><b>It has limits</b>, and they can be raised: 5,000,000 rows and 20,000 parameters in <a href="api/#pplfit"><code>ppl.fit</code></a>, less in a browser. <a href="language/#limits">All of them</a>.</li>
 <li><b>For bigger work</b>, Stan, PyMC and NumPyro are older and far more widely tested.</li>
 <li><b>It is free to use, change and sell</b>, under the <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/ppl/LICENSE">MIT licence</a>. Keep the copyright notice.</li>
 </ul>

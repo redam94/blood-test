@@ -81,6 +81,7 @@ It is written for Blood 0.0.28. Blood changes between versions, and so may this,
 
 - [Guide](docs/guide.md): recipes, each with a program that runs
 - [The language](docs/language.md): everything a model can say
+- [The mathematics](docs/math.md): every density, covariance and check written out, how `hsgp` works, and what things cost
 - [Cleaning data](docs/cleaning.md): every step
 - [API reference](docs/api.md): every type and function that is supported
 
@@ -100,7 +101,7 @@ ppl.fit(model, data, ppl.Options { chains: 2, prior: true })?
 
 - **It fails with words.** Everything that can fail does so with `ppl.Bad`: a line, a column and what to do.
 - **Chains run one after another** in `ppl.fit`. The [guide](docs/guide.md#show-progress-or-run-chains-side-by-side) shows how to split them over workers.
-- **It has limits**: 200,000 rows, 500 continuous parameters. [All of them](docs/language.md#limits).
+- **It has limits**, and they can be raised: 5,000,000 rows and 20,000 parameters in `ppl.fit`, less in a browser. [All of them](docs/language.md#limits).
 - **For bigger work**, Stan, PyMC and NumPyro are older and far more widely tested.
 - **It is free to use, change and sell**, under the [MIT licence](LICENSE). Keep the copyright notice.
 

@@ -278,7 +278,7 @@ y ~ multi_normal(m, shared^2 * same(store) + drift^2 * ar1(week, rho, store) + n
 
 A `kernel` takes part too: `kernel(week, exp_quad(sd, length)) * same(store)` gives every store a curve of its own.
 
-- These go up to 100 by 100, so up to 100 data rows.
+- These go up to 100 by 100 in the browser and 1,000 by 1,000 in `ppl.fit`, so up to that many data rows. See [limits](#limits).
 - `compound` over groups of `n` needs `rho` above `-1/(n - 1)`, and `ar1` needs it between -1 and 1. Times that fall between whole steps need it above 0. `uniform(0, 1)` is a safe prior.
 - Two rows at the same time in one series would be copies of each other. `ar1` with a group refuses them. Without one, you get a note, and the model needs some noise from `identity(week)`.
 - `toeplitz` doesn't always give a covariance. Fixed numbers that fail are refused, and the sampler steps back from parameters that do.
@@ -288,18 +288,32 @@ A `kernel` takes part too: `kernel(week, exp_quad(sd, length)) * same(store)` gi
 ## Smooth curves
 
 ```
+f[week] ~ hsgp(matern52(sd, length))
+```
+
+A smooth curve along a numeric column, centred on zero. This is an approximation that stays quick with thousands of different values, for any kind of outcome. It takes `exp_quad`, `matern52` or `matern32`, from smoothest to roughest. Two more numbers size it, as in `hsgp(matern52(sd, length), 60, 1.5)`: the waves it is made of, 40 if left out, and how far the box around the data reaches, in halves of the column's range, 2 if left out. Each one adds a note with the lengths it is good for. If the fitted length is shorter, add waves. If it is longer, raise the reach. [How to choose them](math.md#hsgp).
+
+```
+f[week, store] ~ hsgp(exp_quad(sd, length))
+```
+
+A curve for each store, all with the same sd and length.
+
+```
 f[week] ~ fast_gp(sd, length)
 ```
 
-A smooth curve along a numeric column, centred on zero. This is an approximation that suits lengths between a tenth and two thirds of half the column's range.
+Short for `hsgp(exp_quad(sd, length), 40, 2)`. It suits lengths between a tenth and two thirds of half the column's range.
 
 ```
 f[week] ~ gp(exp_quad(sd, length))
 ```
 
-The full Gaussian process, for up to 100 different values. Kernels add and multiply: `exp_quad matern32 matern52 periodic linear white`. With normal noise, `y ~ multi_normal(m, kernel(week, exp_quad(sd, length) + white(noise)))` is much faster.
+The full Gaussian process. Time grows with the cube of the number of different values, so a hundred take minutes. Kernels add and multiply: `exp_quad(sd, length)`, `matern32(sd, length)`, `matern52(sd, length)`, `periodic(sd, length, period)`, `linear(sd, center)` and `white(sd)`. With normal noise, `y ~ multi_normal(m, kernel(week, exp_quad(sd, length) + white(noise)))` is much faster.
 
 ## Every distribution
+
+Their densities are [written out](math.md#distributions).
 
 <!-- list: distributions -->
 | Write | For |
@@ -342,6 +356,7 @@ The full Gaussian process, for up to 100 different values. Kernels add and multi
 | `wishart(df, scale)` | an inverse covariance |
 | `inv_wishart(df, scale)` | a covariance |
 | `fast_gp(sd, length)` | a smooth curve, quickly |
+| `hsgp(kernel, waves, reach)` | a curve with a kernel of your choice, quickly |
 | `gp(kernel)` | a smooth curve, exactly |
 | `random_walk(sd)` | a level that drifts |
 | `ar(rho, sd)` | a level that is pulled back |
@@ -407,22 +422,23 @@ The ends of `uniform` and `uniform_int` are numbers or data, not parameters.
 | `matern32(sd, length)` | a kernel for rough curves |
 | `matern52(sd, length)` | a kernel in between |
 | `periodic(sd, length, period)` | a kernel that repeats |
-| `linear(sd)` | a kernel for straight lines |
+| `linear(sd, center)` | a kernel for straight lines |
 | `white(sd)` | a kernel for noise |
 <!-- end -->
 
 ## Limits
 
-| What | At most |
-| --- | --- |
-| Rows in a table | 200,000 |
-| Columns in a table | 200 |
-| Continuous parameters | 500 |
-| Discrete values that are sampled | 500 |
-| Different values in a grouping column | 500 |
-| Different values for an exact `gp` | 100 |
-| Columns in one `multi_normal` | 10 |
-| Sides of a structured covariance | 100 |
-| Length of a model | 20,000 characters |
+| What | `ppl.compile`, and the browser | `ppl.fit` | In `ppl.Bounds` |
+| --- | --- | --- | --- |
+| Rows in a table | 200,000 | 5,000,000 | `rows` |
+| Columns in a table | 200 | 2,000 | `columns` |
+| Continuous parameters, and discrete ones | 500 of each | 20,000 of each | `parameters` |
+| Different values in a grouping column | 500 | 10,000 | `levels` |
+| Different values for an exact `gp`, and sides of a covariance across rows | 100 | 1,000 | `exact` |
+| Columns in one `multi_normal` | 10 | 30 | `together` |
+| Length of a model, in characters | 20,000 | 200,000 | `source` |
+| Numbers kept at once | 20,000,000 | 200,000,000 | `cells` |
+
+These can be [raised](math.md#limits-and-how-to-raise-them), and the larger ones are not a promise of speed: see [what it costs](math.md#what-it-costs). `summed` goes through 500 values at most whatever the bounds.
 
 A model that goes past one of them is refused with the reason. It is never cut short.

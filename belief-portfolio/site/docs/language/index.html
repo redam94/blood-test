@@ -60,6 +60,7 @@
           <li><a href="#limits">Limits</a></li>
         </ul>
       </li>
+      <li><a href="../math/">Mathematics</a></li>
       <li><a href="../cleaning/">Cleaning data</a></li>
       <li><a href="../api/">API reference</a></li>
     </ul></nav>
@@ -184,7 +185,7 @@ s[<i class="n">3</i>] <i class="k">~</i> <i class="k">half_normal</i>(<i class="
 </tbody></table></div>
 <p>A <code>kernel</code> takes part too: <code>kernel(week, exp_quad(sd, length)) * same(store)</code> gives every store a curve of its own.</p>
 <ul>
-<li>These go up to 100 by 100, so up to 100 data rows.</li>
+<li>These go up to 100 by 100 in the browser and 1,000 by 1,000 in <a href="../api/#pplfit"><code>ppl.fit</code></a>, so up to that many data rows. See <a href="#limits">limits</a>.</li>
 <li><code>compound</code> over groups of <code>n</code> needs <code>rho</code> above <code>-1/(n - 1)</code>, and <code>ar1</code> needs it between -1 and 1. Times that fall between whole steps need it above 0. <code>uniform(0, 1)</code> is a safe prior.</li>
 <li>Two rows at the same time in one series would be copies of each other. <code>ar1</code> with a group refuses them. Without one, you get a note, and the model needs some noise from <code>identity(week)</code>.</li>
 <li><code>toeplitz</code> doesn't always give a covariance. Fixed numbers that fail are refused, and the sampler steps back from parameters that do.</li>
@@ -192,11 +193,16 @@ s[<i class="n">3</i>] <i class="k">~</i> <i class="k">half_normal</i>(<i class="
 <li>If a model defines a function with one of these names, its own is used.</li>
 </ul>
 <h2 id="smooth-curves">Smooth curves <a class="here" href="#smooth-curves" aria-label="Link to Smooth curves">#</a></h2>
+<pre tabindex="0"><code>f[week] <i class="k">~</i> <i class="k">hsgp</i>(matern52(sd, length))</code></pre>
+<p>A smooth curve along a numeric column, centred on zero. This is an approximation that stays quick with thousands of different values, for any kind of outcome. It takes <code>exp_quad</code>, <code>matern52</code> or <code>matern32</code>, from smoothest to roughest. Two more numbers size it, as in <code>hsgp(matern52(sd, length), 60, 1.5)</code>: the waves it is made of, 40 if left out, and how far the box around the data reaches, in halves of the column's range, 2 if left out. Each one adds a note with the lengths it is good for. If the fitted length is shorter, add waves. If it is longer, raise the reach. <a href="../math/#hsgp">How to choose them</a>.</p>
+<pre tabindex="0"><code>f[week, store] <i class="k">~</i> <i class="k">hsgp</i>(exp_quad(sd, length))</code></pre>
+<p>A curve for each store, all with the same sd and length.</p>
 <pre tabindex="0"><code>f[week] <i class="k">~</i> <i class="k">fast_gp</i>(sd, length)</code></pre>
-<p>A smooth curve along a numeric column, centred on zero. This is an approximation that suits lengths between a tenth and two thirds of half the column's range.</p>
+<p>Short for <code>hsgp(exp_quad(sd, length), 40, 2)</code>. It suits lengths between a tenth and two thirds of half the column's range.</p>
 <pre tabindex="0"><code>f[week] <i class="k">~</i> <i class="k">gp</i>(exp_quad(sd, length))</code></pre>
-<p>The full Gaussian process, for up to 100 different values. Kernels add and multiply: <code>exp_quad matern32 matern52 periodic linear white</code>. With normal noise, <code>y ~ multi_normal(m, kernel(week, exp_quad(sd, length) + white(noise)))</code> is much faster.</p>
+<p>The full Gaussian process. Time grows with the cube of the number of different values, so a hundred take minutes. Kernels add and multiply: <code>exp_quad(sd, length)</code>, <code>matern32(sd, length)</code>, <code>matern52(sd, length)</code>, <code>periodic(sd, length, period)</code>, <code>linear(sd, center)</code> and <code>white(sd)</code>. With normal noise, <code>y ~ multi_normal(m, kernel(week, exp_quad(sd, length) + white(noise)))</code> is much faster.</p>
 <h2 id="every-distribution">Every distribution <a class="here" href="#every-distribution" aria-label="Link to Every distribution">#</a></h2>
+<p>Their densities are <a href="../math/#distributions">written out</a>.</p>
 <div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Write</th><th scope="col">For</th></tr></thead><tbody>
 <tr><th scope="row"><code>normal(mean, sd)</code></th><td>a bell curve</td></tr>
 <tr><th scope="row"><code>half_normal(sd)</code></th><td>zero or more, for spreads</td></tr>
@@ -236,6 +242,7 @@ s[<i class="n">3</i>] <i class="k">~</i> <i class="k">half_normal</i>(<i class="
 <tr><th scope="row"><code>wishart(df, scale)</code></th><td>an inverse covariance</td></tr>
 <tr><th scope="row"><code>inv_wishart(df, scale)</code></th><td>a covariance</td></tr>
 <tr><th scope="row"><code>fast_gp(sd, length)</code></th><td>a smooth curve, quickly</td></tr>
+<tr><th scope="row"><code>hsgp(kernel, waves, reach)</code></th><td>a curve with a kernel of your choice, quickly</td></tr>
 <tr><th scope="row"><code>gp(kernel)</code></th><td>a smooth curve, exactly</td></tr>
 <tr><th scope="row"><code>random_walk(sd)</code></th><td>a level that drifts</td></tr>
 <tr><th scope="row"><code>ar(rho, sd)</code></th><td>a level that is pulled back</td></tr>
@@ -296,23 +303,23 @@ s[<i class="n">3</i>] <i class="k">~</i> <i class="k">half_normal</i>(<i class="
 <tr><th scope="row"><code>matern32(sd, length)</code></th><td>a kernel for rough curves</td></tr>
 <tr><th scope="row"><code>matern52(sd, length)</code></th><td>a kernel in between</td></tr>
 <tr><th scope="row"><code>periodic(sd, length, period)</code></th><td>a kernel that repeats</td></tr>
-<tr><th scope="row"><code>linear(sd)</code></th><td>a kernel for straight lines</td></tr>
+<tr><th scope="row"><code>linear(sd, center)</code></th><td>a kernel for straight lines</td></tr>
 <tr><th scope="row"><code>white(sd)</code></th><td>a kernel for noise</td></tr>
 </tbody></table></div>
 <h2 id="limits">Limits <a class="here" href="#limits" aria-label="Link to Limits">#</a></h2>
-<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">What</th><th scope="col">At most</th></tr></thead><tbody>
-<tr><th scope="row">Rows in a table</th><td>200,000</td></tr>
-<tr><th scope="row">Columns in a table</th><td>200</td></tr>
-<tr><th scope="row">Continuous parameters</th><td>500</td></tr>
-<tr><th scope="row">Discrete values that are sampled</th><td>500</td></tr>
-<tr><th scope="row">Different values in a grouping column</th><td>500</td></tr>
-<tr><th scope="row">Different values for an exact <code>gp</code></th><td>100</td></tr>
-<tr><th scope="row">Columns in one <code>multi_normal</code></th><td>10</td></tr>
-<tr><th scope="row">Sides of a structured covariance</th><td>100</td></tr>
-<tr><th scope="row">Length of a model</th><td>20,000 characters</td></tr>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">What</th><th scope="col"><a href="../api/#pplcompile"><code>ppl.compile</code></a>, and the browser</th><th scope="col"><a href="../api/#pplfit"><code>ppl.fit</code></a></th><th scope="col">In <a href="../api/#pplbounds"><code>ppl.Bounds</code></a></th></tr></thead><tbody>
+<tr><th scope="row">Rows in a table</th><td>200,000</td><td>5,000,000</td><td><code>rows</code></td></tr>
+<tr><th scope="row">Columns in a table</th><td>200</td><td>2,000</td><td><code>columns</code></td></tr>
+<tr><th scope="row">Continuous parameters, and discrete ones</th><td>500 of each</td><td>20,000 of each</td><td><code>parameters</code></td></tr>
+<tr><th scope="row">Different values in a grouping column</th><td>500</td><td>10,000</td><td><code>levels</code></td></tr>
+<tr><th scope="row">Different values for an exact <code>gp</code>, and sides of a covariance across rows</th><td>100</td><td>1,000</td><td><code>exact</code></td></tr>
+<tr><th scope="row">Columns in one <code>multi_normal</code></th><td>10</td><td>30</td><td><code>together</code></td></tr>
+<tr><th scope="row">Length of a model, in characters</th><td>20,000</td><td>200,000</td><td><code>source</code></td></tr>
+<tr><th scope="row">Numbers kept at once</th><td>20,000,000</td><td>200,000,000</td><td><code>cells</code></td></tr>
 </tbody></table></div>
+<p>These can be <a href="../math/#limits-and-how-to-raise-them">raised</a>, and the larger ones are not a promise of speed: see <a href="../math/#what-it-costs">what it costs</a>. <code>summed</code> goes through 500 values at most whatever the bounds.</p>
 <p>A model that goes past one of them is refused with the reason. It is never cut short.</p>
-<p class="ends"><a class="go" href="../cleaning/">Next: Cleaning data</a></p>
+<p class="ends"><a class="go" href="../math/">Next: Mathematics</a></p>
       </article>
       <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Draw is an independent project written in <a href="https://blood-lang.org">Blood</a>.</p></footer>
     </main>

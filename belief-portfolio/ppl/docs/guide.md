@@ -158,6 +158,29 @@ pub fn main() fails { std.sys.IoError, std.Malformed, ppl.Bad } {
 
 Chains need nothing from each other. To run them at once, give each worker its own `ppl.compile` and `options.chain(i)`, bring the `Run`s back in order, and put them together with `ppl.gather`. The result is the same as `ppl.fit`, draw for draw.
 
+## Fit more data than a browser could
+
+`ppl.fit` takes up to 5,000,000 rows and 20,000 parameters. `ppl.compile` and the other functions that take a model one step at a time keep to what a browser can carry, unless you say otherwise:
+
+```blood
+let bounds = ppl.Bounds.roomy()
+let model = ppl.compile_within(source, data, false, bounds)?
+```
+
+Give every chain's model the same bounds. `ppl.review_within`, `ppl.prepare_within`, `ppl.recover.begin_within`, `ppl.rewrite.easier_within` and `ppl.budget_within` take them too. To go past the roomy ones, set a field, as in `ppl.Bounds { rows: 20000000, ..ppl.Bounds.roomy() }`. The [limits](language.md#limits) are listed with the language, and [what things cost](math.md#what-it-costs) says what to expect.
+
+## Fit a smooth curve
+
+Use `hsgp`. Then check that the length it found is one the approximation is good for:
+
+```blood
+let fit = ppl.fit("s ~ half_normal(2)\nl ~ lognormal(1, 0.5)\nf[t] ~ hsgp(matern52(s, l))\nn ~ half_normal(1)\ny ~ normal(f[t], n)", data, ppl.Options {})?
+for note in fit.model.notes { std.sys.Stdio.write_out("$note\n")? }
+if fit.summary("l") is .Some(l) { std.sys.Stdio.write_out("length: ${l.low} to ${l.high}\n")? }
+```
+
+The note reads like "f is close to the exact curve for lengths from 1.32 to 4.88." If the length runs past either end, change the [waves or the reach](math.md#hsgp) and fit again. Give the length a prior that stays off zero, such as `lognormal` or `inv_gamma`: lengths shorter than the gap between neighbours all fit equally well.
+
 ## Mark mistakes in an editor
 
 `ppl.compile` stops at the first mistake. `ppl.review` carries on and lists them all, with a fix where it can think of one. Call it only when a model doesn't compile.

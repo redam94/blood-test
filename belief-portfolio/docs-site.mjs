@@ -17,6 +17,7 @@ const PAGES = [
   { dir: '', file: 'ppl/README.md', name: 'Get started', h1: 'Build with Blood Draw', about: 'Use the Blood Draw language in a program of your own. How to install the package, a first model, and what is in it.' },
   { dir: 'guide/', file: 'ppl/docs/guide.md', name: 'Guide', about: 'Recipes for fitting, checking, comparing and forecasting with the ppl package, each with a Blood program that runs.' },
   { dir: 'language/', file: 'ppl/docs/language.md', name: 'Language', about: 'Everything a Blood Draw model can say: every distribution, every function, and the limits.' },
+  { dir: 'math/', file: 'ppl/docs/math.md', name: 'Mathematics', about: 'Every density, covariance, kernel and convergence check in the Blood Draw language written out, how the Gaussian process approximation works, and what models cost.' },
   { dir: 'cleaning/', file: 'ppl/docs/cleaning.md', name: 'Cleaning data', about: 'Every step for cleaning and joining tables in plain words, before they are modelled.' },
   { dir: 'api/', file: 'ppl/docs/api.md', name: 'API reference', about: 'Every supported type and function of the ppl package, with its signature, its fields and what it does.' },
 ];

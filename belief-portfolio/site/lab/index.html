@@ -176,6 +176,7 @@
                 <h3>Smooth curves</h3>
                 <dl>
                   <dt><code>f[week] ~ fast_gp(sd, length)</code></dt><dd>A smooth curve along a numeric column, centred on zero. This is an approximation that suits lengths between a tenth and two thirds of half the column's range.</dd>
+                  <dt><code>f[week] ~ hsgp(matern52(sd, length), 40, 2)</code></dt><dd>The same kind of approximation with a choice of kernel, <code>exp_quad matern32 matern52</code>, of how many waves, and of how far the box reaches past the data. The last two can be left out. A note says which lengths it is good for. <code>f[week, store]</code> gives each store a curve of its own.</dd>
                   <dt><code>f[week] ~ gp(exp_quad(sd, length))</code></dt><dd>The full Gaussian process, for up to 100 different values. Kernels add and multiply: <code>exp_quad matern32 matern52 periodic linear white</code>. With normal noise, <code>y ~ multi_normal(m, kernel(week, exp_quad(sd, length) + white(noise)))</code> is much faster.</dd>
                 </dl>
                 <h3>Every name</h3>

@@ -64,7 +64,7 @@ The [engine page](https://redam94.github.io/blood-draw/inside/) explains each of
 ## Know the limits
 
 - Blood is early and changes often, and so is this. Check anything important with a second tool.
-- One model can have up to 500 continuous parameters, 500 discrete values and 200,000 rows. Stan, PyMC and NumPyro are the better choice beyond that, and have years of use behind them.
+- In the browser, one model can have up to 500 continuous parameters, 500 discrete values and 200,000 rows. The package goes further. Stan, PyMC and NumPyro are the better choice beyond that, and have years of use behind them.
 - It is tested in Chrome, Firefox and WebKit on a desktop. Safari itself and real phones have not been tested.
 - A model that passes every check can still be wrong about what causes what.
 
