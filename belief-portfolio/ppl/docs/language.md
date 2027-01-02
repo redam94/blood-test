@@ -239,6 +239,52 @@ Columns side by side make a matrix, and `X @ b` multiplies. `[1, 2]` is a vector
 
 Several columns, each row one draw. Also `multi_student_t(df, mean, S)`, `multinomial(p)` and `dirichlet(a)`. A covariance can be written out, or built as `diag(s) @ C @ diag(s)` with `C[2, 2] ~ lkj(2)`. `wishart` and `inv_wishart` work as priors too.
 
+## Covariance structures
+
+A covariance with a pattern needs only a few numbers, where a free one needs one for every pair. Each of these makes a matrix that works wherever a covariance does.
+
+| Write | For |
+| --- | --- |
+| `compound(3, rho)` | the same correlation between every pair |
+| `ar1(5, rho)` | `rho` one step apart, `rho^2` two steps apart, and so on |
+| `toeplitz([v, c1, c2])` | the variance, then a covariance for each distance. End with zeros for a band |
+| `block(A, B)` | separate groups: `A` and `B` along the diagonal, zero between them |
+| `kron(A, B)` | every pair of two patterns, such as 3 products in 4 quarters. `B` moves fastest |
+| `scaled(C, sds)` | a correlation `C` and one sd, or one for each row, as in `diag(sds) @ C @ diag(sds)` |
+| `low_rank(L, sds)` | `L @ transpose(L)` plus an sd of its own for each row: many things driven by a few |
+
+They add, multiply and nest:
+
+```
+rho ~ uniform(0, 1)
+s[3] ~ half_normal(1)
+[y1, y2, y3] ~ multi_normal(0, scaled(ar1(3, rho), s))
+```
+
+### Across the rows of the data
+
+Give a column in place of a size, and the matrix has a side for each data row. The order of the rows then makes no difference.
+
+```
+y ~ multi_normal(m, shared^2 * same(store) + drift^2 * ar1(week, rho, store) + noise^2 * identity(week))
+```
+
+| Write | For |
+| --- | --- |
+| `same(store)` | 1 where two rows share a store, and 0 elsewhere |
+| `compound(store, rho)` | 1 for a row with itself, `rho` with others from its store, and 0 elsewhere |
+| `ar1(week, rho, store)` | fades with the weeks between two rows of one store. Leave the store out for a single series |
+| `identity(week)` | each row by itself. Any column will do |
+
+A `kernel` takes part too: `kernel(week, exp_quad(sd, length)) * same(store)` gives every store a curve of its own.
+
+- These go up to 100 by 100, so up to 100 data rows.
+- `compound` over groups of `n` needs `rho` above `-1/(n - 1)`, and `ar1` needs it between -1 and 1. Times that fall between whole steps need it above 0. `uniform(0, 1)` is a safe prior.
+- Two rows at the same time in one series would be copies of each other. `ar1` with a group refuses them. Without one, you get a note, and the model needs some noise from `identity(week)`.
+- `toeplitz` doesn't always give a covariance. Fixed numbers that fail are refused, and the sampler steps back from parameters that do.
+- In `low_rank`, `L` and `-L` fit equally well, so chains can settle on opposite signs. If every row should follow the factor the same way, use `L[5] ~ half_normal(1)`, and put a minus on any column that runs the other way. Otherwise leave `L[5] ~ normal(0, 1)`, add `loading = if(L[1] < 0, -1, 1) * L`, and read `loading`. The warning about `L` itself is then expected. Limiting one loading alone isn't enough: chains still get stuck.
+- If a model defines a function with one of these names, its own is used.
+
 ## Smooth curves
 
 ```
@@ -347,7 +393,15 @@ The ends of `uniform` and `uniform_int` are numbers or data, not parameters.
 | `logdet(A)` |  |
 | `diag(x)` | a vector to a diagonal matrix |
 | `diagonal(A)` |  |
-| `identity(n)` |  |
+| `identity(n)` | ones on the diagonal: give a size, or a column for the data rows |
+| `compound(n, rho)` | the same correlation for every pair, or within each group of a column |
+| `ar1(n, rho)` | a correlation that fades with each step |
+| `toeplitz(r)` | a covariance for each distance from the diagonal |
+| `same(group)` | 1 where two rows share a group, and 0 elsewhere |
+| `block(A, B)` | matrices along the diagonal, nothing between them |
+| `kron(A, B)` | every pair of two patterns |
+| `scaled(C, sds)` | a correlation matrix to a covariance |
+| `low_rank(L, sds)` | a few shared factors, and an sd of its own for each |
 | `kernel(x, exp_quad(sd, length))` | a covariance along a column |
 | `exp_quad(sd, length)` | a kernel for smooth curves |
 | `matern32(sd, length)` | a kernel for rough curves |
@@ -368,6 +422,7 @@ The ends of `uniform` and `uniform_int` are numbers or data, not parameters.
 | Different values in a grouping column | 500 |
 | Different values for an exact `gp` | 100 |
 | Columns in one `multi_normal` | 10 |
+| Sides of a structured covariance | 100 |
 | Length of a model | 20,000 characters |
 
 A model that goes past one of them is refused with the reason. It is never cut short.

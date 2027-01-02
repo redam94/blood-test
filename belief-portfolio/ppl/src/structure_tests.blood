@@ -1,0 +1,118 @@
+namespace ppl
+
+/// Each pattern against the same matrix written out. SHEET has g = u, v, u, w and t = 1, 2, 4, 7.
+const WRITTEN: [(str, str); 21] = [
+    ("compound(3, 0.4)", "[[1, 0.4, 0.4], [0.4, 1, 0.4], [0.4, 0.4, 1]]"),
+    ("compound(1, 0.4)", "[[1]]"),
+    ("compound(3, -0.4)", "[[1, -0.4, -0.4], [-0.4, 1, -0.4], [-0.4, -0.4, 1]]"),
+    ("ar1(3, 0.5)", "[[1, 0.5, 0.25], [0.5, 1, 0.5], [0.25, 0.5, 1]]"),
+    ("ar1(3, -0.5)", "[[1, -0.5, 0.25], [-0.5, 1, -0.5], [0.25, -0.5, 1]]"),
+    ("ar1(3, 0)", "identity(3)"),
+    ("toeplitz([2, 0.5, 0.1])", "[[2, 0.5, 0.1], [0.5, 2, 0.5], [0.1, 0.5, 2]]"),
+    ("block([[2, 0.5], [0.5, 1]], 3)", "[[2, 0.5, 0], [0.5, 1, 0], [0, 0, 3]]"),
+    ("block(4, [[2, 0.5], [0.5, 1]])", "[[4, 0, 0], [0, 2, 0.5], [0, 0.5, 1]]"),
+    ("block(1, 2, 3)", "diag([1, 2, 3])"),
+    ("kron([[2, 0.5], [0.5, 1]], [[1, 0.1], [0.1, 3]])", "[[2, 0.2, 0.5, 0.05], [0.2, 6, 0.05, 1.5], [0.5, 0.05, 1, 0.1], [0.05, 1.5, 0.1, 3]]"),
+    ("kron([[2, 0.5], [0.5, 1]], identity(1))", "[[2, 0.5], [0.5, 1]]"),
+    ("scaled([[1, 0.5], [0.5, 1]], [2, 3])", "[[4, 3], [3, 9]]"),
+    ("scaled([[1, 0.5], [0.5, 1]], 2)", "[[4, 2], [2, 4]]"),
+    ("low_rank([1, 2], [3, 4])", "[[10, 2], [2, 20]]"),
+    ("low_rank([1, 2], 3)", "[[10, 2], [2, 13]]"),
+    ("low_rank([[1, 2], [3, 4], [5, 6]], 1)", "[[6, 11, 17], [11, 26, 39], [17, 39, 62]]"),
+    ("scaled(ar1(2, 0.5), 2) + 3 * identity(2)", "[[7, 2], [2, 7]]"),
+    ("toeplitz([1, 0.3, 0]) * 2", "[[2, 0.6, 0], [0.6, 2, 0.6], [0, 0.6, 2]]"),
+    ("ar1(4, 0.5)[2]", "[0.5, 1, 0.5, 0.25]"),
+    ("block(kron(identity(1), compound(2, 0.5)), toeplitz([2]))", "[[1, 0.5, 0], [0.5, 1, 0], [0, 0, 2]]"),
+]
+
+/// The value of an expression of constants.
+priv fn figure(expr: str) -> f64 fails { Bad } {
+    let m = compile("a ~ normal(0, 1)\nq = a + ($expr)", SHEET)?
+    let out: Vec<f64> = []
+    m.report([0.0], mut out)
+    out[1]
+}
+
+test "each pattern is the matrix written out" {
+    for t in WRITTEN {
+        let off = figure("sum(abs(${t.0} - ${t.1}))")?
+        if !(off < 0.000000000001) { let _ = dbg("${t.0} is off by $off") }
+        assert off < 0.000000000001
+    }
+    assert std.f64.abs(figure("compound(3, 0.4)[1, 2] + 10 * compound(3, 0.4)[2, 2]")? - 10.4) < 0.000000000001
+}
+
+test "patterns by column follow the values, not the order of the rows" {
+    // Entry by entry through a quadratic form: picks out row i and column j.
+    let cells: Vec<(str, u64, u64, f64)> = [
+        ("same(g)", 1, 3, 1.0), ("same(g)", 1, 2, 0.0), ("same(g)", 2, 2, 1.0),
+        ("compound(g, 0.3)", 3, 1, 0.3), ("compound(g, 0.3)", 1, 1, 1.0), ("compound(g, 0.3)", 3, 4, 0.0),
+        ("ar1(t, 0.5)", 1, 2, 0.5), ("ar1(t, 0.5)", 1, 3, 0.125), ("ar1(t, 0.5)", 4, 2, 0.03125), ("ar1(t, -0.5)", 1, 3, -0.125),
+        ("ar1(t, 0.5, g)", 1, 3, 0.125), ("ar1(t, 0.5, g)", 1, 2, 0.0), ("ar1(t, 0.5, g)", 4, 4, 1.0),
+        ("identity(t)", 3, 3, 1.0), ("identity(g)", 3, 1, 0.0),
+    ]
+    for c in cells {
+        let got = figure("sum((t == ${[1u64, 2, 4, 7][c.1 - 1]}) * (${c.0} @ (t == ${[1u64, 2, 4, 7][c.2 - 1]})))")?
+        if std.f64.abs(got - c.3) > 0.000000000001 { let _ = dbg("${c.0} at ${c.1}, ${c.2} is $got") }
+        assert std.f64.abs(got - c.3) <= 0.000000000001
+    }
+}
+
+test "patterns have the right derivatives" {
+    let r = "r ~ uniform(-0.45, 0.95)\n"
+    let s = "s[2] ~ half_normal(1)\n"
+    for t in [
+        "${r}[y, z, w] ~ multi_normal(0, compound(3, r))", "${r}[y, z, w] ~ multi_normal(0, ar1(3, r))", "${r}v ~ half_normal(1)\n[y, z, w] ~ multi_normal(0, v * ar1(3, r))",
+        "${r}a[4] ~ multi_normal(0, ar1(4, r))", "${r}a[3] ~ multi_normal(0, compound(3, r)) noncentered\ny ~ normal(a[h], 1)", "${r}a[g] ~ multi_normal(0, compound(3, r))\ny ~ normal(a[g], 1)",
+        "${r}B[g, 2] ~ multi_normal(0, compound(2, r))\ny ~ normal(B[g, 1], 1)", "${r}S[2, 2] ~ wishart(4, ar1(2, r))\n[y, z] ~ multi_normal(0, S)",
+        "${r}y ~ multi_normal(0, ar1(t, r, g) + 0.5 * identity(t))", "${r}y ~ multi_normal(0, compound(g, r))", "v ~ half_normal(1)\ny ~ multi_normal(0, v * same(g) + identity(g))",
+        "l ~ half_normal(2)\ny ~ multi_normal(0, kernel(t, exp_quad(1, l)) * same(g) + 0.1 * identity(t))", "${r}y ~ multi_student_t(5, 0, ar1(t, 0.5 + r / 4))",
+        "c ~ uniform(-0.4, 0.4)\nv ~ uniform(1, 2)\n[y, z, w] ~ multi_normal(0, toeplitz([v, c, c / 2]))", "${s}${r}[y, z] ~ multi_normal(0, scaled(compound(2, r), s))", "${s}C[2, 2] ~ lkj(2)\n[y, z] ~ multi_normal(0, scaled(C, s))",
+        "${s}[y, z, w] ~ multi_normal(0, scaled(compound(3, 0.2), s[1]))", "${s}${r}[y, z, w] ~ multi_normal(0, block(scaled(compound(2, r), s), s[2] + 1))",
+        "${r}a[4] ~ multi_normal(0, kron(compound(2, r), ar1(2, r)))", "${s}a[4] ~ multi_normal(0, kron(low_rank(s, 1), diag(s + 1)))", "L[3] ~ normal(0, 1)\nu[3] ~ half_normal(1)\n[y, z, w] ~ multi_normal(0, low_rank(L, u + 0.1))",
+        "L[3, 2] ~ normal(0, 1)\nu ~ half_normal(1)\n[y, z, w] ~ multi_normal(0, low_rank(L, u + 0.1))",
+    ] {
+        try { let _ = slopes(t)? } catch { Bad { message, line, .. } => {
+            let _ = dbg("$t: line $line: $message")
+            assert false
+        } }
+    }
+}
+
+test "a pattern scores like the matrix written out" {
+    for t in [
+        ("[y, z, w] ~ multi_normal(0, scaled(ar1(3, 0.5), [1, 2, 3]))", "[y, z, w] ~ multi_normal(0, [[1, 1, 0.75], [1, 4, 3], [0.75, 3, 9]])"),
+        ("y ~ multi_normal(0, ar1(t, 0.5))", "y ~ multi_normal(0, kernel(t, matern32(1, 1)) * 0 + ar1(t, 0.5))"),
+        ("a[2] ~ multi_normal(0, compound(2, 0.5))", "a[2] ~ multi_normal(0, [[1, 0.5], [0.5, 1]])"),
+    ] { assert grand_close(slopes("m ~ normal(0, 1)\n${t.0}")?, slopes("m ~ normal(0, 1)\n${t.1}")?, 0.000000000001) }
+}
+
+test "mistakes in a pattern are explained" {
+    for t in [
+        ("q = compound(3, 1)", "above -1/2 and below 1"), ("q = compound(3, -0.5)", "above -1/2 and below 1"), ("q = ar1(3, 1.2)", "below 1"), ("q = ar1(0, 0.5)", "whole number from 1 to 100"), ("q = ar1(101, 0.5)", "whole number from 1 to 100"),
+        ("q = ar1(g, 0.5)", "isn't all numbers"), ("q = ar1(3, 0.5, g)", "needs a column for the time"), ("q = ar1(h, 0.5, g)", "Data rows 1 and 3"), ("q = same(2)", "starts with the name of a column"), ("q = same(zz)", "isn't a column"),
+        ("q = toeplitz(2)", "needs a vector"), ("q = block([[1, 2], [3, 4]])", "two or more"), ("q = block([1, 2], 3)", "square matrix"), ("q = kron(identity(30), identity(30))", "900 by 900"), ("q = kron(1, identity(2))", "square matrix"),
+        ("q = scaled(identity(2), [1, 2, 3])", "one for each of the 2 rows"), ("q = scaled(identity(2), -1)", "above zero"), ("q = low_rank(1, 1)", "starts with loadings"), ("q = low_rank([1, 2], 0)", "above zero"),
+        ("a[2] ~ multi_normal(0, ar1(3, 0.5))", "3 by 3"), ("y ~ multi_normal(0, ar1(4, 0.5))", "ar1(week, rho, store)"), ("y ~ multi_normal(0, toeplitz([1, 0.9, 0]))", "a row and a column for each data row"), ("a[3] ~ multi_normal(0, toeplitz([1, 0.9, 0]))", "isn't a covariance matrix"),
+    ] {
+        let said = ""
+        try { let _ = compile("m ~ normal(0, 1)\n${t.0}", SHEET)? } catch { Bad { message, .. } => { said = message } }
+        if !std.text.contains(said, t.1) { let _ = dbg("${t.0} said: $said") }
+        assert std.text.contains(said, t.1)
+    }
+}
+
+test "a function of your own keeps its name" {
+    assert figure("2")? == 2.0
+    let m = compile("block(x) = 2 * x\nscaled = 3\na ~ normal(0, 1)\nq = a + block(5) + scaled", SHEET)?
+    let out: Vec<f64> = []
+    m.report([0.0], mut out)
+    assert out[out.len() - 1] == 13.0
+}
+
+test "rows that share a time without a group are pointed out" {
+    let noted = compile("m ~ normal(0, 1)\ny ~ multi_normal(m, ar1(h, 0.5) + identity(h))", SHEET)?
+    assert noted.notes.len() == 1 && std.text.contains(noted.notes[0], "Data rows 1 and 3")
+    let quiet = compile("m ~ normal(0, 1)\ny ~ multi_normal(m, ar1(t, 0.5))", SHEET)?
+    assert quiet.notes.len() == 0
+}

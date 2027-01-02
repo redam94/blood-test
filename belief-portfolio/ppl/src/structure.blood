@@ -1,0 +1,269 @@
+/// Covariance matrices with a pattern, each from a few numbers.
+namespace ppl
+
+/// A function here gives way to one of the same name that the model defines, so older models keep their meaning.
+pub fn structured(name: str) -> bool { layout(name).len() > 0 }
+
+priv fn layout(name: str) -> str {
+    if name == "compound" { return "compound(3, rho) or compound(store, rho)" }
+    if name == "ar1" { return "ar1(5, rho), ar1(week, rho) or ar1(week, rho, store)" }
+    if name == "toeplitz" { return "toeplitz([1, 0.5, 0.2])" }
+    if name == "same" { return "same(store)" }
+    if name == "block" { return "block(A, B)" }
+    if name == "kron" { return "kron(A, B)" }
+    if name == "scaled" { return "scaled(C, sds)" }
+    if name == "low_rank" { return "low_rank(L, sds)" }
+    ""
+}
+
+/// Whether a plain count comes next, rather than a column.
+priv fn Parser.counted(p: Parser) -> bool { p.peek().kind == .Number && (marks(p.look(1), 44) || marks(p.look(1), 41)) }
+
+/// A count as the side of a square matrix.
+pub fn Parser.side(mut p: Parser, usage: str) -> u64 fails { Bad } {
+    let t = p.next()
+    if !(t.number >= 1.0 && t.number <= MAX_EXACT.to_f64() && t.number == std.f64.floor(t.number)) { fail bad_at(t, "The size must be a whole number from 1 to $MAX_EXACT, as in $usage.") }
+    t.number.to_u64()
+}
+
+/// Refuse a matrix too big to factor at every step, before it is built.
+priv fn Parser.roomy(mut p: Parser, t: Token, n: u64) fails { Bad } {
+    if n > MAX_EXACT { fail bad_at(t, "This matrix would be $n by $n, and a structured covariance goes up to $MAX_EXACT by $MAX_EXACT.") }
+    p.cells += 6 * n * n
+    if p.cells > MAX_CELLS { fail bad_at(t, "This model and data together are too big for the browser.") }
+}
+
+/// A single correlation. A fixed one is checked here, and a parameter that strays is rejected by the sampler.
+priv fn Parser.rho(mut p: Parser, parts: u64, usage: str) -> u64 fails { Bad } {
+    p.eat(44, "and a correlation, as in $usage")?
+    let at = p.peek()
+    let rho = p.single(.Any, usage)?
+    if p.g.known(rho) is .Some(x) {
+        if !(x > -1.0 / parts.to_f64() && x < 1.0) { fail bad_at(at, "This correlation must be above ${if parts == 1 { "-1" } else { "-1/$parts" }} and below 1, but it is $x.") }
+    }
+    rho
+}
+
+/// 1 where a test holds and 0 elsewhere.
+priv fn Parser.pattern(mut p: Parser, n: u64, on: [bool]) -> u64 {
+    let cells: Vec<f64> = []
+    for i in 0..n * n { cells.push(if on[i] { 1.0 } else { 0.0 }) }
+    p.g.fixed(move cells)
+}
+
+pub fn Parser.structure(mut p: Parser, t: Token, name: str) -> Val fails { Bad } {
+    let usage = layout(name)
+    let _ = p.next()
+    let at = p.peek()
+    if name == "compound" || name == "same" {
+        // Which pairs share a group, and who is who.
+        let side = ROWS
+        let group: Vec<u64> = []
+        if name == "compound" && p.counted() {
+            let n = p.side(usage)?
+            side = PLAIN + n
+            group = Vec.filled<u64>(n, 0)
+        } else {
+            let c = p.next()
+            if c.kind != .Name { fail bad_at(c, "$name starts with ${if name == "same" { "the name of a column to group by" } else { "a size, or a column to group by" }}, as in $usage.") }
+            p.roomy(at, p.table.rows)?
+            group = p.groups[p.group(c)? - GROUPS].index.clone()
+        }
+        let n = group.len()
+        p.roomy(at, n)?
+        let pairs: Vec<bool> = []
+        let own: Vec<bool> = []
+        for i in 0..n {
+            for j in 0..n {
+                pairs.push(if name == "same" { group[i] == group[j] } else { i != j && group[i] == group[j] })
+                own.push(i == j)
+            }
+        }
+        let shared = p.pattern(n, pairs)
+        if name == "same" {
+            p.eat(41, "to close same")?
+            return p.matrix(t, shared, side, side)?
+        }
+        let most: u64 = 1
+        for i in 0..n {
+            let count: u64 = 0
+            for j in 0..n { if group[i] == group[j] { count += 1 } }
+            most = std.num.max(most, count)
+        }
+        let rho = p.rho(std.num.max(most, 2) - 1, usage)?
+        p.eat(41, "to close compound")?
+        let ones = p.pattern(n, own)
+        let off = p.g.binary(.Mul, shared, rho)
+        let node = p.g.binary(.Add, off, ones)
+        return p.matrix(t, node, side, side)?
+    }
+    if name == "ar1" {
+        let side = ROWS
+        let xs: Vec<f64> = []
+        if p.counted() {
+            let n = p.side(usage)?
+            side = PLAIN + n
+            for i in 0..n { xs.push(i.to_f64()) }
+        } else {
+            let x = p.sum()?
+            if x.shape != ROWS || x.cols != ONE || p.g.nodes[x.node].live { fail bad_at(at, "ar1 starts with a size, or a column that says when each row was, as in $usage.") }
+            xs = p.g.v[x.node].clone()
+        }
+        let n = xs.len()
+        p.roomy(at, n)?
+        let rho = p.rho(1, usage)?
+        let group: Vec<u64> = Vec.filled<u64>(n, 0)
+        let split = marks(p.peek(), 44)
+        if split {
+            let _ = p.next()
+            let c = p.next()
+            if side != ROWS { fail bad_at(c, "A group needs a column for the time too, as in ar1(week, rho, store).") }
+            group = p.groups[p.group(c)? - GROUPS].index.clone()
+            for i in 0..n {
+                for j in 0..i {
+                    if group[i] == group[j] && xs[i] == xs[j] { fail bad_at(c, "Data rows ${j + 1} and ${i + 1} have the same time and the same ${p.text(c)}, so they can't be two steps of one series.") }
+                }
+            }
+        }
+        p.eat(41, "to close ar1")?
+        if !split && side == ROWS {
+            // Easy to miss in a table of several series, which would then run into each other.
+            let twin = n
+            let first: Map<u64, u64> = Map.new()
+            for i in 0..n {
+                let bits = std.f64.to_bits(xs[i] + 0.0)
+                if first.get_cloned(bits) is .Some(j) {
+                    if twin == n { twin = i; p.notes.push("Data rows ${j + 1} and ${i + 1} have the same time in ar1. If they belong to different series, name the group too, as in ar1(week, rho, store). If not, add noise of their own, as in + noise^2 * identity(week).") }
+                } else { first.insert(bits, i) }
+            }
+        }
+        // One power for each distinct gap, then a look-up for each pair.
+        let gaps: Vec<f64> = []
+        let index: Vec<u64> = []
+        let near: Vec<bool> = []
+        let seen: Map<u64, u64> = Map.new()
+        for i in 0..n {
+            for j in 0..n {
+                let gap = std.f64.abs(xs[i] - xs[j])
+                near.push(group[i] == group[j])
+                let bits = std.f64.to_bits(gap)
+                if seen.get_cloned(bits) is .Some(k) {
+                    index.push(k)
+                } else {
+                    seen.insert(bits, gaps.len())
+                    index.push(gaps.len())
+                    gaps.push(gap)
+                }
+            }
+        }
+        let steps = p.g.fixed(move gaps)
+        let powers = p.g.binary(.Pow, rho, steps)
+        let node = p.g.lookup(powers, move index)
+        if split {
+            let together = p.pattern(n, near)
+            node = p.g.binary(.Mul, node, together)
+        }
+        return p.matrix(t, node, side, side)?
+    }
+    let a = p.sum()?
+    if name == "toeplitz" {
+        p.eat(41, "to close toeplitz")?
+        if a.shape == ONE || a.cols != ONE { fail bad_at(at, "toeplitz needs a vector: the variance first, then the covariance one step apart, two steps apart and so on, as in $usage.") }
+        let n = p.g.len(a.node)
+        p.roomy(at, n)?
+        let index: Vec<u64> = []
+        for i in 0..n {
+            for j in 0..n { index.push(if i > j { i - j } else { j - i }) }
+        }
+        let node = p.g.lookup(a.node, move index)
+        return p.matrix(t, node, a.shape, a.shape)?
+    }
+    if name == "block" {
+        let parts: Vec<u64> = []
+        let sizes: Vec<u64> = []
+        let n: u64 = 0
+        let v = a
+        loop {
+            let k = if v.shape == ONE && v.cols == ONE { 1u64 } else { p.square(at, v, "block")? }
+            parts.push(v.node)
+            sizes.push(k)
+            n += k
+            p.roomy(at, n)?
+            if !marks(p.peek(), 44) { break }
+            let _ = p.next()
+            at = p.peek()
+            v = p.sum()?
+        }
+        p.eat(41, "to close block")?
+        if parts.len() < 2 { fail bad_at(t, "block puts two or more matrices along the diagonal, as in $usage.") }
+        // The blocks end to end, and then a single zero for everything between them.
+        let empty: u64 = 0
+        for k in sizes { empty += k * k }
+        let index = Vec.filled<u64>(n * n, empty)
+        let (corner, from): (u64, u64) = (0, 0)
+        for k in sizes {
+            for i in 0..k {
+                for j in 0..k { index[(corner + i) * n + corner + j] = from + i * k + j }
+            }
+            corner += k
+            from += k * k
+        }
+        parts.push(p.g.number(0.0))
+        let all = p.g.gather_of(.Stack, move parts)
+        let node = p.g.lookup(all, move index)
+        return p.matrix(t, node, PLAIN + n, PLAIN + n)?
+    }
+    p.eat(44, "between arguments. Write $usage")?
+    let next = p.peek()
+    let b = p.sum()?
+    p.eat(41, "to close $name. Write $usage")?
+    if name == "kron" {
+        let n = p.square(at, a, "kron")?
+        let m = p.square(next, b, "kron")?
+        let k = n * m
+        p.roomy(at, k)?
+        let left: Vec<u64> = []
+        let right: Vec<u64> = []
+        for i in 0..k {
+            for j in 0..k {
+                left.push(i / m * n + j / m)
+                right.push(i % m * m + j % m)
+            }
+        }
+        let x = p.g.lookup(a.node, move left)
+        let y = p.g.lookup(b.node, move right)
+        let node = p.g.binary(.Mul, x, y)
+        return p.matrix(t, node, PLAIN + k, PLAIN + k)?
+    }
+    let n = if name == "scaled" { p.square(at, a, "scaled")? } else { p.size(a.shape) }
+    if name == "low_rank" && a.shape == ONE { fail bad_at(at, "low_rank starts with loadings: a vector, or a matrix with a column for each factor, as in L[5, 2].") }
+    p.roomy(at, n)?
+    if b.cols != ONE || (b.shape != ONE && p.g.len(b.node) != n) { fail bad_at(next, "$name needs one sd, or one for each of the $n rows, but this is ${p.form(b)}.") }
+    p.check(next, b, .Positive, "$name(${if name == "scaled" { "C" } else { "L" }}, sds)")?
+    if name == "scaled" {
+        let down: Vec<u64> = []
+        let over: Vec<u64> = []
+        for i in 0..n {
+            for j in 0..n {
+                down.push(if b.shape == ONE { 0 } else { i })
+                over.push(if b.shape == ONE { 0 } else { j })
+            }
+        }
+        let x = p.g.lookup(b.node, move down)
+        let y = p.g.lookup(b.node, move over)
+        let both = p.g.binary(.Mul, x, y)
+        let node = p.g.binary(.Mul, a.node, both)
+        return p.matrix(t, node, a.shape, a.cols)?
+    }
+    let none = ppl.graph.NONE
+    let k = p.size(a.cols)
+    let turned = if a.cols == ONE { a.node } else { p.g.matrix(.Transpose, a.node, none, k) }
+    let shared = p.g.matrix(.Multiply, a.node, turned, k)
+    let rows: Vec<u64> = []
+    for i in 0..n { rows.push(if b.shape == ONE { 0 } else { i }) }
+    let each = p.g.lookup(b.node, move rows)
+    let squares = p.g.unary(.Square, each)
+    let own = p.g.matrix(.Diagonal, squares, none, n)
+    let node = p.g.binary(.Add, shared, own)
+    p.matrix(t, node, a.shape, a.shape)?
+}

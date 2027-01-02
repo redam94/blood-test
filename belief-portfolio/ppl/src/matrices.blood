@@ -201,6 +201,17 @@ pub fn Parser.worked(mut p: Parser, t: Token, name: str) -> Val fails { Bad } {
     }
     if name == "identity" {
         let size = p.next()
+        if size.kind == .Name {
+            // A column stands for the data rows.
+            let _ = p.group(size)?
+            p.eat(41, "to close identity")?
+            let n = p.table.rows
+            if n > MAX_EXACT { fail bad_at(size, "There are $n data rows, and identity(${p.text(size)}) takes up to $MAX_EXACT.") }
+            let xs = Vec.filled<f64>(n * n, 0.0)
+            for i in 0..n { xs[i * n + i] = 1.0 }
+            let node = p.g.fixed(move xs)
+            return p.matrix(t, node, ROWS, ROWS)?
+        }
         if size.kind != .Number || !(size.number >= 1.0 && size.number <= 100.0 && size.number == std.f64.floor(size.number)) { fail bad_at(size, "Write identity(3), with a whole number up to 100.") }
         p.eat(41, "to close identity")?
         let n = size.number.to_u64()

@@ -581,7 +581,7 @@ pub fn Parser.whole(mut p: Parser, t: Token, y: Val, move what: str) fails { Bad
     p.eat(44, "and a covariance matrix")?
     let c = p.peek()
     let v = p.sum()?
-    if v.shape != ROWS || v.cols != ROWS { fail bad_at(c, "$what is one column, so its covariance needs a row and a column for each data row, as in kernel(week, exp_quad(sd, length) + white(noise)). For several columns, write [y1, y2] ~ multi_normal(mean, covariance).") }
+    if v.shape != ROWS || v.cols != ROWS { fail bad_at(c, "$what is one column, so its covariance needs a row and a column for each data row, as in kernel(week, exp_quad(sd, length) + white(noise)), or a pattern by column, as in ar1(week, rho, store). For several columns, write [y1, y2] ~ multi_normal(mean, covariance).") }
     j.b = p.factor(c, v, k)?
     p.eat(41, "to close $kind")?
     p.g.mute = p.prior

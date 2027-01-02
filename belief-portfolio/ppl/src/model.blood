@@ -1612,6 +1612,7 @@ pub fn Parser.function(mut p: Parser, t: Token, name: str) -> Val fails { Bad } 
         let values = p.inputs()?
         return p.apply(t, f, values)?
     }
+    if structured(name) { return p.structure(t, name)? }
     let _ = p.next()
     let fold = name == "quantile" || (operation(name) is .Some(f) && op_folds(f))
     // What a summary by group is taken of has a value for each row, even in a line that works group by group.
