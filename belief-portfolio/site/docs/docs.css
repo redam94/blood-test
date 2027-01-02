@@ -1,0 +1,79 @@
+/* The documents. They sit on the tutorial's styles and theme.css, and are written by docs-site.mjs. */
+/* A jump can be a hundred screens long, so go straight there. */
+html { scroll-behavior: auto; }
+.page nav ul { margin: 0; padding: 0; list-style: none; }
+.page nav > ul { display: flex; gap: 2px; padding: 6px 12px; }
+.page nav li ul { display: none; }
+article { max-width: 62rem; padding: 52px 20px 60px; }
+article > :is(h1, h2, h3, p, ul, ol) { max-width: 42rem; }
+article h1 + p { margin-top: 18px; }
+article h2 { margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--rule); }
+article > h2 { max-width: none; }
+article > h3 { margin-top: 40px; }
+article :is(h2, h3, pre, .scroll, ul, ol) + p, article p + p { margin-top: 14px; }
+article > :is(ul, ol) { margin-top: 14px; padding-left: 22px; }
+article > :is(ul, ol) li + li { margin-top: 6px; }
+article > ul li::marker { color: var(--accent); }
+article pre { max-width: 100%; margin-top: 16px; padding: 16px 18px; background: var(--field); font: 400 13px/21px var(--mono); overflow-x: auto; }
+article pre code { font: inherit; }
+article pre i { font-style: normal; }
+article pre .c { color: var(--ink-note); }
+article pre .s { color: var(--ink-text); }
+article pre .n { color: var(--ink-number); }
+article pre .k { color: var(--accent); }
+article pre a { color: inherit; text-decoration-color: var(--edge); }
+article pre a:hover { color: var(--accent); }
+article pre.sh { border: 1px solid var(--edge); }
+article :is(p, li, td, th) > code { padding: 1px 5px; background: var(--raise); overflow-wrap: break-word; }
+main:focus { outline: none; }
+.here { margin-left: 4px; color: var(--ink-note); font-weight: 400; text-decoration: none; }
+.here:hover { color: var(--accent); }
+
+article .scroll { margin-top: 20px; }
+article table { font-size: 13.5px; }
+article :is(th, td) { padding: 9px 20px 9px 0; text-align: left; vertical-align: baseline; white-space: normal; }
+article tbody th { width: 40%; font-weight: 400; }
+article td { color: var(--fg-2); }
+
+/* The reference: one name after another. */
+.api > h3 { max-width: none; margin-top: 52px; font-size: 17px; overflow-wrap: anywhere; }
+.api > h3 code { font-size: inherit; }
+.api pre { white-space: pre-wrap; overflow-wrap: break-word; }
+.api pre span { display: block; padding-left: calc((var(--in) + 3) * 1ch); text-indent: -3ch; }
+article :is(h2, h3) { scroll-margin-top: 20px; }
+.api > h3:target code { color: var(--accent); }
+.source { color: var(--fg-2); font-size: 12.5px; }
+article .source code { padding: 0; background: none; }
+#find { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 28px; font-size: 13.5px; }
+#find input { flex: 0 1 18rem; min-width: 0; height: 44px; padding: 0 12px; border: 1px solid var(--edge); background: var(--field); color: var(--fg); font: inherit; font-size: 16px; }
+#find input::placeholder { color: var(--ink-note); }
+#find output { color: var(--fg-2); }
+#index { columns: 15rem; column-gap: 36px; margin-top: 20px; font-size: 13.5px; }
+#index section { break-inside: avoid; padding-bottom: 20px; }
+#index h3 { font-size: 13.5px; }
+#index h3 a { color: var(--fg); text-decoration: none; }
+#index ul { margin: 4px 0 0; padding: 0; list-style: none; }
+#index li { padding-block: 2px; }
+#index li a { text-decoration: none; }
+#index li a:hover { text-decoration: underline; }
+#index span { display: none; color: var(--fg-2); }
+#index[data-found] { columns: auto; }
+#index[data-found] span { display: inline; margin-left: 8px; }
+#index [hidden] { display: none; }
+
+@media (max-width: 999px) { article :is(h2, h3) { scroll-margin-top: 32px; } }
+@media (max-width: 699px) {
+  article table, article tbody, article tr { display: block; }
+  article thead { display: none; }
+  article tbody th, article td { display: block; width: auto; padding-right: 0; }
+  article tbody th { padding-bottom: 2px; border-bottom: 0; }
+  article td { padding-top: 2px; }
+  #index li a { display: inline-block; padding-block: 4px; }
+}
+@media (min-width: 1000px) {
+  .page nav { overflow-y: auto; }
+  .page nav > ul { display: block; padding: 24px 12px; }
+  .page nav li ul { display: block; margin: 2px 0 12px; }
+  .page nav li li a { padding: 4px 12px 4px 24px; font-size: 12.5px; white-space: normal; }
+  article { padding: 56px 56px 76px; }
+}

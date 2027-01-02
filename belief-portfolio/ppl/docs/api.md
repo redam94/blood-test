@@ -1,17 +1,17 @@
 # API reference
 
-Written from the source by `node docs/build.mjs`. Anything public that isn't listed here is there for the package's own files and may change without notice.
+Every type and function you can rely on, written from the source. Anything else that is public is there for the package's own files and may change without notice.
 
-- [Fit a model](#fit-a-model): [`fit`](#pplfit), [`Options`](#pploptions), [`Options.chain`](#pploptionschain), [`Fit`](#pplfit), [`Fit.warnings`](#pplfitwarnings), [`Fit.table`](#pplfittable), [`Fit.summary`](#pplfitsummary), [`Fit.draws`](#pplfitdraws), [`Fit.find`](#pplfitfind), [`Fit.divergences`](#pplfitdivergences), [`Fit.forecasts`](#pplfitforecasts), [`Fit.score`](#pplfitscore), [`Forecast`](#pplforecast), [`gather`](#pplgather), [`Bad`](#pplbad)
+- [Fit a model](#fit-a-model): [`fit`](#pplfit), [`Options`](#pploptions), [`Options.chain`](#pploptionschain), [`Fit`](#pplfit-1), [`Fit.warnings`](#pplfitwarnings), [`Fit.table`](#pplfittable), [`Fit.summary`](#pplfitsummary), [`Fit.draws`](#pplfitdraws), [`Fit.find`](#pplfitfind), [`Fit.divergences`](#pplfitdivergences), [`Fit.forecasts`](#pplfitforecasts), [`Fit.score`](#pplfitscore), [`Forecast`](#pplforecast), [`gather`](#pplgather), [`Bad`](#pplbad)
 - [Compile a model](#compile-a-model): [`compile`](#pplcompile), [`compile_prior`](#pplcompile_prior), [`Model`](#pplmodel), [`Model.report`](#pplmodelreport), [`Model.simulate`](#pplmodelsimulate), [`Model.outline`](#pplmodeloutline), [`Record`](#pplrecord), [`Record.width`](#pplrecordwidth), [`Spot`](#pplspot), [`enclose`](#pplenclose), [`sources_of`](#pplsources_of)
-- [Check and describe a model](#check-and-describe-a-model): [`review`](#pplreview), [`Review`](#pplreview), [`Flaw`](#pplflaw), [`Piece`](#pplpiece), [`Stand`](#pplstand), [`words`](#pplwords), [`head`](#pplhead), [`nearest`](#pplnearest), [`find_word`](#pplfind_word)
-- [Run chains](#run-chains): [`nuts.Settings`](#pplnutssettings), [`nuts.run`](#pplnutsrun), [`nuts.start`](#pplnutsstart), [`nuts.Sampler`](#pplnutssampler), [`nuts.Sampler.advance`](#pplnutssampleradvance), [`nuts.Sampler.now`](#pplnutssamplernow), [`nuts.Sampler.place`](#pplnutssamplerplace), [`nuts.Sampler.worked`](#pplnutssamplerworked), [`nuts.Sampler.finish`](#pplnutssamplerfinish), [`nuts.Run`](#pplnutsrun), [`nuts.Rng`](#pplnutsrng), [`nuts.Rng.new`](#pplnutsrngnew), [`nuts.Rng.uniform`](#pplnutsrnguniform), [`nuts.Rng.normal`](#pplnutsrngnormal)
+- [Check and describe a model](#check-and-describe-a-model): [`review`](#pplreview), [`Review`](#pplreview-1), [`Flaw`](#pplflaw), [`Piece`](#pplpiece), [`Stand`](#pplstand), [`words`](#pplwords), [`head`](#pplhead), [`nearest`](#pplnearest), [`find_word`](#pplfind_word)
+- [Run chains](#run-chains): [`nuts.Settings`](#pplnutssettings), [`nuts.run`](#pplnutsrun), [`nuts.start`](#pplnutsstart), [`nuts.Sampler`](#pplnutssampler), [`nuts.Sampler.advance`](#pplnutssampleradvance), [`nuts.Sampler.now`](#pplnutssamplernow), [`nuts.Sampler.place`](#pplnutssamplerplace), [`nuts.Sampler.worked`](#pplnutssamplerworked), [`nuts.Sampler.finish`](#pplnutssamplerfinish), [`nuts.Run`](#pplnutsrun-1), [`nuts.Rng`](#pplnutsrng), [`nuts.Rng.new`](#pplnutsrngnew), [`nuts.Rng.uniform`](#pplnutsrnguniform), [`nuts.Rng.normal`](#pplnutsrngnormal)
 - [Bring your own sampler](#bring-your-own-sampler): [`graph.Graph`](#pplgraphgraph), [`graph.Graph.gradient`](#pplgraphgraphgradient)
 - [Summaries and convergence](#summaries-and-convergence): [`diagnose.summarize`](#ppldiagnosesummarize), [`diagnose.Summary`](#ppldiagnosesummary), [`diagnose.quantile`](#ppldiagnosequantile)
 - [Check the model against the data](#check-the-model-against-the-data): [`Site`](#pplsite), [`Site.measure`](#pplsitemeasure), [`Site.shown`](#pplsiteshown), [`STATS`](#pplstats), [`BINS`](#pplbins), [`FITTED`](#pplfitted), [`MAX_FITTED`](#pplmax_fitted), [`MAX_PREDICTED`](#pplmax_predicted), [`dist.Support`](#ppldistsupport), [`recover.begin`](#pplrecoverbegin), [`recover.Rounds`](#pplrecoverrounds), [`recover.Rounds.next`](#pplrecoverroundsnext), [`recover.Round`](#pplrecoverround), [`recover.why`](#pplrecoverwhy)
-- [Compare models](#compare-models): [`loo.score`](#ppllooscore), [`loo.Score`](#ppllooscore), [`loo.apart`](#ppllooapart), [`loo.stacked`](#pplloostacked), [`loo.nudged`](#pplloonudged), [`loo.sensitivity`](#pplloosensitivity), [`MAX_POINTS`](#pplmax_points)
-- [Find an easier form](#find-an-easier-form): [`rewrite.easier`](#pplrewriteeasier), [`rewrite.Easier`](#pplrewriteeasier), [`rewrite.worth`](#pplrewriteworth)
-- [Plan spending](#plan-spending): [`budget`](#pplbudget), [`Budget`](#pplbudget), [`Budget.best`](#pplbudgetbest), [`Spend`](#pplspend), [`Budget.curves`](#pplbudgetcurves), [`CURVE`](#pplcurve), [`expected`](#pplexpected)
+- [Compare models](#compare-models): [`loo.score`](#ppllooscore), [`loo.Score`](#ppllooscore-1), [`loo.apart`](#ppllooapart), [`loo.stacked`](#pplloostacked), [`loo.nudged`](#pplloonudged), [`loo.sensitivity`](#pplloosensitivity), [`MAX_POINTS`](#pplmax_points)
+- [Find an easier form](#find-an-easier-form): [`rewrite.easier`](#pplrewriteeasier), [`rewrite.Easier`](#pplrewriteeasier-1), [`rewrite.worth`](#pplrewriteworth)
+- [Plan spending](#plan-spending): [`budget`](#pplbudget), [`Budget`](#pplbudget-1), [`Budget.best`](#pplbudgetbest), [`Spend`](#pplspend), [`Budget.curves`](#pplbudgetcurves), [`CURVE`](#pplcurve), [`expected`](#pplexpected)
 - [Clean data](#clean-data): [`prepare`](#pplprepare), [`prepare_with`](#pplprepare_with), [`Cleaned`](#pplcleaned), [`Cleaned.further`](#pplcleanedfurther), [`Cleaned.further_with`](#pplcleanedfurther_with), [`Done`](#ppldone), [`Sheet`](#pplsheet), [`Sheet.csv`](#pplsheetcsv), [`Sheet.find`](#pplsheetfind), [`Sheet.numbers`](#pplsheetnumbers), [`Sheet.concerns`](#pplsheetconcerns), [`Concern`](#pplconcern), [`Other`](#pplother), [`table_name`](#ppltable_name), [`first_aid`](#pplfirst_aid), [`live_steps`](#ppllive_steps), [`quoted`](#pplquoted), [`is_blank`](#pplis_blank), [`formulas`](#pplformulas)
 
 ## Fit a model
@@ -29,6 +29,8 @@ Compile a model, run every chain and summarise.
 Fails with `Bad` if the model or the data can't be read, if the options make no sense, or if no starting point has a finite
 density. A fit that comes back is not yet a fit to trust: read `Fit.warnings` first.
 
+Source: [`fit.blood`](../src/fit.blood)
+
 ### ppl.Options
 
 ```blood
@@ -44,6 +46,8 @@ struct Options {
 
 How to run a fit. `ppl.Options {}` gives the lab's own defaults.
 
+Source: [`fit.blood`](../src/fit.blood)
+
 ### ppl.Options.chain
 
 ```blood
@@ -53,6 +57,8 @@ fn Options.chain(o: Options, i: u64) -> ppl.nuts.Settings
 The settings for chain `i`, counted from 0, each with a seed of its own.
 
 The seeds are the ones Blood Draw's lab uses, so the same model, data and settings give the same draws here as there.
+
+Source: [`fit.blood`](../src/fit.blood)
 
 ### ppl.Fit
 
@@ -69,6 +75,8 @@ struct Fit {
 
 A finished fit: every chain, and a summary of each quantity.
 
+Source: [`fit.blood`](../src/fit.blood)
+
 ### ppl.Fit.warnings
 
 ```blood
@@ -81,6 +89,8 @@ They pass when nothing diverged, every R-hat is under 1.01 and every quantity ha
 the sampling worked. It doesn't say the model is right. After a quick look only its own check counts: a Pareto k of 0.7 or
 more means the approximation missed.
 
+Source: [`fit.blood`](../src/fit.blood)
+
 ### ppl.Fit.table
 
 ```blood
@@ -88,6 +98,8 @@ fn Fit.table(f: Fit) -> str
 ```
 
 A plain table of every quantity, for a terminal or a log.
+
+Source: [`fit.blood`](../src/fit.blood)
 
 ### ppl.Fit.summary
 
@@ -97,6 +109,8 @@ fn Fit.summary(f: Fit, label: str) -> Option<ppl.diagnose.Summary>
 
 The summary of one quantity, by its full name.
 
+Source: [`fit.blood`](../src/fit.blood)
+
 ### ppl.Fit.draws
 
 ```blood
@@ -104,6 +118,8 @@ fn Fit.draws(f: Fit, k: u64) -> Vec<f64>
 ```
 
 Every draw of quantity `k`, one chain after another.
+
+Source: [`fit.blood`](../src/fit.blood)
 
 ### ppl.Fit.find
 
@@ -113,6 +129,8 @@ fn Fit.find(f: Fit, label: str) -> Option<u64>
 
 Where a quantity is among `model.labels`, by its full name, such as `tau` or `theta[A]`.
 
+Source: [`fit.blood`](../src/fit.blood)
+
 ### ppl.Fit.divergences
 
 ```blood
@@ -121,6 +139,8 @@ fn Fit.divergences(f: Fit) -> u64
 
 Draws that diverged, over all chains. Any at all means a part of the posterior may have been missed.
 
+Source: [`fit.blood`](../src/fit.blood)
+
 ### ppl.Fit.forecasts
 
 ```blood
@@ -128,6 +148,8 @@ fn Fit.forecasts(f: Fit) -> Vec<Forecast>
 ```
 
 Predictions for the blank outcomes, in the order of the data, at most `MAX_PREDICTED` of them.
+
+Source: [`fit.blood`](../src/fit.blood)
 
 ### ppl.Fit.score
 
@@ -139,6 +161,8 @@ How well the fit predicts each observed value when that value is left out, for c
 
 Nothing when values can't be left out one at a time. `model.outline().why` then says why. Entry `i` of the score is about
 `model.outline().spots[i]`.
+
+Source: [`fit.blood`](../src/fit.blood)
 
 ### ppl.Forecast
 
@@ -158,6 +182,8 @@ struct Forecast {
 
 A blank outcome that the model predicts.
 
+Source: [`fit.blood`](../src/fit.blood)
+
 ### ppl.gather
 
 ```blood
@@ -167,6 +193,8 @@ fn gather(move m: Model, move runs: Vec<ppl.nuts.Run>) -> Fit fails { Bad }
 Make a fit out of chains that were run elsewhere, such as one in each of several workers.
 
 Every run has to come from the same model, data and number of draws. Fails if their sizes don't match.
+
+Source: [`fit.blood`](../src/fit.blood)
 
 ### ppl.Bad
 
@@ -184,6 +212,8 @@ struct Bad {
 
 Why something failed: where it went wrong, and what to do about it. Everything in the package that fails, fails with this.
 
+Source: [`table.blood`](../src/table.blood)
+
 ## Compile a model
 
 Turn text into something that can be sampled, or find out why it can't be.
@@ -199,6 +229,8 @@ Read a model and its data. Fails with the first thing that is wrong, and says wh
 `csv` has names in its first row, separated by commas or tabs. Pass `""` for a model without data. Sources that the model
 reads at their own length go behind the main table, each wrapped by `ppl.enclose`.
 
+Source: [`model.blood`](../src/model.blood)
+
 ### ppl.compile_prior
 
 ```blood
@@ -206,6 +238,8 @@ fn compile_prior(src: str, csv: str) -> Model fails { Bad }
 ```
 
 Read a model and leave the observed values out, so that sampling it shows what the priors alone expect.
+
+Source: [`model.blood`](../src/model.blood)
 
 ### ppl.Model
 
@@ -242,6 +276,8 @@ struct Model {
 
 A compiled model with its data, ready to sample. It knows nothing about chains: `ppl.nuts` moves through it.
 
+Source: [`model.blood`](../src/model.blood)
+
 ### ppl.Model.report
 
 ```blood
@@ -251,6 +287,8 @@ fn Model.report(mut m: Model, q: [f64], mut out: Vec<f64>)
 Write every reported quantity at position `q` to the end of `out`, in the order of `labels`.
 
 `q` is on the sampler's own scale, where every number is free to go anywhere. `out` is not cleared first.
+
+Source: [`model.blood`](../src/model.blood)
 
 ### ppl.Model.simulate
 
@@ -262,6 +300,8 @@ Simulate every observed statement at the parameters last reported, blanks includ
 
 `out` gets one list for each entry of `sites`.
 
+Source: [`predict.blood`](../src/predict.blood)
+
 ### ppl.Model.outline
 
 ```blood
@@ -269,6 +309,8 @@ fn Model.outline(m: Model) -> Record
 ```
 
 What is recorded about each observed value, or why nothing is.
+
+Source: [`pointwise.blood`](../src/pointwise.blood)
 
 ### ppl.Record
 
@@ -287,6 +329,8 @@ struct Record {
 
 What a chain records beside its draws: the log prior, the log likelihood, then one number per spot.
 
+Source: [`pointwise.blood`](../src/pointwise.blood)
+
 ### ppl.Record.width
 
 ```blood
@@ -294,6 +338,8 @@ fn Record.width(r: Record) -> u64
 ```
 
 How many numbers one record holds. 0 when nothing is recorded.
+
+Source: [`pointwise.blood`](../src/pointwise.blood)
 
 ### ppl.Spot
 
@@ -307,6 +353,8 @@ struct Spot {
 
 One thing to leave out: a value, or a row of columns modelled together.
 
+Source: [`pointwise.blood`](../src/pointwise.blood)
+
 ### ppl.enclose
 
 ```blood
@@ -315,6 +363,8 @@ fn enclose(name: str, csv: str, trouble: str) -> str
 
 The text to put behind the main table's for a source, or for one that can't be read yet and why.
 
+Source: [`beside.blood`](../src/beside.blood)
+
 ### ppl.sources_of
 
 ```blood
@@ -322,6 +372,8 @@ fn sources_of(src: str) -> Vec<str>
 ```
 
 The names of the sources a model reads from, whether or not they exist.
+
+Source: [`beside.blood`](../src/beside.blood)
 
 ## Check and describe a model
 
@@ -335,6 +387,8 @@ fn review(src: str, csv: str) -> Review
 
 Read a model that doesn't compile, and list what is wrong with it. A line that builds on a broken one
 is passed over, so that each mistake is told once.
+
+Source: [`outline.blood`](../src/outline.blood)
 
 ### ppl.Review
 
@@ -351,6 +405,8 @@ struct Review {
 
 Everything there is to say about a model that may not compile.
 
+Source: [`outline.blood`](../src/outline.blood)
+
 ### ppl.Flaw
 
 ```blood
@@ -366,6 +422,8 @@ struct Flaw {
 ```
 
 Something wrong at one place, counting lines, columns and bytes from 1. `fix` replaces what is there.
+
+Source: [`outline.blood`](../src/outline.blood)
 
 ### ppl.Piece
 
@@ -391,6 +449,8 @@ struct Piece {
 
 One quantity in a model, and what it hangs on.
 
+Source: [`outline.blood`](../src/outline.blood)
+
 ### ppl.Stand
 
 ```blood
@@ -412,6 +472,8 @@ enum Stand {
 
 What a quantity in a model is.
 
+Source: [`outline.blood`](../src/outline.blood)
+
 ### ppl.words
 
 ```blood
@@ -419,6 +481,8 @@ fn words() -> Vec<(str, str, bool)>
 ```
 
 The language's own words: how to write each one, what it is for, and whether it is a distribution.
+
+Source: [`outline.blood`](../src/outline.blood)
 
 ### ppl.head
 
@@ -428,6 +492,8 @@ fn head(usage: str) -> str
 
 A word before its bracket.
 
+Source: [`outline.blood`](../src/outline.blood)
+
 ### ppl.nearest
 
 ```blood
@@ -435,6 +501,8 @@ fn nearest(word: str, among: [str]) -> str
 ```
 
 The word most like this one, if any is close enough to be what was meant.
+
+Source: [`outline.blood`](../src/outline.blood)
 
 ### ppl.find_word
 
@@ -445,6 +513,8 @@ fn find_word(src: str, line: u64, word: str) -> (u64, u64, u64)
 Where a word is: its line, and where it starts and ends there. A statement can go over several lines, so
 if the word isn't on the line it is said to be on, this looks at the ones below and then above, nearest first.
 The end is 0 if it is nowhere.
+
+Source: [`outline.blood`](../src/outline.blood)
 
 ## Run chains
 
@@ -484,6 +554,8 @@ What one chain does. The defaults are plain NUTS: 500 steps of warm-up, then 1,0
 
 `ppl.Options {}` also turns on `choose`, as the lab does.
 
+Source: [`nuts.blood`](../src/nuts.blood)
+
 ### ppl.nuts.run
 
 ```blood
@@ -491,6 +563,8 @@ fn run(mut m: ppl.Model, move s: Settings) -> Option<Run>
 ```
 
 Run one chain from start to end. Nothing for the reasons `start` gives. Compile the model anew for every chain, as there.
+
+Source: [`nuts.blood`](../src/nuts.blood)
 
 ### ppl.nuts.start
 
@@ -502,6 +576,8 @@ Get one chain ready without running it. Nothing if no starting point has a finit
 
 Call `Sampler.advance` until it returns false, then `Sampler.finish`. Compile the model anew for every chain: it remembers a
 little of the last one, and the draws would not repeat exactly.
+
+Source: [`nuts.blood`](../src/nuts.blood)
 
 ### ppl.nuts.Sampler
 
@@ -519,6 +595,8 @@ struct Sampler {
 
 One chain in progress, so that whoever runs it can look in on the way.
 
+Source: [`nuts.blood`](../src/nuts.blood)
+
 ### ppl.nuts.Sampler.advance
 
 ```blood
@@ -526,6 +604,8 @@ fn Sampler.advance(mut a: Sampler, mut m: ppl.Model) -> bool
 ```
 
 Make one transition. Returns false once there is nothing left to do.
+
+Source: [`nuts.blood`](../src/nuts.blood)
 
 ### ppl.nuts.Sampler.now
 
@@ -535,6 +615,8 @@ fn Sampler.now(a: Sampler, mut m: ppl.Model, mut out: Vec<f64>)
 
 Write what the chain reports where it stands now to the end of `out`, in the order of `Model.labels`. `out` is not cleared first.
 
+Source: [`nuts.blood`](../src/nuts.blood)
+
 ### ppl.nuts.Sampler.place
 
 ```blood
@@ -542,6 +624,8 @@ fn Sampler.place(a: Sampler) -> Vec<f64>
 ```
 
 Where the chain is now, on the scale the sampler moves on. `Model.report` turns it into quantities.
+
+Source: [`nuts.blood`](../src/nuts.blood)
 
 ### ppl.nuts.Sampler.worked
 
@@ -551,6 +635,8 @@ fn Sampler.worked(a: Sampler) -> u64
 
 Slopes worked out so far, warm-up included.
 
+Source: [`nuts.blood`](../src/nuts.blood)
+
 ### ppl.nuts.Sampler.finish
 
 ```blood
@@ -558,6 +644,8 @@ fn Sampler.finish(move a: Sampler) -> Run
 ```
 
 The finished chain. Call it once `Sampler.advance` has returned false.
+
+Source: [`nuts.blood`](../src/nuts.blood)
 
 ### ppl.nuts.Run
 
@@ -596,6 +684,8 @@ struct Run {
 
 One finished chain. Its lists are flat: whole rows, one after another.
 
+Source: [`nuts.blood`](../src/nuts.blood)
+
 ### ppl.nuts.Rng
 
 ```blood
@@ -603,6 +693,8 @@ struct Rng { state: u64 }
 ```
 
 Random numbers that can be repeated (splitmix64).
+
+Source: [`nuts.blood`](../src/nuts.blood)
 
 ### ppl.nuts.Rng.new
 
@@ -612,6 +704,8 @@ fn Rng.new(seed: u64) -> Rng
 
 A stream of its own for every seed.
 
+Source: [`nuts.blood`](../src/nuts.blood)
+
 ### ppl.nuts.Rng.uniform
 
 ```blood
@@ -620,6 +714,8 @@ fn Rng.uniform(mut r: Rng) -> f64
 
 A number between 0 and 1.
 
+Source: [`nuts.blood`](../src/nuts.blood)
+
 ### ppl.nuts.Rng.normal
 
 ```blood
@@ -627,6 +723,8 @@ fn Rng.normal(mut r: Rng) -> f64
 ```
 
 A number from the standard normal.
+
+Source: [`nuts.blood`](../src/nuts.blood)
 
 ## Bring your own sampler
 
@@ -644,6 +742,8 @@ struct Graph {
 
 A model as a list of steps, with the slopes worked out backwards. Only `size` and `gradient` are for use from outside.
 
+Source: [`graph.blood`](../src/graph.blood)
+
 ### ppl.graph.Graph.gradient
 
 ```blood
@@ -651,6 +751,8 @@ fn Graph.gradient(mut g: Graph, q: [f64], mut grad: [f64]) -> f64
 ```
 
 The log density at position `q`, up to a constant, with its slopes left in `grad`. Both lists are `size` long.
+
+Source: [`graph.blood`](../src/graph.blood)
 
 ## Summaries and convergence
 
@@ -661,6 +763,8 @@ fn summarize(xs: [f64], chains: u64) -> Summary
 ```
 
 Summarize one quantity. `xs` holds each chain's draws in turn, the same number from every chain.
+
+Source: [`diagnose.blood`](../src/diagnose.blood)
 
 ### ppl.diagnose.Summary
 
@@ -684,6 +788,8 @@ struct Summary {
 
 One quantity over every draw of every chain, and whether the chains agree on it.
 
+Source: [`diagnose.blood`](../src/diagnose.blood)
+
 ### ppl.diagnose.quantile
 
 ```blood
@@ -691,6 +797,8 @@ fn quantile(sorted: [f64], p: f64) -> f64
 ```
 
 The value that the share `p` of a sorted list lies below.
+
+Source: [`diagnose.blood`](../src/diagnose.blood)
 
 ## Check the model against the data
 
@@ -724,6 +832,8 @@ struct Site {
 
 One observed statement.
 
+Source: [`predict.blood`](../src/predict.blood)
+
 ### ppl.Site.measure
 
 ```blood
@@ -731,6 +841,8 @@ fn Site.measure(s: Site, xs: [f64], mut out: Vec<f64>)
 ```
 
 Add the numbers kept for one data set to `out`.
+
+Source: [`predict.blood`](../src/predict.blood)
 
 ### ppl.Site.shown
 
@@ -740,6 +852,8 @@ fn Site.shown(s: Site) -> Vec<u64>
 
 The rows kept for drawing: all of them, or an even spread.
 
+Source: [`predict.blood`](../src/predict.blood)
+
 ### ppl.STATS
 
 ```blood
@@ -747,6 +861,8 @@ const STATS: u64 = 4
 ```
 
 Numbers kept for each simulated data set: mean, sd, lowest (for counts, the share of zeros) and highest.
+
+Source: [`predict.blood`](../src/predict.blood)
 
 ### ppl.BINS
 
@@ -756,6 +872,8 @@ const BINS: u64 = 30
 
 Histogram bars that follow them, as shares of the rows.
 
+Source: [`predict.blood`](../src/predict.blood)
+
 ### ppl.FITTED
 
 ```blood
@@ -763,6 +881,8 @@ const FITTED: u64 = 4
 ```
 
 Statements, and rows of each, whose simulated values are kept whole for drawing against the data.
+
+Source: [`predict.blood`](../src/predict.blood)
 
 ### ppl.MAX_FITTED
 
@@ -772,6 +892,8 @@ const MAX_FITTED: u64 = 300
 
 The most rows of one outcome kept for drawing.
 
+Source: [`predict.blood`](../src/predict.blood)
+
 ### ppl.MAX_PREDICTED
 
 ```blood
@@ -779,6 +901,8 @@ const MAX_PREDICTED: u64 = 200
 ```
 
 Blank outcomes predicted. More than this could not be read anyway.
+
+Source: [`predict.blood`](../src/predict.blood)
 
 ### ppl.dist.Support
 
@@ -803,6 +927,8 @@ enum Support {
 
 What kind of values a distribution gives.
 
+Source: [`dist.blood`](../src/dist.blood)
+
 ### ppl.recover.begin
 
 ```blood
@@ -811,6 +937,8 @@ fn begin(src: str, csv: str, plan: ppl.nuts.Settings, rounds: u64) -> Option<Rou
 
 Fit the model once. Each round then takes its truth from further along that chain.
 Fails with the reason when the model is not one this can check, and is nothing when the sampler can't start.
+
+Source: [`recover.blood`](../src/recover.blood)
 
 ### ppl.recover.Rounds
 
@@ -822,6 +950,8 @@ struct Rounds {
 
 A check that is under way. Make one with `begin`.
 
+Source: [`recover.blood`](../src/recover.blood)
+
 ### ppl.recover.Rounds.next
 
 ```blood
@@ -829,6 +959,8 @@ fn Rounds.next(mut r: Rounds) -> Option<Round>
 ```
 
 One round. Nothing when it came to nothing, because the simulated outcomes could not be fitted, or when all are done.
+
+Source: [`recover.blood`](../src/recover.blood)
 
 ### ppl.recover.Round
 
@@ -844,6 +976,8 @@ struct Round {
 
 What one round found.
 
+Source: [`recover.blood`](../src/recover.blood)
+
 ### ppl.recover.why
 
 ```blood
@@ -851,6 +985,8 @@ fn why(m: ppl.Model) -> Option<str>
 ```
 
 Why a model can't be checked this way, if it can't.
+
+Source: [`recover.blood`](../src/recover.blood)
 
 ## Compare models
 
@@ -863,6 +999,8 @@ fn score(records: [f64], width: u64) -> Score
 ```
 
 `records` holds one row per draw, `width` numbers wide, as `ppl.Model.tell` writes them.
+
+Source: [`loo.blood`](../src/loo.blood)
 
 ### ppl.loo.Score
 
@@ -885,6 +1023,8 @@ struct Score {
 
 How well a fit predicts rows it has not seen.
 
+Source: [`loo.blood`](../src/loo.blood)
+
 ### ppl.loo.apart
 
 ```blood
@@ -892,6 +1032,8 @@ fn apart(a: [f64], b: [f64]) -> (f64, f64)
 ```
 
 The sum of the differences between two fits' values, and its standard error.
+
+Source: [`loo.blood`](../src/loo.blood)
 
 ### ppl.loo.stacked
 
@@ -902,6 +1044,8 @@ fn stacked(each: [Vec<f64>]) -> Vec<f64>
 How much of each model goes into the blend that predicts left-out rows best (Yao, Vehtari, Simpson and Gelman 2018).
 Each list holds one model's score for every row. Weights are never negative and add up to 1.
 
+Source: [`loo.blood`](../src/loo.blood)
+
 ### ppl.loo.nudged
 
 ```blood
@@ -911,6 +1055,8 @@ fn nudged(lp: [f64]) -> Option<(Vec<f64>, Vec<f64>)>
 Weights for draws from a posterior whose part `lp` has been raised to a power, once each way.
 Returns nothing when they could not be trusted.
 
+Source: [`loo.blood`](../src/loo.blood)
+
 ### ppl.loo.sensitivity
 
 ```blood
@@ -919,6 +1065,8 @@ fn sensitivity(xs: [f64], up: [f64], down: [f64]) -> f64
 
 How much one quantity moves when a part of the model is nudged. Above 0.05 is worth a look.
 
+Source: [`loo.blood`](../src/loo.blood)
+
 ### ppl.MAX_POINTS
 
 ```blood
@@ -926,6 +1074,8 @@ const MAX_POINTS: u64 = 5000
 ```
 
 Observed values followed one by one. Past this, nothing is recorded.
+
+Source: [`pointwise.blood`](../src/pointwise.blood)
 
 ## Find an easier form
 
@@ -939,6 +1089,8 @@ Try other forms of the same model and keep the ones that sample clearly better.
 
 It adds or takes away `noncentered` and `summed`, one line at a time. The posterior stays the same. It makes short runs of
 every form, so allow for a couple of dozen small fits.
+
+Source: [`rewrite.blood`](../src/rewrite.blood)
 
 ### ppl.rewrite.Easier
 
@@ -956,6 +1108,8 @@ struct Easier {
 
 A model that is easier to sample, or the one that came in if no change was worth it.
 
+Source: [`rewrite.blood`](../src/rewrite.blood)
+
 ### ppl.rewrite.worth
 
 ```blood
@@ -963,6 +1117,8 @@ fn worth(src: str, csv: str) -> f64
 ```
 
 Effective draws for each thousand gradients in a short run, less for every sign of trouble.
+
+Source: [`rewrite.blood`](../src/rewrite.blood)
 
 ## Plan spending
 
@@ -980,6 +1136,8 @@ Fit the model with one chain and get ready to split the spend better.
 nothing when the sampler can't start. Spend moves by the same share in every row, and carryover after the last row isn't
 counted. The plan is only as good as what the model says causes what.
 
+Source: [`budget.blood`](../src/budget.blood)
+
 ### ppl.Budget
 
 ```blood
@@ -992,6 +1150,8 @@ struct Budget {
 
 A fit that is ready to plan spending with. Make one with `ppl.budget`.
 
+Source: [`budget.blood`](../src/budget.blood)
+
 ### ppl.Budget.best
 
 ```blood
@@ -999,6 +1159,8 @@ fn Budget.best(mut b: Budget, size: f64, reach: f64) -> Spend
 ```
 
 The best split of `size` times what was spent, when no channel changes by more than `reach` of what it was.
+
+Source: [`budget.blood`](../src/budget.blood)
 
 ### ppl.Spend
 
@@ -1023,6 +1185,8 @@ struct Spend {
 
 A way to spend the money, and what the model expects of it.
 
+Source: [`budget.blood`](../src/budget.blood)
+
 ### ppl.Budget.curves
 
 ```blood
@@ -1032,6 +1196,8 @@ fn Budget.curves(mut b: Budget) -> Vec<f64>
 What each channel adds as its spend goes from nothing to twice what it was, with the others left alone: for each channel
 and each point, the mean and the ends of the 94% range.
 
+Source: [`budget.blood`](../src/budget.blood)
+
 ### ppl.CURVE
 
 ```blood
@@ -1040,6 +1206,8 @@ const CURVE: u64 = 13
 
 Points on each curve, from nothing to twice the spend.
 
+Source: [`budget.blood`](../src/budget.blood)
+
 ### ppl.expected
 
 ```blood
@@ -1047,6 +1215,8 @@ fn expected(src: str, name: str) -> Option<str>
 ```
 
 What the outcome `name` is expected to be, written in the model's own language. Nothing if there is no saying.
+
+Source: [`budget.blood`](../src/budget.blood)
 
 ## Clean data
 
@@ -1063,6 +1233,8 @@ Clean a table: read `raw` and carry out at most `upto` steps, in order.
 A step is a line of plain words, such as `treat -999 as blank in temp` or `sales_log = log(sales)`. Nothing fails: when a step
 can't be done, `Cleaned.trouble` says why, and the steps after it are not run.
 
+Source: [`prep.blood`](../src/prep.blood)
+
 ### ppl.prepare_with
 
 ```blood
@@ -1070,6 +1242,8 @@ fn prepare_with(raw: str, steps: [str], upto: u64, tables: [Other]) -> Cleaned
 ```
 
 The same, with other tables at hand for the steps that need them.
+
+Source: [`prep.blood`](../src/prep.blood)
 
 ### ppl.Cleaned
 
@@ -1086,6 +1260,8 @@ struct Cleaned {
 
 A table after its steps, and what each of them did.
 
+Source: [`clean.blood`](../src/clean.blood)
+
 ### ppl.Cleaned.further
 
 ```blood
@@ -1094,6 +1270,8 @@ fn Cleaned.further(mut c: Cleaned, step: str)
 
 Do one more step. Look at `trouble` afterwards: if it isn't empty, the table may be half changed and must not be used.
 
+Source: [`prep.blood`](../src/prep.blood)
+
 ### ppl.Cleaned.further_with
 
 ```blood
@@ -1101,6 +1279,8 @@ fn Cleaned.further_with(mut c: Cleaned, step: str, tables: [Other])
 ```
 
 The same, with other tables at hand for `join` and `add rows of`.
+
+Source: [`prep.blood`](../src/prep.blood)
 
 ### ppl.Done
 
@@ -1120,6 +1300,8 @@ struct Done {
 
 What one step did.
 
+Source: [`clean.blood`](../src/clean.blood)
+
 ### ppl.Sheet
 
 ```blood
@@ -1135,6 +1317,8 @@ struct Sheet {
 
 A table as text, with the row of the original that each row came from.
 
+Source: [`clean.blood`](../src/clean.blood)
+
 ### ppl.Sheet.csv
 
 ```blood
@@ -1142,6 +1326,8 @@ fn Sheet.csv(s: Sheet) -> str
 ```
 
 The table as text that `ppl.compile` reads back cell for cell.
+
+Source: [`clean.blood`](../src/clean.blood)
 
 ### ppl.Sheet.find
 
@@ -1151,6 +1337,8 @@ fn Sheet.find(s: Sheet, name: str) -> Option<u64>
 
 Where a column is, by its exact name.
 
+Source: [`clean.blood`](../src/clean.blood)
+
 ### ppl.Sheet.numbers
 
 ```blood
@@ -1159,6 +1347,8 @@ fn Sheet.numbers(s: Sheet, i: u64) -> Option<Vec<f64>>
 
 The numbers of a column, with NaN for blanks. Nothing if some cell is a word.
 
+Source: [`clean.blood`](../src/clean.blood)
+
 ### ppl.Sheet.concerns
 
 ```blood
@@ -1166,6 +1356,8 @@ fn Sheet.concerns(s: Sheet) -> Vec<Concern>
 ```
 
 Look for the usual trouble. Nothing here changes the table.
+
+Source: [`prep.blood`](../src/prep.blood)
 
 ### ppl.Concern
 
@@ -1182,6 +1374,8 @@ struct Concern {
 
 Something in a table that is worth a look, with steps that would deal with it.
 
+Source: [`prep.blood`](../src/prep.blood)
+
 ### ppl.Other
 
 ```blood
@@ -1196,6 +1390,8 @@ struct Other {
 
 A table beside the main one, to join to it.
 
+Source: [`tables.blood`](../src/tables.blood)
+
 ### ppl.table_name
 
 ```blood
@@ -1203,6 +1399,8 @@ fn table_name(file: str, taken: [Other]) -> str
 ```
 
 A name for a file that a step can use: `Prices 2024.csv` becomes `Prices_2024`.
+
+Source: [`tables.blood`](../src/tables.blood)
 
 ### ppl.first_aid
 
@@ -1213,6 +1411,8 @@ fn first_aid(raw: str) -> Vec<(str, str)>
 Steps that would let a table be read that can't be read as it is. Where one isn't enough, a cure holds
 several, on lines of their own.
 
+Source: [`prep.blood`](../src/prep.blood)
+
 ### ppl.live_steps
 
 ```blood
@@ -1220,6 +1420,8 @@ fn live_steps(recipe: str) -> Vec<str>
 ```
 
 The lines of a list of steps that count. A # switches a step off.
+
+Source: [`prep.blood`](../src/prep.blood)
 
 ### ppl.quoted
 
@@ -1229,6 +1431,8 @@ fn quoted(s: str) -> str
 
 A value as a step would have to write it.
 
+Source: [`prep.blood`](../src/prep.blood)
+
 ### ppl.is_blank
 
 ```blood
@@ -1237,6 +1441,8 @@ fn is_blank(s: str) -> bool
 
 Whether a cell holds nothing, or a word that stands for nothing.
 
+Source: [`clean.blood`](../src/clean.blood)
+
 ### ppl.formulas
 
 ```blood
@@ -1244,3 +1450,5 @@ fn formulas() -> Vec<(str, str)>
 ```
 
 Every function a formula can use, with what it gives.
+
+Source: [`clean.blood`](../src/clean.blood)

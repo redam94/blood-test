@@ -54,13 +54,14 @@ mark::before { content: ""; position: absolute; inset: 0.04em 0; z-index: -1; ba
 .pages a:hover { color: var(--fg); border-color: var(--edge); }
 .pages a[aria-current] { border-color: var(--stamp); color: var(--fg); font-weight: 600; }
 /* On a phone the mark stands for the name, which is still read aloud. */
-@media (max-width: 479px) {
+@media (max-width: 559px) {
   .top { gap: 8px; padding-inline: 14px; }
   .brand { gap: 0; font-size: 0; }
   .pages { flex: 1; justify-content: space-between; gap: 0; }
   .pages a { padding-inline: 8px; }
 }
-@media (max-width: 359px) { .pages a { padding-inline: 4px; } }
+@media (max-width: 389px) { .pages a { padding-inline: 4px; } }
+@media (max-width: 359px) { .pages a { font-size: 12px; } }
 
 /* The fit over the data. White is what happened and red is what the model expects, in every way of drawing it. */
 .views { display: inline-flex; flex-wrap: wrap; gap: 2px; margin: 0 0 12px; padding: 3px; background: var(--field); }

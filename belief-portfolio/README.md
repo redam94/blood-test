@@ -42,7 +42,7 @@ Building needs Blood 0.0.28 and a clang that can target wasm32. `build.sh` looks
 
 `ppl/` is a Blood package of its own, without the page. [Its README](ppl/README.md) says how to add it, and has a guide, a language reference and an API reference beside it. `examples/` holds small programs that use it: `blood run examples.schools.main`.
 
-After changing a `///` comment, a signature or an example, run `node ppl/docs/build.mjs`. `npm test` fails if the documents are behind.
+After changing a `///` comment, a signature or an example, run `node ppl/docs/build.mjs` and then `node docs-site.mjs`, which writes the same documents as pages in `site/docs/`. `npm test` fails if either is behind.
 
 ## Where things are
 

@@ -1252,7 +1252,7 @@ for (const name of (process.env.BROWSERS ?? "chrome,firefox,webkit").split(","))
     });
 
     describe("getting around", () => {
-      const places = [["Tutorial", ""], ["Examples", "examples/"], ["Engine", "inside/"], ["Lab", "lab/"]];
+      const places = [["Tutorial", ""], ["Examples", "examples/"], ["Engine", "inside/"], ["Docs", "docs/"], ["Lab", "lab/"]];
 
       it("has the same menu on every page, and every link leads there", { path: "" }, async page => {
         for (const [from] of places) {
@@ -1296,7 +1296,7 @@ for (const name of (process.env.BROWSERS ?? "chrome,firefox,webkit").split(","))
           await page.goto("about:blank");
           await page.goto(site.url + path);
           if (path.startsWith("lab/")) await ready(page);
-          for (const width of [1440, 1000, 999, 820, 480, 479, 390, 360, 320]) {
+          for (const width of [1440, 1000, 999, 820, 560, 559, 480, 390, 360, 320]) {
             await page.setViewportSize({ width, height: 800 });
             assert.deepEqual(await whole(), [], `/${path} at ${width}`);
           }
@@ -1317,6 +1317,70 @@ for (const name of (process.env.BROWSERS ?? "chrome,firefox,webkit").split(","))
         await page.locator(".pages a", { hasText: "Lab" }).click();
         await page.locator("#home").waitFor();
         assert.equal(await page.evaluate(() => window.kept), true);
+      });
+    });
+
+    describe("the documents", () => {
+      const pages = ["docs/", "docs/guide/", "docs/language/", "docs/cleaning/", "docs/api/"];
+
+      it("has no link that leads nowhere, and fits every width", { path: "docs/" }, async page => {
+        const ids = new Map();
+        const links = [];
+        for (const path of pages) {
+          await page.goto(site.url + path);
+          ids.set(new URL(site.url + path).pathname, new Set(await page.locator("[id]").evaluateAll(all => all.map(e => e.id))));
+          links.push(...(await page.locator("a").evaluateAll(all => all.map(a => a.href))).filter(href => href.startsWith(site.url)).map(href => [path, new URL(href)]));
+          for (const width of [1440, 1000, 820, 390, 320]) {
+            await page.setViewportSize({ width, height: 800 });
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${path} at ${width}`);
+          }
+        }
+        assert.ok(links.length > 300);
+        for (const [path, to] of links) {
+          if (to.hash && ids.has(to.pathname)) assert.ok(ids.get(to.pathname).has(to.hash.slice(1)), `${path} links to ${to}`);
+          else if (!ids.has(to.pathname)) assert.equal((await page.request.get(to.href)).status(), 200, `${path} links to ${to}`);
+        }
+      });
+
+      it("can be read at every width", { path: "docs/" }, async page => {
+        for (const path of pages)
+          for (const width of [1440, 390]) {
+            await page.setViewportSize({ width, height: 900 });
+            await page.goto(site.url + path);
+            const end = Math.min(9000, await page.evaluate(() => document.documentElement.scrollHeight));
+            for (let y = 0; y < end; y += 750) {
+              await page.evaluate(y => scrollTo(0, y), y);
+              assert.deepEqual(await faint(page), [], `${path} at ${width}, ${y}`);
+            }
+          }
+      });
+
+      it("finds a function by name or by what it does, and goes to it", { path: "docs/api/" }, async page => {
+        const shown = () => page.locator("#index li:visible").count();
+        const all = await shown();
+        assert.ok(all > 90);
+        await page.locator("#find-word").fill("rhat diverg");
+        assert.equal(await shown(), 0);
+        assert.match(await text(page, "#find output"), /Nothing by that name/);
+        await page.locator("#find-word").fill("fit.warn");
+        assert.equal(await shown(), 1);
+        assert.match(await text(page, "#index li:visible"), /Reasons not to trust the numbers/);
+        await page.keyboard.press("Enter");
+        await page.waitForURL(/#pplfitwarnings$/);
+        await page.waitForTimeout(200);
+        const top = (await page.locator("#pplfitwarnings").boundingBox()).y;
+        assert.ok(top >= 50 && top < 200, `${top}`);
+        assert.equal(await text(page, ".page nav li li [aria-current]"), "Fit a model");
+        await page.locator("#find-word").fill("");
+        assert.equal(await shown(), all);
+      });
+
+      it("tells a type from the function of the same name", { path: "docs/api/" }, async page => {
+        for (const [id, sign] of [["pplfit", "fn fit("], ["pplfit-1", "struct Fit"], ["ppllooscore", "fn score("], ["ppllooscore-1", "struct Score"]]) {
+          assert.ok((await text(page, `[id="${id}"] + pre`)).startsWith(sign), id);
+        }
+        await page.locator("#pplfit + pre a", { hasText: "Fit" }).click();
+        await page.waitForURL(/#pplfit-1$/);
       });
     });
 

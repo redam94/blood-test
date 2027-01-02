@@ -1,0 +1,159 @@
+<!doctype html>
+<!-- Written by docs-site.mjs from ppl/docs/cleaning.md. Change that file, not this one. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cleaning data | Blood Draw</title>
+  <meta name="description" content="Every step for cleaning and joining tables in plain words, before they are modelled.">
+  <meta name="theme-color" content="#0a0a0a">
+  <link rel="icon" href="../../favicon.png" sizes="48x48">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="../../apple-touch-icon.png">
+  <link rel="canonical" href="https://redam94.github.io/blood-draw/docs/cleaning/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood Draw">
+  <meta property="og:title" content="Cleaning data">
+  <meta property="og:description" content="Every step for cleaning and joining tables in plain words, before they are modelled.">
+  <meta property="og:url" content="https://redam94.github.io/blood-draw/docs/cleaning/">
+  <meta property="og:image" content="https://redam94.github.io/blood-draw/social.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Blood Draw. Bayesian models in your browser. Beside the words, a hill of dots made by a fitted model.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../../theme.css">
+  <link rel="stylesheet" href="../../tour.css">
+  <link rel="stylesheet" href="../../docs/docs.css">
+  <script type="module" src="../../docs/docs.js"></script>
+</head>
+<body>
+  <a class="skip" href="#doc">Skip to the text</a>
+  <header class="top">
+    <a class="brand" href="../../"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M22 3H42Q44 3 44 5V7.5Q44 9.5 42 9.5H22Q20 9.5 20 7.5V5Q20 3 22 3Z"/><path fill-rule="evenodd" d="M24.5 9L23.8 22L22.7 25L21.5 28L20.5 31L19.4 34L18.2 37L17.1 40L15.8 43L14.5 46L12.9 49L11.1 52L8.8 55Q6.8 61 12.8 61H51.2Q57.2 61 55.2 55L55.2 55L52.9 52L51.1 49L49.5 46L48.2 43L46.9 40L45.8 37L44.6 34L43.5 31L42.5 28L41.3 25L40.2 22L39.5 9ZM29 10L29 21L28 24L26.9 27L25.8 30L24.7 33L23.6 36L22.5 39L21.3 42L19.9 45L18.5 48L17.1 50.5L18.6 49.4L20.1 48.2L21.6 46.7L23.1 44.9L24.6 42.9L26.1 40.8L27.6 38.9L29.1 37.3L30.6 36.3L32.1 36L33.6 36.4L35.1 37.5L36.6 39.1L38.1 41L39.6 43.1L41.1 45.1L42.6 46.9L44.1 48.4L45.6 49.6L46.9 50.5L45.5 48L44.1 45L42.7 42L41.5 39L40.4 36L39.3 33L38.2 30L37.1 27L36 24L35 21L35 10Z"/></svg>Blood Draw</a>
+    <nav class="pages" aria-label="Pages">
+      <a href="../../">Tutorial</a>
+      <a href="../../examples/">Examples</a>
+      <a href="../../inside/">Engine</a>
+      <a href="../" aria-current="true">Docs</a>
+      <a href="../../lab/">Lab</a>
+    </nav>
+  </header>
+  <div class="page">
+    <nav aria-label="Documents"><ul>
+      <li><a href="../">Get started</a></li>
+      <li><a href="../guide/">Guide</a></li>
+      <li><a href="../language/">Language</a></li>
+      <li><a href="../cleaning/" aria-current="page">Cleaning data</a>
+        <ul>
+          <li><a href="#steps">Steps</a></li>
+          <li><a href="#formulas">Formulas</a></li>
+        </ul>
+      </li>
+      <li><a href="../api/">API reference</a></li>
+    </ul></nav>
+    <main id="doc" tabindex="-1">
+      <article>
+<h1>Cleaning data</h1>
+<p>A model needs a tidy table, and files rarely are. <a href="../api/#pplprepare"><code>ppl.prepare</code></a> takes the text of a file and a list of steps in plain words:</p>
+<pre tabindex="0"><code><i class="c">/// Clean a table in plain words, then fit it.</i>
+<i class="k">namespace</i> examples.clean
+
+<i class="k">const</i> RAW: str = <i class="s">&quot;store,temp,sales\nNorth,-999,120\nnorth,14,150\nSouth,18,190\nsouth,21,230\nSouth,24,250\nnorth,11,130\n&quot;</i>
+
+<i class="k">const</i> MODEL: str = <i class="s">r#&quot;
+temp ~ normal(15, 10)
+base ~ normal(100, 50)
+warm ~ normal(0, 20)
+noise ~ half_normal(30)
+sales ~ normal(base + warm * (temp - 15), noise)
+&quot;#</i>
+
+<i class="k">pub</i> <i class="k">fn</i> main() <i class="k">fails</i> { std.sys.IoError, std.Malformed, <a href="../api/#pplbad">ppl.Bad</a> } {
+    <i class="k">provide</i> { std.sys.Host } {
+        <i class="c">// What looks wrong with the table, and a step that would deal with it.</i>
+        <i class="k">for</i> c <i class="k">in</i> <a href="../api/#pplprepare">ppl.prepare</a>(RAW, [], <i class="n">0</i>).sheet.concerns() {
+            std.sys.Stdio.write_out(<i class="s">&quot;${c.message}\n    ${c.cures[0].1}\n&quot;</i>)?
+        }
+        <i class="k">let</i> clean = <a href="../api/#pplprepare">ppl.prepare</a>(RAW, [<i class="s">&quot;treat -999 as blank in temp&quot;</i>, <i class="s">&quot;tidy store&quot;</i>], <i class="n">2</i>)
+        <i class="k">if</i> clean.trouble.len() &gt; <i class="n">0</i> {
+            std.sys.Stdio.write_out(<i class="s">&quot;Step ${clean.done.len() + 1}: ${clean.trouble}\n&quot;</i>)?
+            <i class="k">return</i>
+        }
+        std.sys.Stdio.write_out(<a href="../api/#pplfit">ppl.fit</a>(MODEL, clean.sheet.csv(), <a href="../api/#pploptions">ppl.Options</a> {})?.table())?
+    }
+}</code></pre>
+<p>Steps run in order, from the original. A step that can't be done stops the ones after it, and <code>Cleaned.trouble</code> says why. It never does half of it. <code>Cleaned.done</code> says how many rows and cells each step changed.</p>
+<p><a href="../api/#pplsheetconcerns"><code>Sheet.concerns</code></a> looks for what usually goes wrong, such as duplicate rows, numbers stored as text or codes that stand for a blank, and names the step that would fix it. If a file can't be read at all, <a href="../api/#pplfirst_aid"><code>ppl.first_aid</code></a> suggests the steps that would let it.</p>
+<h2 id="steps">Steps <a class="here" href="#steps" aria-label="Link to Steps">#</a></h2>
+<p>Reading steps come first. The rest can go in any order.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Step</th><th scope="col">What it does</th></tr></thead><tbody>
+<tr><th scope="row"><code>skip first 2 lines</code></th><td>Passes over titles above the names</td></tr>
+<tr><th scope="row"><code>pad short rows</code></th><td>Fills rows that are too short with blanks</td></tr>
+<tr><th scope="row"><code>number repeated names</code></th><td>Tells columns with the same name apart</td></tr>
+<tr><th scope="row"><code>keep rows where sales &gt; 0 and store = &quot;North&quot;</code></th><td>Keeps some rows</td></tr>
+<tr><th scope="row"><code>remove rows where sales &gt; 1000</code></th><td>Leaves some out</td></tr>
+<tr><th scope="row"><code>remove rows with blanks in sales</code></th><td>Leaves out rows with a blank there, or anywhere without <code>in</code></td></tr>
+<tr><th scope="row"><code>remove duplicate rows</code></th><td>Keeps one of each</td></tr>
+<tr><th scope="row"><code>remove repeats of store, week</code></th><td>Keeps the first row of each combination</td></tr>
+<tr><th scope="row"><code>sort by store, week descending</code></th><td>Each column has its own direction</td></tr>
+<tr><th scope="row"><code>treat -999 as blank in temp</code></th><td>For codes that mean &quot;missing&quot;</td></tr>
+<tr><th scope="row"><code>fill blanks in temp with median</code></th><td>Or <code>mean</code>, <code>previous</code>, <code>most common</code>, or a value</td></tr>
+<tr><th scope="row"><code>replace N with North in store</code></th><td>Changes whole cells</td></tr>
+<tr><th scope="row"><code>tidy store</code></th><td>Makes names that differ only in capitals or spaces the same</td></tr>
+<tr><th scope="row"><code>merge rare values of store under 2 as other</code></th><td>Puts small groups together</td></tr>
+<tr><th scope="row"><code>read price as number</code></th><td>Understands currencies, percent signs and thousands</td></tr>
+<tr><th scope="row"><code>read day as date</code></th><td>Turns dates into year-month-day</td></tr>
+<tr><th scope="row"><code>limit sales between 0 and 500</code></th><td>Pulls values outside in to the nearest limit</td></tr>
+<tr><th scope="row"><code>sales_log = log(sales)</code></th><td>Makes a column, or replaces one</td></tr>
+<tr><th scope="row"><code>rename temp to warmth</code></th><td>Changes a column's name</td></tr>
+<tr><th scope="row"><code>drop price</code></th><td>Takes a column out</td></tr>
+<tr><th scope="row"><code>keep columns store, sales</code></th><td>Drops the rest</td></tr>
+<tr><th scope="row"><code>summarise by store: total = sum(sales)</code></th><td>One row for each group</td></tr>
+<tr><th scope="row"><code>stack tv, ads into channel, spend</code></th><td>Columns into rows</td></tr>
+<tr><th scope="row"><code>spread spend by channel</code></th><td>Rows into columns</td></tr>
+<tr><th scope="row"><code>join prices by store</code></th><td>Adds another table's columns to the rows that match</td></tr>
+<tr><th scope="row"><code>add rows of february</code></th><td>Puts another table's rows underneath</td></tr>
+</tbody></table></div>
+<p>The last two take a table given to <a href="../api/#pplprepare_with"><code>ppl.prepare_with</code></a>. A join is refused if a row matches several in the other table, because that would count data twice.</p>
+<h2 id="formulas">Formulas <a class="here" href="#formulas" aria-label="Link to Formulas">#</a></h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Write</th><th scope="col">For</th></tr></thead><tbody>
+<tr><th scope="row"><code>log(x)</code></th><td>natural logarithm</td></tr>
+<tr><th scope="row"><code>log10(x)</code></th><td>logarithm to base 10</td></tr>
+<tr><th scope="row"><code>exp(x)</code></th><td>the reverse of log</td></tr>
+<tr><th scope="row"><code>sqrt(x)</code></th><td>square root</td></tr>
+<tr><th scope="row"><code>abs(x)</code></th><td>distance from zero</td></tr>
+<tr><th scope="row"><code>round(x, digits)</code></th><td>to so many digits, or none</td></tr>
+<tr><th scope="row"><code>floor(x)</code></th><td>down to a whole number</td></tr>
+<tr><th scope="row"><code>ceiling(x)</code></th><td>up to a whole number</td></tr>
+<tr><th scope="row"><code>bin(x, width)</code></th><td>the start of its bin</td></tr>
+<tr><th scope="row"><code>standardize(x, group)</code></th><td>in sds from the mean, of all rows or of its group</td></tr>
+<tr><th scope="row"><code>mean(x, group)</code></th><td>of all rows, or of its group</td></tr>
+<tr><th scope="row"><code>sum(x, group)</code></th><td>the same for sums</td></tr>
+<tr><th scope="row"><code>median(x, group)</code></th><td>the middle one</td></tr>
+<tr><th scope="row"><code>sd(x, group)</code></th><td>standard deviation</td></tr>
+<tr><th scope="row"><code>min(x, y)</code></th><td>the smaller of two, or the smallest of a column or group</td></tr>
+<tr><th scope="row"><code>max(x, y)</code></th><td>the larger of two, or the largest of a column or group</td></tr>
+<tr><th scope="row"><code>count(x, group)</code></th><td>how many aren't blank</td></tr>
+<tr><th scope="row"><code>first(x, group)</code></th><td>the first that isn't blank</td></tr>
+<tr><th scope="row"><code>last(x, group)</code></th><td>the last that isn't blank</td></tr>
+<tr><th scope="row"><code>cumsum(x, group)</code></th><td>the sum so far</td></tr>
+<tr><th scope="row"><code>lag(x, rows, group)</code></th><td>from so many rows before</td></tr>
+<tr><th scope="row"><code>row()</code></th><td>the row's number</td></tr>
+<tr><th scope="row"><code>if(test, a, b)</code></th><td>a where the test holds, b where it doesn't</td></tr>
+<tr><th scope="row"><code>contains(text, &quot;word&quot;)</code></th><td>1 where the word is in the text</td></tr>
+<tr><th scope="row"><code>lower(text)</code></th><td>in small letters</td></tr>
+<tr><th scope="row"><code>upper(text)</code></th><td>in capitals</td></tr>
+<tr><th scope="row"><code>days(date)</code></th><td>days since the earliest date</td></tr>
+<tr><th scope="row"><code>year(date)</code></th><td></td></tr>
+<tr><th scope="row"><code>month(date)</code></th><td>1 to 12</td></tr>
+<tr><th scope="row"><code>day(date)</code></th><td>of the month</td></tr>
+<tr><th scope="row"><code>weekday(date)</code></th><td>1 for Monday to 7 for Sunday</td></tr>
+</tbody></table></div>
+<p><code>+ - * / ^</code>, comparisons, <code>and</code>, <code>or</code> and <code>not</code> work as you would expect. Text goes in quotes.</p>
+<p class="ends"><a class="go" href="../api/">Next: API reference</a></p>
+      </article>
+      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Draw is an independent project written in <a href="https://blood-lang.org">Blood</a>.</p></footer>
+    </main>
+  </div>
+</body>
+</html>

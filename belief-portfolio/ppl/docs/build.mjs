@@ -71,10 +71,23 @@ function shown(name, item) {
   return [head, ...fields(name, item), '}'].join('\n');
 }
 
-const anchor = (name) => name.toLowerCase().replace(/[^a-z0-9_ -]/g, '');
-const api = ['# API reference', '', 'Written from the source by `node docs/build.mjs`. Anything public that isn\'t listed here is there for the package\'s own files and may change without notice.', ''];
+/** The place a heading gets on GitHub. `ppl.fit` and `ppl.Fit` would share one, so the second is numbered. */
+const places = () => {
+  const taken = new Map();
+  return (heading) => {
+    const place = heading.toLowerCase().replace(/[^a-z0-9_ -]/g, '').replaceAll(' ', '-');
+    const n = taken.get(place) ?? 0;
+    taken.set(place, n + 1);
+    return n ? `${place}-${n}` : place;
+  };
+};
+const at = new Map();
+const next = places();
+next('API reference');
+for (const [title, , names] of API) for (const heading of [title, ...names]) at.set(heading, next(heading));
+const api = ['# API reference', '', 'Every type and function you can rely on, written from the source. Anything else that is public is there for the package\'s own files and may change without notice.', ''];
 for (const [title, about, names] of API) {
-  api.push(`- [${title}](#${anchor(title).replaceAll(' ', '-')}): ${names.map((n) => `[\`${n.replace(/^ppl\./, '')}\`](#${anchor(n)})`).join(', ')}`);
+  api.push(`- [${title}](#${at.get(title)}): ${names.map((n) => `[\`${n.replace(/^ppl\./, '')}\`](#${at.get(n)})`).join(', ')}`);
 }
 for (const [title, about, names] of API) {
   api.push('', `## ${title}`);
@@ -83,7 +96,7 @@ for (const [title, about, names] of API) {
     const item = found.get(name);
     if (!item) { problems.push(`${name} is listed in docs/build.mjs and isn't public in the source`); continue; }
     if (!item.doc.length) problems.push(`${name} has no description`);
-    api.push('', `### ${name}`, '', '```blood', shown(name, item), '```', '', ...item.doc);
+    api.push('', `### ${name}`, '', '```blood', shown(name, item), '```', '', ...item.doc, '', `Source: [\`${item.file}\`](../src/${item.file})`);
   }
 }
 const files = { 'api.md': api.join('\n') + '\n' };
@@ -120,9 +133,10 @@ for (const [file, text] of Object.entries(files)) {
   for (const [, to] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
     if (/^https?:/.test(to)) continue;
     const [page, place] = to.split('#');
+    const slug = places();
     const at = page ? path.join(here, path.dirname(file), page) : path.join(here, file);
     if (!fs.existsSync(at)) { problems.push(`${path.basename(file)} links to ${to}, which isn't there`); continue; }
-    if (place && !fs.readFileSync(at, 'utf8').split('\n').some((l) => /^#+ /.test(l) && anchor(l.replace(/^#+ /, '')).replaceAll(' ', '-') === place)) problems.push(`${path.basename(file)} links to ${to}, and there is no such heading`);
+    if (place && !fs.readFileSync(at, 'utf8').split('\n').some((l) => /^#+ /.test(l) && slug(l.replace(/^#+ /, '')) === place)) problems.push(`${path.basename(file)} links to ${to}, and there is no such heading`);
   }
 }
 if (problems.length) {

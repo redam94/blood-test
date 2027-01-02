@@ -1,0 +1,297 @@
+<!doctype html>
+<!-- Written by docs-site.mjs from ppl/docs/guide.md. Change that file, not this one. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guide | Blood Draw</title>
+  <meta name="description" content="Recipes for fitting, checking, comparing and forecasting with the ppl package, each with a Blood program that runs.">
+  <meta name="theme-color" content="#0a0a0a">
+  <link rel="icon" href="../../favicon.png" sizes="48x48">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="../../apple-touch-icon.png">
+  <link rel="canonical" href="https://redam94.github.io/blood-draw/docs/guide/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood Draw">
+  <meta property="og:title" content="Guide">
+  <meta property="og:description" content="Recipes for fitting, checking, comparing and forecasting with the ppl package, each with a Blood program that runs.">
+  <meta property="og:url" content="https://redam94.github.io/blood-draw/docs/guide/">
+  <meta property="og:image" content="https://redam94.github.io/blood-draw/social.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Blood Draw. Bayesian models in your browser. Beside the words, a hill of dots made by a fitted model.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../../theme.css">
+  <link rel="stylesheet" href="../../tour.css">
+  <link rel="stylesheet" href="../../docs/docs.css">
+  <script type="module" src="../../docs/docs.js"></script>
+</head>
+<body>
+  <a class="skip" href="#doc">Skip to the text</a>
+  <header class="top">
+    <a class="brand" href="../../"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M22 3H42Q44 3 44 5V7.5Q44 9.5 42 9.5H22Q20 9.5 20 7.5V5Q20 3 22 3Z"/><path fill-rule="evenodd" d="M24.5 9L23.8 22L22.7 25L21.5 28L20.5 31L19.4 34L18.2 37L17.1 40L15.8 43L14.5 46L12.9 49L11.1 52L8.8 55Q6.8 61 12.8 61H51.2Q57.2 61 55.2 55L55.2 55L52.9 52L51.1 49L49.5 46L48.2 43L46.9 40L45.8 37L44.6 34L43.5 31L42.5 28L41.3 25L40.2 22L39.5 9ZM29 10L29 21L28 24L26.9 27L25.8 30L24.7 33L23.6 36L22.5 39L21.3 42L19.9 45L18.5 48L17.1 50.5L18.6 49.4L20.1 48.2L21.6 46.7L23.1 44.9L24.6 42.9L26.1 40.8L27.6 38.9L29.1 37.3L30.6 36.3L32.1 36L33.6 36.4L35.1 37.5L36.6 39.1L38.1 41L39.6 43.1L41.1 45.1L42.6 46.9L44.1 48.4L45.6 49.6L46.9 50.5L45.5 48L44.1 45L42.7 42L41.5 39L40.4 36L39.3 33L38.2 30L37.1 27L36 24L35 21L35 10Z"/></svg>Blood Draw</a>
+    <nav class="pages" aria-label="Pages">
+      <a href="../../">Tutorial</a>
+      <a href="../../examples/">Examples</a>
+      <a href="../../inside/">Engine</a>
+      <a href="../" aria-current="true">Docs</a>
+      <a href="../../lab/">Lab</a>
+    </nav>
+  </header>
+  <div class="page">
+    <nav aria-label="Documents"><ul>
+      <li><a href="../">Get started</a></li>
+      <li><a href="../guide/" aria-current="page">Guide</a>
+        <ul>
+          <li><a href="#read-a-fit">Read a fit</a></li>
+          <li><a href="#know-when-not-to-trust-it">Know when not to trust it</a></li>
+          <li><a href="#predict-what-is-missing">Predict what is missing</a></li>
+          <li><a href="#compare-two-models">Compare two models</a></li>
+          <li><a href="#show-progress-or-run-chains-side-by-side">Show progress, or run chains side by side</a></li>
+          <li><a href="#mark-mistakes-in-an-editor">Mark mistakes in an editor</a></li>
+          <li><a href="#give-a-model-a-second-table">Give a model a second table</a></li>
+          <li><a href="#check-that-the-model-can-find-the-truth">Check that the model can find the truth</a></li>
+          <li><a href="#plan-spending">Plan spending</a></li>
+          <li><a href="#bring-your-own-sampler">Bring your own sampler</a></li>
+          <li><a href="#run-it-in-a-browser">Run it in a browser</a></li>
+        </ul>
+      </li>
+      <li><a href="../language/">Language</a></li>
+      <li><a href="../cleaning/">Cleaning data</a></li>
+      <li><a href="../api/">API reference</a></li>
+    </ul></nav>
+    <main id="doc" tabindex="-1">
+      <article>
+<h1>Guide</h1>
+<p>Recipes for building on <code>ppl</code>. Each program here is a file in <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/examples/src"><code>examples/src</code></a> that runs as it stands:</p>
+<pre tabindex="0" class="sh"><code>cd belief-portfolio
+blood run examples.schools.main</code></pre>
+<ul>
+<li><a href="#read-a-fit">Read a fit</a></li>
+<li><a href="#know-when-not-to-trust-it">Know when not to trust it</a></li>
+<li><a href="#predict-what-is-missing">Predict what is missing</a></li>
+<li><a href="#compare-two-models">Compare two models</a></li>
+<li><a href="#show-progress-or-run-chains-side-by-side">Show progress, or run chains side by side</a></li>
+<li><a href="#mark-mistakes-in-an-editor">Mark mistakes in an editor</a></li>
+<li><a href="#give-a-model-a-second-table">Give a model a second table</a></li>
+<li><a href="#check-that-the-model-can-find-the-truth">Check that the model can find the truth</a></li>
+<li><a href="#plan-spending">Plan spending</a></li>
+<li><a href="#bring-your-own-sampler">Bring your own sampler</a></li>
+<li><a href="#run-it-in-a-browser">Run it in a browser</a></li>
+</ul>
+<h2 id="read-a-fit">Read a fit <a class="here" href="#read-a-fit" aria-label="Link to Read a fit">#</a></h2>
+<p><a href="../api/#pplfit"><code>ppl.fit</code></a> returns a <a href="../api/#pplfit-1"><code>Fit</code></a>. Its summaries are in the order of <code>fit.model.labels</code>, and a label is the name from the model with the group in brackets: <code>tau</code>, <code>theta[A]</code>.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">You want</th><th scope="col">Ask for</th></tr></thead><tbody>
+<tr><th scope="row">A table to print</th><td><code>fit.table()</code></td></tr>
+<tr><th scope="row">One quantity's mean, sd and 94% range</th><td><code>fit.summary(&quot;tau&quot;)</code></td></tr>
+<tr><th scope="row">Its draws, to work with</th><td><code>fit.draws(k)</code>, with <code>k</code> from <code>fit.find(&quot;tau&quot;)</code></td></tr>
+<tr><th scope="row">The chance that it is above zero</th><td>Count the draws that are</td></tr>
+<tr><th scope="row">Columns the model never used</th><td><code>fit.model.unused</code>, where a misspelled outcome turns up</td></tr>
+<tr><th scope="row">What became of blank cells</th><td><code>fit.model.notes</code></td></tr>
+</tbody></table></div>
+<p>For a difference between two quantities, subtract their draws one by one. Don't compare two ranges by eye: the quantities may be correlated.</p>
+<h2 id="know-when-not-to-trust-it">Know when not to trust it <a class="here" href="#know-when-not-to-trust-it" aria-label="Link to Know when not to trust it">#</a></h2>
+<p><code>fit.warnings()</code> is empty when the sampler checks pass: no divergences, every R-hat below 1.01, and at least 400 effective draws for every quantity. Show the warnings wherever you show the numbers.</p>
+<p>Passing means the sampling worked. It says nothing about whether the model is right. Three things to try when it doesn't pass:</p>
+<ol>
+<li>Add <code>noncentered</code> to group effects. <a href="../api/#pplrewriteeasier"><code>ppl.rewrite.easier</code></a> tries this and similar changes for you.</li>
+<li>Move <code>target</code> from 0.9 towards 1. Smaller steps, fewer divergences, more time.</li>
+<li>Turn on <code>local</code>, which lets the step shrink where the path gets rough.</li>
+</ol>
+<pre tabindex="0"><code><i class="k">let</i> careful = <a href="../api/#pploptions">ppl.Options</a> { settings: <a href="../api/#pplnutssettings">ppl.nuts.Settings</a> { choose: <i class="k">true</i>, target: <i class="n">0.99</i>, draws: <i class="n">2000</i> } }</code></pre>
+<p>Settings you write out start from the plain defaults, so <code>choose: true</code> has to be said again.</p>
+<h2 id="predict-what-is-missing">Predict what is missing <a class="here" href="#predict-what-is-missing" aria-label="Link to Predict what is missing">#</a></h2>
+<p>Leave an outcome blank and it is predicted. Rows added at the end are a forecast.</p>
+<pre tabindex="0"><code><i class="c">/// Fill in blank outcomes. The last two weeks have no sales yet. The data are simulated.</i>
+<i class="k">namespace</i> examples.forecast
+
+<i class="k">const</i> MODEL: str = <i class="s">r#&quot;
+start ~ normal(0, 50)
+growth ~ normal(0, 10)
+noise ~ half_normal(5)
+sales ~ normal(start + growth * week, noise)
+&quot;#</i>
+
+<i class="k">const</i> DATA: str = <i class="s">&quot;week,sales\n1,12\n2,15\n3,17\n4,21\n5,22\n6,26\n7,\n8,\n&quot;</i>
+
+<i class="k">pub</i> <i class="k">fn</i> main() <i class="k">fails</i> { std.sys.IoError, std.Malformed, <a href="../api/#pplbad">ppl.Bad</a> } {
+    <i class="k">provide</i> { std.sys.Host } {
+        <i class="k">let</i> fit = <a href="../api/#pplfit">ppl.fit</a>(MODEL, DATA, <a href="../api/#pploptions">ppl.Options</a> {})?
+        <i class="k">for</i> f <i class="k">in</i> fit.forecasts() {
+            std.sys.Stdio.write_out(<i class="s">&quot;Row ${f.row + 1}: ${std.text.fmt_f64_fixed(f.mean, 1)} (${std.text.fmt_f64_fixed(f.low, 1)} to ${std.text.fmt_f64_fixed(f.high, 1)})\n&quot;</i>)?
+        }
+    }
+}</code></pre>
+<h2 id="compare-two-models">Compare two models <a class="here" href="#compare-two-models" aria-label="Link to Compare two models">#</a></h2>
+<p><code>fit.score()</code> estimates how well a model predicts each value when that value is left out. Only compare models of the same values of the same outcome. A gap smaller than a couple of its standard errors says little.</p>
+<pre tabindex="0"><code><i class="c">/// Which of two models predicts better? The data are simulated, from a straight line.</i>
+<i class="k">namespace</i> examples.compare
+
+<i class="k">const</i> LINE: str = <i class="s">r#&quot;
+a ~ normal(0, 10)
+b ~ normal(0, 10)
+s ~ half_normal(5)
+y ~ normal(a + b * x, s)
+&quot;#</i>
+
+<i class="k">const</i> FLAT: str = <i class="s">r#&quot;
+a ~ normal(0, 10)
+s ~ half_normal(5)
+y ~ normal(a, s)
+&quot;#</i>
+
+<i class="k">const</i> DATA: str = <i class="s">&quot;x,y\n1,2.1\n2,3.9\n3,6.2\n4,7.9\n5,10.1\n6,11.8\n7,14.2\n8,15.9\n&quot;</i>
+
+<i class="k">pub</i> <i class="k">fn</i> main() <i class="k">fails</i> { std.sys.IoError, std.Malformed, <a href="../api/#pplbad">ppl.Bad</a> } {
+    <i class="k">provide</i> { std.sys.Host } {
+        <i class="k">let</i> .Some(line) = <a href="../api/#pplfit">ppl.fit</a>(LINE, DATA, <a href="../api/#pploptions">ppl.Options</a> {})?.score() <i class="k">else</i> { <i class="k">return</i> }
+        <i class="k">let</i> .Some(flat) = <a href="../api/#pplfit">ppl.fit</a>(FLAT, DATA, <a href="../api/#pploptions">ppl.Options</a> {})?.score() <i class="k">else</i> { <i class="k">return</i> }
+        <i class="k">let</i> (gap, error) = <a href="../api/#ppllooapart">ppl.loo.apart</a>(line.each, flat.each)
+        <i class="k">let</i> weights = <a href="../api/#pplloostacked">ppl.loo.stacked</a>([line.each.clone(), flat.each.clone()])
+        std.sys.Stdio.write_out(<i class="s">&quot;The line is ahead by ${std.text.fmt_f64_fixed(gap, 1)}, give or take ${std.text.fmt_f64_fixed(error, 1)}.\n&quot;</i>)?
+        std.sys.Stdio.write_out(<i class="s">&quot;Its share of a blend is ${std.text.fmt_f64_fixed(weights[0], 2)}.\n&quot;</i>)?
+    }
+}</code></pre>
+<p><code>score.shapes</code> says how far to trust each value's number. Above <code>score.limit</code>, that one row pulls too hard on the fit for this shortcut to work.</p>
+<h2 id="show-progress-or-run-chains-side-by-side">Show progress, or run chains side by side <a class="here" href="#show-progress-or-run-chains-side-by-side" aria-label="Link to Show progress, or run chains side by side">#</a></h2>
+<p>A chain is moved one step at a time with <code>Sampler.advance</code>, so you can draw a progress bar or stop early.</p>
+<pre tabindex="0"><code><i class="c">/// Move one chain at a time and look in on the way, as a progress bar would.</i>
+<i class="k">namespace</i> examples.progress
+
+<i class="k">const</i> MODEL: str = <i class="s">&quot;mu ~ normal(0, 10)\ns ~ half_normal(5)\ny ~ normal(mu, s)\n&quot;</i>
+
+<i class="k">pub</i> <i class="k">fn</i> main() <i class="k">fails</i> { std.sys.IoError, std.Malformed, <a href="../api/#pplbad">ppl.Bad</a> } {
+    <i class="k">provide</i> { std.sys.Host } {
+        <i class="k">let</i> data = <i class="s">&quot;y\n1\n2\n3\n2\n4\n&quot;</i>
+        <i class="k">let</i> model = <a href="../api/#pplcompile">ppl.compile</a>(MODEL, data)?
+        <i class="k">let</i> options = <a href="../api/#pploptions">ppl.Options</a> { chains: <i class="n">2</i> }
+        <i class="k">let</i> runs: Vec&lt;<a href="../api/#pplnutsrun-1">ppl.nuts.Run</a>&gt; = []
+        <i class="k">let</i> all = options.settings.warmup + options.settings.draws
+        <i class="k">for</i> i <i class="k">in</i> <i class="n">0</i>..options.chains {
+            <i class="c">// Every chain gets a model of its own.</i>
+            <i class="k">if</i> i &gt; <i class="n">0</i> { model = <a href="../api/#pplcompile">ppl.compile</a>(MODEL, data)? }
+            <i class="k">let</i> .Some(chain) = <a href="../api/#pplnutsstart">ppl.nuts.start</a>(<i class="k">mut</i> model, options.chain(i)) <i class="k">else</i> { <i class="k">return</i> }
+            <i class="k">let</i> here: Vec&lt;f64&gt; = []
+            <i class="k">while</i> chain.advance(<i class="k">mut</i> model) {
+                <i class="k">if</i> chain.done % <i class="n">500</i> != <i class="n">0</i> { <i class="k">continue</i> }
+                here.clear()
+                chain.now(<i class="k">mut</i> model, <i class="k">mut</i> here)
+                std.sys.Stdio.write_out(<i class="s">&quot;chain ${i + 1}: ${chain.done} of $all, ${model.labels[0]} is now ${std.text.fmt_f64_fixed(here[0], 2)}\n&quot;</i>)?
+            }
+            runs.push(chain.finish())
+        }
+        <i class="k">let</i> fit = <a href="../api/#pplgather">ppl.gather</a>(<i class="k">move</i> model, <i class="k">move</i> runs)?
+        <i class="k">if</i> fit.summary(<i class="s">&quot;mu&quot;</i>) <i class="k">is</i> .Some(s) { std.sys.Stdio.write_out(<i class="s">&quot;mu: ${std.text.fmt_f64_fixed(s.mean, 2)}, R-hat ${std.text.fmt_f64_fixed(s.rhat, 3)}\n&quot;</i>)? }
+    }
+}</code></pre>
+<p>Chains need nothing from each other. To run them at once, give each worker its own <a href="../api/#pplcompile"><code>ppl.compile</code></a> and <code>options.chain(i)</code>, bring the <code>Run</code>s back in order, and put them together with <a href="../api/#pplgather"><code>ppl.gather</code></a>. The result is the same as <a href="../api/#pplfit"><code>ppl.fit</code></a>, draw for draw.</p>
+<h2 id="mark-mistakes-in-an-editor">Mark mistakes in an editor <a class="here" href="#mark-mistakes-in-an-editor" aria-label="Link to Mark mistakes in an editor">#</a></h2>
+<p><a href="../api/#pplcompile"><code>ppl.compile</code></a> stops at the first mistake. <a href="../api/#pplreview"><code>ppl.review</code></a> carries on and lists them all, with a fix where it can think of one. Call it only when a model doesn't compile.</p>
+<pre tabindex="0"><code><i class="c">/// Find everything wrong with a model, as an editor would.</i>
+<i class="k">namespace</i> examples.review
+
+<i class="k">const</i> MODEL: str = <i class="s">&quot;a ~ normall(0, 1)\ny ~ normal(a, noise)\n&quot;</i>
+
+<i class="k">pub</i> <i class="k">fn</i> main() <i class="k">fails</i> { std.sys.IoError, std.Malformed, <a href="../api/#pplbad">ppl.Bad</a> } {
+    <i class="k">provide</i> { std.sys.Host } {
+        <i class="k">for</i> f <i class="k">in</i> <a href="../api/#pplreview">ppl.review</a>(MODEL, <i class="s">&quot;y\n1\n2\n&quot;</i>).flaws {
+            std.sys.Stdio.write_out(<i class="s">&quot;line ${f.line}, column ${f.col}: ${f.message}\n&quot;</i>)?
+            <i class="k">if</i> f.fix.len() &gt; <i class="n">0</i> { std.sys.Stdio.write_out(<i class="s">&quot;    try: ${f.fix}\n&quot;</i>)? }
+        }
+    }
+}</code></pre>
+<p>For completing words, <code>ppl.words()</code> lists the language with a description of each.</p>
+<h2 id="give-a-model-a-second-table">Give a model a second table <a class="here" href="#give-a-model-a-second-table" aria-label="Link to Give a model a second table">#</a></h2>
+<p>Some data come at their own length, such as four experiments beside two years of weekly sales. Put the second table behind the first and name its columns with a dot:</p>
+<pre tabindex="0"><code><i class="k">let</i> data = <i class="s">&quot;${sales}${ppl.enclose(&quot;</i>tests<i class="s">&quot;, lift_tests, &quot;</i><i class="s">&quot;)}&quot;</i></code></pre>
+<pre tabindex="0"><code>tests.lift <i class="k">~</i> <i class="k">normal</i>(effect[tests.region], tests.error)</code></pre>
+<p>Each test then counts once. Joining them to the weekly rows would count each one dozens of times.</p>
+<h2 id="check-that-the-model-can-find-the-truth">Check that the model can find the truth <a class="here" href="#check-that-the-model-can-find-the-truth" aria-label="Link to Check that the model can find the truth">#</a></h2>
+<p>Draw a truth from the fit, simulate data from it, fit those, and see where the truth ranks among the new draws. Over many rounds the ranks should be spread evenly. If they pile up, the sampler is missing something.</p>
+<pre tabindex="0"><code><i class="c">/// Can this model find the truth? Draw it, simulate from it, fit that, and see where it lands.</i>
+<i class="k">namespace</i> examples.recover
+
+<i class="k">const</i> MODEL: str = <i class="s">&quot;mu ~ normal(0, 2)\ns ~ half_normal(2)\ny ~ normal(mu, s)\n&quot;</i>
+
+<i class="k">pub</i> <i class="k">fn</i> main() <i class="k">fails</i> { std.sys.IoError, std.Malformed, <a href="../api/#pplbad">ppl.Bad</a> } {
+    <i class="k">provide</i> { std.sys.Host } {
+        <i class="k">let</i> plan = <a href="../api/#pplnutssettings">ppl.nuts.Settings</a> { draws: <i class="n">400</i>, warmup: <i class="n">300</i> }
+        <i class="k">let</i> .Some(rounds) = <a href="../api/#pplrecoverbegin">ppl.recover.begin</a>(MODEL, <i class="s">&quot;y\n1\n2\n3\n2\n4\n&quot;</i>, plan, <i class="n">200</i>)? <i class="k">else</i> { <i class="k">return</i> }
+        <i class="c">// Ranks should be spread evenly from 0 to 1. Here, count how many fall in each fifth.</i>
+        <i class="k">let</i> bins: Vec&lt;u64&gt; = Vec.filled&lt;u64&gt;(<i class="n">5</i>, <i class="n">0</i>)
+        <i class="k">while</i> rounds.next() <i class="k">is</i> .Some(r) {
+            bins[std.num.min(<i class="n">4</i>, (r.ranks[<i class="n">0</i>] * <i class="n">5.0</i>).to_u64())] += <i class="n">1</i>
+        }
+        std.sys.Stdio.write_out(<i class="s">&quot;mu:&quot;</i>)?
+        <i class="k">for</i> b <i class="k">in</i> bins { std.sys.Stdio.write_out(<i class="s">&quot; $b&quot;</i>)? }
+        std.sys.Stdio.write_out(<i class="s">&quot;\n&quot;</i>)?
+    }
+}</code></pre>
+<h2 id="plan-spending">Plan spending <a class="here" href="#plan-spending" aria-label="Link to Plan spending">#</a></h2>
+<p><a href="../api/#pplbudget"><code>ppl.budget</code></a> finds the split of the same money that the model expects most from.</p>
+<pre tabindex="0"><code><i class="c">/// Split the same money better between two channels. The data are simulated.</i>
+<i class="k">namespace</i> examples.budget
+
+<i class="k">const</i> MODEL: str = <i class="s">r#&quot;
+base ~ normal(20, 10)
+tv_gain ~ half_normal(20)
+ads_gain ~ half_normal(20)
+tv_half ~ half_normal(20)
+ads_half ~ half_normal(20)
+noise ~ half_normal(3)
+sales ~ normal(base + tv_gain * tv / (tv + tv_half) + ads_gain * ads / (ads + ads_half), noise)
+&quot;#</i>
+
+<i class="k">const</i> DATA: str = <i class="s">&quot;tv,ads,sales\n20,1,35.6\n25,3,40.1\n30,2,38.7\n10,4,40.8\n40,5,44.9\n5,2,35.1\n35,1,36.6\n15,6,44.0\n50,3,41.5\n8,5,41.4\n45,2,39.6\n12,1,34.1\n&quot;</i>
+
+<i class="k">pub</i> <i class="k">fn</i> main() <i class="k">fails</i> { std.sys.IoError, std.Malformed, <a href="../api/#pplbad">ppl.Bad</a> } {
+    <i class="k">provide</i> { std.sys.Host } {
+        <i class="k">let</i> plan = <a href="../api/#pploptions">ppl.Options</a> {}.chain(<i class="n">0</i>)
+        <i class="k">let</i> .Some(money) = <a href="../api/#pplbudget">ppl.budget</a>(MODEL, DATA, <i class="s">&quot;sales&quot;</i>, [<i class="s">&quot;tv&quot;</i>, <i class="s">&quot;ads&quot;</i>], plan)? <i class="k">else</i> { <i class="k">return</i> }
+        <i class="c">// The same total, with each channel free to move by up to half.</i>
+        <i class="k">let</i> best = money.best(<i class="n">1.0</i>, <i class="n">0.5</i>)
+        std.sys.Stdio.write_out(<i class="s">&quot;tv x${std.text.fmt_f64_fixed(best.dials[0], 2)}, ads x${std.text.fmt_f64_fixed(best.dials[1], 2)}\n&quot;</i>)?
+        std.sys.Stdio.write_out(<i class="s">&quot;adds ${std.text.fmt_f64_fixed(best.gain, 1)} (${std.text.fmt_f64_fixed(best.low, 1)} to ${std.text.fmt_f64_fixed(best.high, 1)}), better with a chance of ${std.text.fmt_f64_fixed(best.sure, 2)}\n&quot;</i>)?
+    }
+}</code></pre>
+<p>It is only as good as what the model says causes what. Spend moves by the same share in every row, and carryover after the last row isn't counted.</p>
+<h2 id="bring-your-own-sampler">Bring your own sampler <a class="here" href="#bring-your-own-sampler" aria-label="Link to Bring your own sampler">#</a></h2>
+<p><code>graph.gradient</code> gives the log density and its slopes at any position, which is all most methods need. Positions are on a scale without limits: a standard deviation is moved as its logarithm, and the density already allows for that.</p>
+<pre tabindex="0"><code><i class="c">/// Bring your own sampler: a plain random walk that uses only the log density of the model.</i>
+<i class="k">namespace</i> examples.sampler
+
+<i class="k">pub</i> <i class="k">fn</i> main() <i class="k">fails</i> { std.sys.IoError, std.Malformed, <a href="../api/#pplbad">ppl.Bad</a> } {
+    <i class="k">provide</i> { std.sys.Host } {
+        <i class="k">let</i> model = <a href="../api/#pplcompile">ppl.compile</a>(<i class="s">&quot;mu ~ normal(0, 2)\ny ~ normal(mu, 3)\n&quot;</i>, <i class="s">&quot;y\n1\n2\n3\n2\n4\n&quot;</i>)?
+        <i class="k">let</i> rng = <a href="../api/#pplnutsrngnew">ppl.nuts.Rng.new</a>(<i class="n">1</i>)
+        <i class="k">let</i> q = Vec.filled&lt;f64&gt;(model.graph.size, <i class="n">0.0</i>)
+        <i class="k">let</i> slope = Vec.filled&lt;f64&gt;(model.graph.size, <i class="n">0.0</i>)
+        <i class="k">let</i> here = model.graph.gradient(q, <i class="k">mut</i> slope)
+        <i class="k">let</i> values: Vec&lt;f64&gt; = []
+        <i class="k">let</i> sum: f64 = <i class="n">0.0</i>
+        <i class="k">for</i> _ <i class="k">in</i> <i class="n">0</i>..<i class="n">20000</i>u64 {
+            <i class="k">let</i> next = q.clone()
+            <i class="k">for</i> i <i class="k">in</i> <i class="n">0</i>..next.len() { next[i] += <i class="n">2.0</i> * rng.normal() }
+            <i class="k">let</i> there = model.graph.gradient(next, <i class="k">mut</i> slope)
+            <i class="k">if</i> std.f64.ln(rng.uniform()) &lt; there - here {
+                q = <i class="k">move</i> next
+                here = there
+            }
+            <i class="c">// The position is on the sampler's own scale. This turns it into the model's quantities, in the order of `labels`.</i>
+            values.clear()
+            model.report(q, <i class="k">mut</i> values)
+            sum += values[<i class="n">0</i>]
+        }
+        std.sys.Stdio.write_out(<i class="s">&quot;${model.labels[0]}: ${std.text.fmt_f64_fixed(sum / 20000.0, 2)}\n&quot;</i>)?
+    }
+}</code></pre>
+<p>Discrete parameters that are sampled are not part of the position, so this is for models without them.</p>
+<h2 id="run-it-in-a-browser">Run it in a browser <a class="here" href="#run-it-in-a-browser" aria-label="Link to Run it in a browser">#</a></h2>
+<p>The package uses no files, clock, network or randomness from outside, so it compiles to WebAssembly as it is. Blood Draw's own page is built this way: <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/lab-web/src/labweb.blood"><code>lab-web</code></a> is the edge between the two, <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/site/lab/worker.js"><code>worker.js</code></a> runs one chain in each worker, and <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/build.sh"><code>build.sh</code></a> is the whole build. Keep its <code>--opt 1</code>: Blood warns that some versions of clang miscompile loops above that.</p>
+<p class="ends"><a class="go" href="../language/">Next: Language</a></p>
+      </article>
+      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Draw is an independent project written in <a href="https://blood-lang.org">Blood</a>.</p></footer>
+    </main>
+  </div>
+</body>
+</html>

@@ -56,7 +56,7 @@ theta[H]  4.926  5.326  -4.869  15.795  1.000       2978
 Blood has no package registry, so a package is a Git repository and a tag:
 
 ```sh
-blood pkg add github:redam94/blood-draw@v0.1.0 --path=belief-portfolio/ppl
+blood pkg add github:redam94/blood-draw@v0.1.1 --path=belief-portfolio/ppl
 ```
 
 That adds `ppl` to your `package.blood` and pins its contents in `package.lock`. A program that prints also needs `caps: [.Stdio]` there. The package itself needs none.
@@ -84,6 +84,8 @@ It is written for Blood 0.0.28. Blood changes between versions, and so may this,
 - [Cleaning data](docs/cleaning.md): every step
 - [API reference](docs/api.md): every type and function that is supported
 
+They are also [on the site](https://redam94.github.io/blood-draw/docs/), where the API can be searched.
+
 ## Options
 
 `ppl.Options {}` runs four chains of 500 steps of warm-up and 1,000 draws, with automatic scaling. Change what you need:
@@ -100,7 +102,7 @@ ppl.fit(model, data, ppl.Options { chains: 2, prior: true })?
 - **Chains run one after another** in `ppl.fit`. The [guide](docs/guide.md#show-progress-or-run-chains-side-by-side) shows how to split them over workers.
 - **It has limits**: 200,000 rows, 500 continuous parameters. [All of them](docs/language.md#limits).
 - **For bigger work**, Stan, PyMC and NumPyro are older and far more widely tested.
-- **There is no licence yet**, so for now nobody has clear permission to reuse the code.
+- **It is free to use, change and sell**, under the [MIT licence](LICENSE). Keep the copyright notice.
 
 ## Work on it
 
@@ -109,6 +111,7 @@ cd belief-portfolio
 blood test ppl
 node ppl/docs/build.mjs          # after changing a comment, an example or a signature
 node ppl/docs/build.mjs --check  # what a reviewer would run
+node docs-site.mjs               # the same documents as pages of the site
 ```
 
 Descriptions live in the source, as `///` comments. `blood map 'ppl.*' --sig --docs` prints them in a terminal, along with the parser's own functions. Only what the API reference lists is meant to last.

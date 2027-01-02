@@ -1,0 +1,278 @@
+<!doctype html>
+<!-- Written by docs-site.mjs from ppl/docs/language.md. Change that file, not this one. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Language | Blood Draw</title>
+  <meta name="description" content="Everything a Blood Draw model can say: every distribution, every function, and the limits.">
+  <meta name="theme-color" content="#0a0a0a">
+  <link rel="icon" href="../../favicon.png" sizes="48x48">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="../../apple-touch-icon.png">
+  <link rel="canonical" href="https://redam94.github.io/blood-draw/docs/language/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood Draw">
+  <meta property="og:title" content="Language">
+  <meta property="og:description" content="Everything a Blood Draw model can say: every distribution, every function, and the limits.">
+  <meta property="og:url" content="https://redam94.github.io/blood-draw/docs/language/">
+  <meta property="og:image" content="https://redam94.github.io/blood-draw/social.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Blood Draw. Bayesian models in your browser. Beside the words, a hill of dots made by a fitted model.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../../theme.css">
+  <link rel="stylesheet" href="../../tour.css">
+  <link rel="stylesheet" href="../../docs/docs.css">
+  <script type="module" src="../../docs/docs.js"></script>
+</head>
+<body>
+  <a class="skip" href="#doc">Skip to the text</a>
+  <header class="top">
+    <a class="brand" href="../../"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M22 3H42Q44 3 44 5V7.5Q44 9.5 42 9.5H22Q20 9.5 20 7.5V5Q20 3 22 3Z"/><path fill-rule="evenodd" d="M24.5 9L23.8 22L22.7 25L21.5 28L20.5 31L19.4 34L18.2 37L17.1 40L15.8 43L14.5 46L12.9 49L11.1 52L8.8 55Q6.8 61 12.8 61H51.2Q57.2 61 55.2 55L55.2 55L52.9 52L51.1 49L49.5 46L48.2 43L46.9 40L45.8 37L44.6 34L43.5 31L42.5 28L41.3 25L40.2 22L39.5 9ZM29 10L29 21L28 24L26.9 27L25.8 30L24.7 33L23.6 36L22.5 39L21.3 42L19.9 45L18.5 48L17.1 50.5L18.6 49.4L20.1 48.2L21.6 46.7L23.1 44.9L24.6 42.9L26.1 40.8L27.6 38.9L29.1 37.3L30.6 36.3L32.1 36L33.6 36.4L35.1 37.5L36.6 39.1L38.1 41L39.6 43.1L41.1 45.1L42.6 46.9L44.1 48.4L45.6 49.6L46.9 50.5L45.5 48L44.1 45L42.7 42L41.5 39L40.4 36L39.3 33L38.2 30L37.1 27L36 24L35 21L35 10Z"/></svg>Blood Draw</a>
+    <nav class="pages" aria-label="Pages">
+      <a href="../../">Tutorial</a>
+      <a href="../../examples/">Examples</a>
+      <a href="../../inside/">Engine</a>
+      <a href="../" aria-current="true">Docs</a>
+      <a href="../../lab/">Lab</a>
+    </nav>
+  </header>
+  <div class="page">
+    <nav aria-label="Documents"><ul>
+      <li><a href="../">Get started</a></li>
+      <li><a href="../guide/">Guide</a></li>
+      <li><a href="../language/" aria-current="page">Language</a>
+        <ul>
+          <li><a href="#basics">Basics</a></li>
+          <li><a href="#groups">Groups</a></li>
+          <li><a href="#whole-numbers-and-mixtures">Whole numbers and mixtures</a></li>
+          <li><a href="#limits-and-ratings">Limits and ratings</a></li>
+          <li><a href="#time">Time</a></li>
+          <li><a href="#your-own-parts">Your own parts</a></li>
+          <li><a href="#easier-sampling">Easier sampling</a></li>
+          <li><a href="#hidden-states-and-many-effects">Hidden states and many effects</a></li>
+          <li><a href="#matrices">Matrices</a></li>
+          <li><a href="#smooth-curves">Smooth curves</a></li>
+          <li><a href="#every-distribution">Every distribution</a></li>
+          <li><a href="#every-function">Every function</a></li>
+          <li><a href="#limits">Limits</a></li>
+        </ul>
+      </li>
+      <li><a href="../cleaning/">Cleaning data</a></li>
+      <li><a href="../api/">API reference</a></li>
+    </ul></nav>
+    <main id="doc" tabindex="-1">
+      <article>
+<h1>The language</h1>
+<p>A model is a few lines of text. Each line says what something is: a parameter with a prior, an outcome, or a quantity worked out from the rest.</p>
+<pre tabindex="0"><code><i class="c"># Each shop has its own usual level, near a shared one.</i>
+typical <i class="k">~</i> <i class="k">normal</i>(<i class="n">50</i>, <i class="n">20</i>)
+spread <i class="k">~</i> <i class="k">half_normal</i>(<i class="n">10</i>)
+level[shop] <i class="k">~</i> <i class="k">normal</i>(typical, spread)
+noise <i class="k">~</i> <i class="k">half_normal</i>(<i class="n">10</i>)
+sales <i class="k">~</i> <i class="k">normal</i>(level[shop], noise)</code></pre>
+<p>Here <code>shop</code> and <code>sales</code> are columns of the data. Everything else is made up by the model.</p>
+<ul>
+<li><code>~</code> draws from a distribution, and <code>=</code> works something out.</li>
+<li>A name has to be defined above the line that uses it, or be a column.</li>
+<li>Spreads are standard deviations, not variances or precisions.</li>
+<li><code>+ - * / ^</code> work number by number, <code>@</code> multiplies matrices, and <code>&lt; &lt;= &gt; &gt;= == !=</code> give 1 or 0.</li>
+<li><code>#</code> starts a comment. A statement can go over several lines while a bracket is open.</li>
+</ul>
+<p><a href="../api/#pplfit"><code>ppl.fit</code></a> reports every parameter, and every quantity made with <code>=</code> that isn't one value for each row.</p>
+<h2 id="basics">Basics <a class="here" href="#basics" aria-label="Link to Basics">#</a></h2>
+<pre tabindex="0"><code>slope <i class="k">~</i> <i class="k">normal</i>(<i class="n">0</i>, <i class="n">1</i>)</code></pre>
+<p>A new name on the left is a parameter with a prior.</p>
+<pre tabindex="0"><code>y <i class="k">~</i> <i class="k">normal</i>(slope * x, noise)</code></pre>
+<p>A column on the left is observed data, one row at a time.</p>
+<pre tabindex="0"><code>odds_ratio = exp(slope)</code></pre>
+<p>Anything worked out from the rest. Single numbers and group values are reported too.</p>
+<p><b>Blank cells.</b> Leave a cell empty or write <code>NA</code>. A blank outcome is predicted, except where several columns share a line or a <code>kernel</code> does. A blank predictor needs a model of its own above the line that uses it, such as <code>x ~ normal(0, 1)</code>, and is then estimated. Both assume the cell isn't blank because of the value it would have held.</p>
+<h2 id="groups">Groups <a class="here" href="#groups" aria-label="Link to Groups">#</a></h2>
+<pre tabindex="0"><code>effect[school] <i class="k">~</i> <i class="k">normal</i>(mu, tau)</code></pre>
+<p>One parameter for each value in the school column. Add <code>noncentered</code> at the end if chains diverge.</p>
+<pre tabindex="0"><code>(a[g], b[g]) <i class="k">~</i> <i class="k">multi_normal</i>((<i class="n">0</i>, <i class="n">0</i>), (s, t), lkj(<i class="n">2</i>))</code></pre>
+<p>Effects that vary together. The brackets hold the means and the sds, and <code>lkj</code> is the prior for the correlations, which are reported too. Columns from the data can go on the left instead.</p>
+<pre tabindex="0"><code>gain = mean(sales_from_tv, region)</code></pre>
+<p>A summary for each group. <code>sum</code>, <code>sd</code>, <code>min</code> and <code>max</code> work the same way, and <code>quantile(x, 0.9, region)</code> gives the value that 90% lie below. Leave out the group to summarise every row.</p>
+<pre tabindex="0"><code>gap = gain[<i class="s">&quot;North&quot;</i>] - gain[<i class="s">&quot;South&quot;</i>]</code></pre>
+<p>Picks single groups by name, in quotes.</p>
+<pre tabindex="0"><code>tests.lift <i class="k">~</i> <i class="k">normal</i>(effect[tests.region], tests.error)</code></pre>
+<p>Reads a second table at its own length. <code>tests</code> is a second table, passed behind the main one with <a href="../api/#pplenclose"><code>ppl.enclose</code></a>. It isn't joined. <code>effect[tests.region]</code> picks the effect each test is about. Join a table when every main row needs something from it. Read it like this when its rows are measurements of their own, so that each one counts once.</p>
+<h2 id="whole-numbers-and-mixtures">Whole numbers and mixtures <a class="here" href="#whole-numbers-and-mixtures" aria-label="Link to Whole numbers and mixtures">#</a></h2>
+<pre tabindex="0"><code>count <i class="k">~</i> <i class="k">poisson</i>(<i class="n">4</i>)</code></pre>
+<p>A discrete distribution makes a whole-number parameter. Chains can be slow to change its mind, so when you can, sum it out with <code>mixture</code>.</p>
+<pre tabindex="0"><code>early = if(year &lt; change, a, b)</code></pre>
+<p>Comparisons give 1 or 0, and <code>if</code> picks between two values, row by row.</p>
+<pre tabindex="0"><code>y <i class="k">~</i> <i class="k">mixture</i>([p, <i class="n">1</i> - p], normal(a, s), normal(b, s))</code></pre>
+<p>Each row comes from one of several distributions, with these chances. <code>mixture([p, 1 - p], point(0), poisson(r))</code> allows for extra zeros. Keep the parts in order, as in <code>b = a + gap</code>, so that chains agree on which is which.</p>
+<h2 id="limits-and-ratings">Limits and ratings <a class="here" href="#limits-and-ratings" aria-label="Link to Limits and ratings">#</a></h2>
+<pre tabindex="0"><code>y <i class="k">~</i> <i class="k">censored</i>(normal(m, s), <i class="n">0</i>, <i class="n">100</i>)</code></pre>
+<p>For readings that stop at a limit. A value at the limit means that far or further. Write <code>inf</code> or <code>-inf</code> where there is no limit. A limit can be a column too, as in <code>months ~ censored(weibull(2, scale), -inf, if(ended == 1, inf, months))</code> for people still being followed.</p>
+<pre tabindex="0"><code>y <i class="k">~</i> <i class="k">truncated</i>(normal(m, s), <i class="n">0</i>, inf)</code></pre>
+<p>For values that could never have been seen outside the limits. This works for priors too.</p>
+<pre tabindex="0"><code>rating <i class="k">~</i> <i class="k">ordered_logistic</i>(b * x, cuts)</code></pre>
+<p>For ratings from 1 up, with <code>cuts[4] ~ ordered(normal(0, 2))</code> above it for five steps. Leave the intercept out, since the cuts do its job.</p>
+<h2 id="time">Time <a class="here" href="#time" aria-label="Link to Time">#</a></h2>
+<pre tabindex="0"><code>level[week] <i class="k">~</i> <i class="k">random_walk</i>(sd)</code></pre>
+<p>Starts at 0 and takes a normal step each time. <code>level[week] ~ ar(rho, sd)</code> is pulled back towards 0 when <code>rho</code> is between -1 and 1. Weeks go in number order. Add <code>noncentered</code> at the end when the data say little about each week.</p>
+<pre tabindex="0"><code>y <i class="k">~</i> <i class="k">normal</i>(a + rho * lag(y, <i class="n">0</i>), s)</code></pre>
+<p>Each row leans on the row before it, so put the rows in time order. The second value stands in for the row before the first. <code>lag(y, 0, store)</code> looks back within each store. Blank rows at the end are forecast.</p>
+<pre tabindex="0"><code>stock = adstock(ads, rate, store)</code></pre>
+<p>What this week's advertising leaves behind for the weeks after it. Each row is <code>ads</code> plus <code>rate</code> times the row before, so <code>rate ~ beta(2, 2)</code> is the share that carries over. Name the column that says which series a row belongs to, and each one starts afresh. Leave it out when there is only one. Put the rows in time order.</p>
+<pre tabindex="0"><code>level = cumsum(trend)</code></pre>
+<p>A running total, for a trend that itself wanders.</p>
+<h2 id="your-own-parts">Your own parts <a class="here" href="#your-own-parts" aria-label="Link to Your own parts">#</a></h2>
+<pre tabindex="0"><code>curve(x, half) = x / (x + half)</code></pre>
+<p>A function, for use on the lines below it.</p>
+<pre tabindex="0"><code>level = scan(step, <i class="n">0</i>, spend, rate)</code></pre>
+<p>Goes from row to row, with <code>step(before, x, rate) = rate * before + x</code> above it. Start with a list, such as <code>[1, 0]</code>, to carry several numbers along. Best kept to a few hundred rows.</p>
+<pre tabindex="0"><code>S = ode(slope, [<i class="n">0.99</i>, <i class="n">0.01</i>], day, rate)</code></pre>
+<p>A differential equation. <code>slope(t, s, rate)</code> gives how fast each part of <code>s</code> changes. The list is the state at time 0. It takes 40 fixed steps or more, which suits smooth curves and not sudden ones.</p>
+<pre tabindex="0"><code>log_density(-abs(y - m) / s - log(s))</code></pre>
+<p>Adds a likelihood of your own, one value for each row. Nothing can be simulated from it, so that part of a model check is missing.</p>
+<pre tabindex="0"><code>lift = mean(mu - do(ads = <i class="n">0</i>, mu))</code></pre>
+<p>What would follow if you set something by hand. <code>do</code> works out again every definition that leans on it. Set several at once with <code>do(ads = 0, price = 2, mu)</code>. <code>standardize</code> keeps the scale of the data. Outcomes stay as observed, so with <code>lag</code> you get the effect in the same row and not what it would lead to later. The answer is causal only if the model is.</p>
+<h2 id="easier-sampling">Easier sampling <a class="here" href="#easier-sampling" aria-label="Link to Easier sampling">#</a></h2>
+<pre tabindex="0"><code>change <i class="k">~</i> <i class="k">uniform_int</i>(<i class="n">1</i>, <i class="n">100</i>) summed</code></pre>
+<p>Goes through every value of a single whole number instead of jumping between them. Try it when chains get stuck. Each step costs more.</p>
+<pre tabindex="0"><code>u[store] <i class="k">~</i> <i class="k">guided</i>(normal(<i class="n">0</i>, s), sales <i class="k">~</i> <i class="k">poisson_log</i>(a + b * x))</code></pre>
+<p>Group effects measured from their most likely values (a Laplace approximation, corrected, so the posterior is exact). It writes the outcome's line too: the log rate is <code>a + b * x + u[store]</code>. It helps most with counts and many rows in each group. Yes or no outcomes work too, but are often faster without it.</p>
+<pre tabindex="0"><code>u[store] <i class="k">~</i> <i class="k">integrated</i>(normal(<i class="n">0</i>, s), sales <i class="k">~</i> <i class="k">normal</i>(a + b * x, e))</code></pre>
+<p>Group effects worked out with algebra instead of sampled, for normal outcomes. The sampler never moves them, so a thousand groups cost no more steps than ten. They are drawn afterwards, and mean what they always do. Nothing else may depend on them except quantities you compute with <code>=</code>.</p>
+<h2 id="hidden-states-and-many-effects">Hidden states and many effects <a class="here" href="#hidden-states-and-many-effects" aria-label="Link to Hidden states and many effects">#</a></h2>
+<pre tabindex="0"><code>y <i class="k">~</i> <i class="k">hidden_markov</i>([<i class="n">1</i>, <i class="n">1</i>], move, normal(a, s), normal(b, s))</code></pre>
+<p>Each row comes from a state that tends to last. The list says how likely each state is at the start, and <code>move[2, 2] ~ dirichlet(2)</code> above it holds the chances of going from one to another, a row for each state you leave. Add a column at the end to start afresh in each group. Keep the levels in order, as in <code>m[2] ~ ordered(normal(0, 5))</code>, so that chains agree on which state is which.</p>
+<pre tabindex="0"><code>share = mean(in_state(y, <i class="n">2</i>))</code></pre>
+<p>How likely each row was to be in that state, given every row. It is worked out after each draw, so only quantities you compute with <code>=</code> can use it.</p>
+<pre tabindex="0"><code>b[<i class="n">12</i>] <i class="k">~</i> <i class="k">horseshoe</i>(<i class="n">0.5</i>, <i class="n">2</i>)</code></pre>
+<p>For many effects of which few matter. Most are pulled close to zero and the rest are left alone. The first number is how close to zero most of them sit, and the second how large the real ones can be. Put the columns on one scale, and set the target acceptance to 0.99.</p>
+<pre tabindex="0"><code>b[<i class="n">12</i>] <i class="k">~</i> <i class="k">r2d2</i>(<i class="n">0.5</i>, <i class="n">4</i>, noise)</code></pre>
+<p>Starts from how much of the outcome the columns explain together: here about half, held as firmly as 4 earlier observations would. The effects then share that out.</p>
+<h2 id="matrices">Matrices <a class="here" href="#matrices" aria-label="Link to Matrices">#</a></h2>
+<pre tabindex="0"><code>b[<i class="n">3</i>] <i class="k">~</i> <i class="k">normal</i>(<i class="n">0</i>, <i class="n">1</i>)</code></pre>
+<p>A vector of 3. <code>B[school, 2]</code> and <code>B[3, 2]</code> are matrices. <code>b[2]</code>, <code>B[school, 1]</code> and <code>B[1]</code> pick entries and rows, counting from 1.</p>
+<pre tabindex="0"><code>X = [<i class="n">1</i>, price, ads]</code></pre>
+<p>Columns side by side make a matrix, and <code>X @ b</code> multiplies. <code>[1, 2]</code> is a vector and <code>[[1, 2], [3, 4]]</code> a matrix, row by row. Also <code>transpose inverse solve cholesky logdet diag diagonal identity softmax</code>.</p>
+<pre tabindex="0"><code>[y1, y2] <i class="k">~</i> <i class="k">multi_normal</i>(X @ B, S)</code></pre>
+<p>Several columns, each row one draw. Also <code>multi_student_t(df, mean, S)</code>, <code>multinomial(p)</code> and <code>dirichlet(a)</code>. A covariance can be written out, or built as <code>diag(s) @ C @ diag(s)</code> with <code>C[2, 2] ~ lkj(2)</code>. <code>wishart</code> and <code>inv_wishart</code> work as priors too.</p>
+<h2 id="smooth-curves">Smooth curves <a class="here" href="#smooth-curves" aria-label="Link to Smooth curves">#</a></h2>
+<pre tabindex="0"><code>f[week] <i class="k">~</i> <i class="k">fast_gp</i>(sd, length)</code></pre>
+<p>A smooth curve along a numeric column, centred on zero. This is an approximation that suits lengths between a tenth and two thirds of half the column's range.</p>
+<pre tabindex="0"><code>f[week] <i class="k">~</i> <i class="k">gp</i>(exp_quad(sd, length))</code></pre>
+<p>The full Gaussian process, for up to 100 different values. Kernels add and multiply: <code>exp_quad matern32 matern52 periodic linear white</code>. With normal noise, <code>y ~ multi_normal(m, kernel(week, exp_quad(sd, length) + white(noise)))</code> is much faster.</p>
+<h2 id="every-distribution">Every distribution <a class="here" href="#every-distribution" aria-label="Link to Every distribution">#</a></h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Write</th><th scope="col">For</th></tr></thead><tbody>
+<tr><th scope="row"><code>normal(mean, sd)</code></th><td>a bell curve</td></tr>
+<tr><th scope="row"><code>half_normal(sd)</code></th><td>zero or more, for spreads</td></tr>
+<tr><th scope="row"><code>student_t(df, center, scale)</code></th><td>a bell curve that allows outliers</td></tr>
+<tr><th scope="row"><code>lognormal(log_mean, log_sd)</code></th><td>above zero, with a long tail</td></tr>
+<tr><th scope="row"><code>exponential(rate)</code></th><td>above zero, most often small</td></tr>
+<tr><th scope="row"><code>gamma(shape, rate)</code></th><td>above zero</td></tr>
+<tr><th scope="row"><code>beta(a, b)</code></th><td>a share between 0 and 1</td></tr>
+<tr><th scope="row"><code>uniform(low, high)</code></th><td>anywhere between two numbers</td></tr>
+<tr><th scope="row"><code>bernoulli(chance)</code></th><td>yes or no, from a chance</td></tr>
+<tr><th scope="row"><code>bernoulli_logit(log_odds)</code></th><td>yes or no, from log odds</td></tr>
+<tr><th scope="row"><code>poisson(rate)</code></th><td>a count</td></tr>
+<tr><th scope="row"><code>poisson_log(log_rate)</code></th><td>a count, from a log rate</td></tr>
+<tr><th scope="row"><code>neg_binomial(mean, shape)</code></th><td>a count with extra spread</td></tr>
+<tr><th scope="row"><code>binomial(trials, chance)</code></th><td>successes out of a number of tries</td></tr>
+<tr><th scope="row"><code>binomial_logit(trials, log_odds)</code></th><td>successes, from log odds</td></tr>
+<tr><th scope="row"><code>categorical(weights)</code></th><td>one of several choices</td></tr>
+<tr><th scope="row"><code>ordered_logistic(center, cuts)</code></th><td>a rating from 1 up</td></tr>
+<tr><th scope="row"><code>uniform_int(low, high)</code></th><td>any whole number between two</td></tr>
+<tr><th scope="row"><code>cauchy(center, scale)</code></th><td>a bell curve with very long tails</td></tr>
+<tr><th scope="row"><code>half_cauchy(scale)</code></th><td>zero or more, with a long tail</td></tr>
+<tr><th scope="row"><code>laplace(center, scale)</code></th><td>a sharp peak at the centre</td></tr>
+<tr><th scope="row"><code>logistic(center, scale)</code></th><td>a bell curve with longer tails</td></tr>
+<tr><th scope="row"><code>inv_gamma(shape, scale)</code></th><td>above zero, for variances</td></tr>
+<tr><th scope="row"><code>weibull(shape, scale)</code></th><td>a time until something happens</td></tr>
+<tr><th scope="row"><code>mixture(weights, dist(...), dist(...))</code></th><td>rows from several distributions</td></tr>
+<tr><th scope="row"><code>hidden_markov(start, move, dist(...), dist(...))</code></th><td>rows from a state that comes and goes</td></tr>
+<tr><th scope="row"><code>censored(dist(...), low, high)</code></th><td>readings that stop at a limit</td></tr>
+<tr><th scope="row"><code>truncated(dist(...), low, high)</code></th><td>nothing outside the limits</td></tr>
+<tr><th scope="row"><code>ordered(dist(...))</code></th><td>a vector that only goes up</td></tr>
+<tr><th scope="row"><code>point(value)</code></th><td>exactly one value, in a mixture</td></tr>
+<tr><th scope="row"><code>multi_normal(means, covariance)</code></th><td>several that vary together</td></tr>
+<tr><th scope="row"><code>multi_student_t(df, means, covariance)</code></th><td>several together, with outliers</td></tr>
+<tr><th scope="row"><code>dirichlet(weights)</code></th><td>shares that add up to 1</td></tr>
+<tr><th scope="row"><code>multinomial(shares)</code></th><td>counts over several choices</td></tr>
+<tr><th scope="row"><code>lkj(shape)</code></th><td>a correlation matrix</td></tr>
+<tr><th scope="row"><code>wishart(df, scale)</code></th><td>an inverse covariance</td></tr>
+<tr><th scope="row"><code>inv_wishart(df, scale)</code></th><td>a covariance</td></tr>
+<tr><th scope="row"><code>fast_gp(sd, length)</code></th><td>a smooth curve, quickly</td></tr>
+<tr><th scope="row"><code>gp(kernel)</code></th><td>a smooth curve, exactly</td></tr>
+<tr><th scope="row"><code>random_walk(sd)</code></th><td>a level that drifts</td></tr>
+<tr><th scope="row"><code>ar(rho, sd)</code></th><td>a level that is pulled back</td></tr>
+<tr><th scope="row"><code>horseshoe(scale, slab)</code></th><td>many effects, most of them near zero</td></tr>
+<tr><th scope="row"><code>r2d2(share, certainty, sd)</code></th><td>many effects that share what is explained</td></tr>
+<tr><th scope="row"><code>guided(dist(...), outcome ~ dist(...))</code></th><td>group effects from their peak</td></tr>
+<tr><th scope="row"><code>integrated(normal(...), outcome ~ normal(...))</code></th><td>group effects worked out, not sampled</td></tr>
+</tbody></table></div>
+<p>The ends of <code>uniform</code> and <code>uniform_int</code> are numbers or data, not parameters.</p>
+<h2 id="every-function">Every function <a class="here" href="#every-function" aria-label="Link to Every function">#</a></h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Write</th><th scope="col">For</th></tr></thead><tbody>
+<tr><th scope="row"><code>standardize(x)</code></th><td>centred, in units of its sd</td></tr>
+<tr><th scope="row"><code>exp(x)</code></th><td></td></tr>
+<tr><th scope="row"><code>log(x)</code></th><td></td></tr>
+<tr><th scope="row"><code>sqrt(x)</code></th><td></td></tr>
+<tr><th scope="row"><code>square(x)</code></th><td></td></tr>
+<tr><th scope="row"><code>abs(x)</code></th><td></td></tr>
+<tr><th scope="row"><code>logistic(x)</code></th><td>log odds to a chance</td></tr>
+<tr><th scope="row"><code>log1p(x)</code></th><td>log(1 + x)</td></tr>
+<tr><th scope="row"><code>tanh(x)</code></th><td></td></tr>
+<tr><th scope="row"><code>sin(x)</code></th><td></td></tr>
+<tr><th scope="row"><code>cos(x)</code></th><td></td></tr>
+<tr><th scope="row"><code>lgamma(x)</code></th><td></td></tr>
+<tr><th scope="row"><code>sum(x, group)</code></th><td>one total, or one for each group</td></tr>
+<tr><th scope="row"><code>mean(x, group)</code></th><td>one average, or one for each group</td></tr>
+<tr><th scope="row"><code>sd(x, group)</code></th><td>how spread out, overall or in each group</td></tr>
+<tr><th scope="row"><code>min(x, group)</code></th><td>the smallest, overall or in each group</td></tr>
+<tr><th scope="row"><code>max(x, group)</code></th><td>the largest, overall or in each group</td></tr>
+<tr><th scope="row"><code>quantile(x, share, group)</code></th><td>the value that this share lies below</td></tr>
+<tr><th scope="row"><code>adstock(x, rate, group)</code></th><td>effects that carry over from row to row, within each group if one is named</td></tr>
+<tr><th scope="row"><code>lag(x, first)</code></th><td>the row before</td></tr>
+<tr><th scope="row"><code>cumsum(x)</code></th><td>a running total</td></tr>
+<tr><th scope="row"><code>in_state(y, number)</code></th><td>how likely each row was in that hidden state</td></tr>
+<tr><th scope="row"><code>if(test, yes, no)</code></th><td>one value or the other</td></tr>
+<tr><th scope="row"><code>do(name = value, expression)</code></th><td>what would follow from setting it</td></tr>
+<tr><th scope="row"><code>scan(step, start, x)</code></th><td>go from row to row</td></tr>
+<tr><th scope="row"><code>ode(slope, start, time)</code></th><td>a differential equation</td></tr>
+<tr><th scope="row"><code>log_density(x)</code></th><td>a likelihood of your own</td></tr>
+<tr><th scope="row"><code>softmax(x)</code></th><td>a vector to shares</td></tr>
+<tr><th scope="row"><code>transpose(A)</code></th><td></td></tr>
+<tr><th scope="row"><code>inverse(A)</code></th><td></td></tr>
+<tr><th scope="row"><code>solve(A, b)</code></th><td></td></tr>
+<tr><th scope="row"><code>cholesky(A)</code></th><td></td></tr>
+<tr><th scope="row"><code>logdet(A)</code></th><td></td></tr>
+<tr><th scope="row"><code>diag(x)</code></th><td>a vector to a diagonal matrix</td></tr>
+<tr><th scope="row"><code>diagonal(A)</code></th><td></td></tr>
+<tr><th scope="row"><code>identity(n)</code></th><td></td></tr>
+<tr><th scope="row"><code>kernel(x, exp_quad(sd, length))</code></th><td>a covariance along a column</td></tr>
+<tr><th scope="row"><code>exp_quad(sd, length)</code></th><td>a kernel for smooth curves</td></tr>
+<tr><th scope="row"><code>matern32(sd, length)</code></th><td>a kernel for rough curves</td></tr>
+<tr><th scope="row"><code>matern52(sd, length)</code></th><td>a kernel in between</td></tr>
+<tr><th scope="row"><code>periodic(sd, length, period)</code></th><td>a kernel that repeats</td></tr>
+<tr><th scope="row"><code>linear(sd)</code></th><td>a kernel for straight lines</td></tr>
+<tr><th scope="row"><code>white(sd)</code></th><td>a kernel for noise</td></tr>
+</tbody></table></div>
+<h2 id="limits">Limits <a class="here" href="#limits" aria-label="Link to Limits">#</a></h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">What</th><th scope="col">At most</th></tr></thead><tbody>
+<tr><th scope="row">Rows in a table</th><td>200,000</td></tr>
+<tr><th scope="row">Columns in a table</th><td>200</td></tr>
+<tr><th scope="row">Continuous parameters</th><td>500</td></tr>
+<tr><th scope="row">Discrete values that are sampled</th><td>500</td></tr>
+<tr><th scope="row">Different values in a grouping column</th><td>500</td></tr>
+<tr><th scope="row">Different values for an exact <code>gp</code></th><td>100</td></tr>
+<tr><th scope="row">Columns in one <code>multi_normal</code></th><td>10</td></tr>
+<tr><th scope="row">Length of a model</th><td>20,000 characters</td></tr>
+</tbody></table></div>
+<p>A model that goes past one of them is refused with the reason. It is never cut short.</p>
+<p class="ends"><a class="go" href="../cleaning/">Next: Cleaning data</a></p>
+      </article>
+      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Draw is an independent project written in <a href="https://blood-lang.org">Blood</a>.</p></footer>
+    </main>
+  </div>
+</body>
+</html>

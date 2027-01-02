@@ -77,7 +77,7 @@ let fit = ppl.fit(model, csv, ppl.Options {})?
 std.sys.Stdio.write_out(fit.table())?
 ```
 
-[How to add it](belief-portfolio/ppl/README.md) · [Guide](belief-portfolio/ppl/docs/guide.md) · [Language reference](belief-portfolio/ppl/docs/language.md) · [API reference](belief-portfolio/ppl/docs/api.md)
+[How to add it](https://redam94.github.io/blood-draw/docs/) · [Guide](https://redam94.github.io/blood-draw/docs/guide/) · [Language reference](https://redam94.github.io/blood-draw/docs/language/) · [API reference](https://redam94.github.io/blood-draw/docs/api/)
 
 ## Build it yourself
 
@@ -109,6 +109,10 @@ cd tests && npm install && npm test     # the pages, in three browsers
 | [`belief-portfolio/tests`](belief-portfolio/tests) | Browser tests |
 
 The [technical notes](belief-portfolio/README.md) go through the design, the settings, how each check works and the papers behind them. The folder keeps the name of the project this grew out of.
+
+## Licence
+
+Blood Draw is free to use, change and sell under the [MIT licence](LICENSE). The typeface has a licence of its own, below.
 
 ## Credits
 
