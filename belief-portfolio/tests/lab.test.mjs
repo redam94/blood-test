@@ -1262,8 +1262,8 @@ for (const name of (process.env.BROWSERS ?? "chrome,firefox,webkit").split(","))
             await page.waitForFunction(() => document.querySelector(".pages [aria-current]"));
             assert.deepEqual(await page.locator(".pages a").allInnerTexts(), places.map(p => p[0]));
             assert.equal(await text(page, ".pages [aria-current=page]"), to);
-            assert.match(await page.title(), /Blood Lab/);
-            assert.match(await page.locator(".brand").evaluate(e => e.textContent), /^Blood Lab$/);
+            assert.match(await page.title(), /Blood Draw/);
+            assert.match(await page.locator(".brand").evaluate(e => e.textContent), /^Blood Draw$/);
             await page.goto(site.url + places.find(p => p[0] === from)[1]);
           }
         }
@@ -1276,6 +1276,8 @@ for (const name of (process.env.BROWSERS ?? "chrome,firefox,webkit").split(","))
           await page.goto(site.url + path);
           for (const href of await page.locator("link[rel=icon], link[rel=apple-touch-icon]").evaluateAll(all => all.map(e => e.href))) assert.equal((await page.request.get(href)).status(), 200, href);
           const said = name => page.locator(`meta[property="${name}"]`).getAttribute("content");
+          assert.equal(await said("og:site_name"), "Blood Draw");
+          assert.match(await said("og:image:alt"), /^Blood Draw\./);
           assert.ok((await said("og:url")).endsWith("/blood-lab/" + path));
           const picture = (await said("og:image")).split("/blood-lab/")[1];
           const size = await page.evaluate(src => new Promise(done => { const i = new Image(); i.onload = () => done([i.naturalWidth, i.naturalHeight]); i.onerror = () => done(null); i.src = src; }), site.url + picture);

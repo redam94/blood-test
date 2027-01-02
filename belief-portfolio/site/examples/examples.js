@@ -181,7 +181,7 @@ function follow() {
   $("#over").hidden = false;
   const first = at < 0;
   open(n);
-  document.title = `${$("#name").textContent} | Blood Lab`;
+  document.title = `${$("#name").textContent} | Blood Draw`;
   if (!first) {
     scrollTo(0, 0);
     $("#example").focus({ preventScroll: true });

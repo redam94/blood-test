@@ -1,4 +1,4 @@
-# Blood Lab
+# Blood Draw
 
 **Bayesian models in your browser.** Write a model in a few lines, bring a CSV, and get answers that come with a range. There is nothing to install, and your data never leaves your machine.
 
@@ -6,7 +6,7 @@
 
 ![A media mix model in the lab: the code on the left, and the graph of how its parts depend on each other on the right](docs/images/model.png)
 
-Blood Lab is a probabilistic programming language with a workspace around it. The language, the automatic differentiation, the samplers, the checks and the charts are written in [Blood](https://blood-lang.org) and compiled to WebAssembly. A thin layer of JavaScript passes input along and runs one web worker for each chain.
+Blood Draw is a probabilistic programming language with a workspace around it. The language, the automatic differentiation, the samplers, the checks and the charts are written in [Blood](https://blood-lang.org) and compiled to WebAssembly. A thin layer of JavaScript passes input along and runs one web worker for each chain.
 
 ## What a model looks like
 
@@ -100,4 +100,4 @@ The [technical notes](belief-portfolio/README.md) go through the design, the set
 
 ## Credits
 
-Made by [Matthew Reda](https://redam94.github.io/). Blood Lab is written in Blood, and is not made by the people who make Blood. The typeface is OpenMono, under the [SIL Open Font License](belief-portfolio/site/fonts/OpenMono-OFL.txt).
+Made by [Matthew Reda](https://redam94.github.io/). Blood Draw is an independent project written in [Blood](https://blood-lang.org). The typeface is OpenMono, under the [SIL Open Font License](belief-portfolio/site/fonts/OpenMono-OFL.txt).

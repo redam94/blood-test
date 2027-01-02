@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Your first Bayesian model | Blood Lab</title>
+  <title>Your first Bayesian model | Blood Draw</title>
   <meta name="description" content="Explore how ad spending relates to sales at six cafés. Fit a Bayesian model in your browser, change an assumption and see how your estimates change.">
   <meta name="theme-color" content="#0a0a0a">
   <link rel="icon" href="favicon.png" sizes="48x48">
@@ -11,14 +11,14 @@
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="canonical" href="https://redam94.github.io/blood-lab/">
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="Blood Lab">
-  <meta property="og:title" content="Your first Bayesian model | Blood Lab">
+  <meta property="og:site_name" content="Blood Draw">
+  <meta property="og:title" content="Your first Bayesian model | Blood Draw">
   <meta property="og:description" content="Explore how ad spending relates to sales at six cafés. Fit a Bayesian model in your browser, change an assumption and see how your estimates change.">
   <meta property="og:url" content="https://redam94.github.io/blood-lab/">
   <meta property="og:image" content="https://redam94.github.io/blood-lab/social.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Blood Lab. Bayesian models in your browser. Beside the words, a hill of dots made by a fitted model.">
+  <meta property="og:image:alt" content="Blood Draw. Bayesian models in your browser. Beside the words, a hill of dots made by a fitted model.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="tour.css">
@@ -29,7 +29,7 @@
   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="rough" color-interpolation-filters="sRGB" x="-5%" y="-20%" width="110%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.09 0.2" numOctaves="2" seed="7"/><feDisplacementMap in="SourceGraphic" scale="3.5" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
   <a class="skip" href="#top">Skip to the tutorial</a>
   <header class="top">
-    <a class="brand" href="./"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M22 3H42Q44 3 44 5V7.5Q44 9.5 42 9.5H22Q20 9.5 20 7.5V5Q20 3 22 3Z"/><path fill-rule="evenodd" d="M24.5 9L23.8 22L22.7 25L21.5 28L20.5 31L19.4 34L18.2 37L17.1 40L15.8 43L14.5 46L12.9 49L11.1 52L8.8 55Q6.8 61 12.8 61H51.2Q57.2 61 55.2 55L55.2 55L52.9 52L51.1 49L49.5 46L48.2 43L46.9 40L45.8 37L44.6 34L43.5 31L42.5 28L41.3 25L40.2 22L39.5 9ZM29 10L29 21L28 24L26.9 27L25.8 30L24.7 33L23.6 36L22.5 39L21.3 42L19.9 45L18.5 48L17.1 50.5L18.6 49.4L20.1 48.2L21.6 46.7L23.1 44.9L24.6 42.9L26.1 40.8L27.6 38.9L29.1 37.3L30.6 36.3L32.1 36L33.6 36.4L35.1 37.5L36.6 39.1L38.1 41L39.6 43.1L41.1 45.1L42.6 46.9L44.1 48.4L45.6 49.6L46.9 50.5L45.5 48L44.1 45L42.7 42L41.5 39L40.4 36L39.3 33L38.2 30L37.1 27L36 24L35 21L35 10Z"/></svg>Blood Lab</a>
+    <a class="brand" href="./"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M22 3H42Q44 3 44 5V7.5Q44 9.5 42 9.5H22Q20 9.5 20 7.5V5Q20 3 22 3Z"/><path fill-rule="evenodd" d="M24.5 9L23.8 22L22.7 25L21.5 28L20.5 31L19.4 34L18.2 37L17.1 40L15.8 43L14.5 46L12.9 49L11.1 52L8.8 55Q6.8 61 12.8 61H51.2Q57.2 61 55.2 55L55.2 55L52.9 52L51.1 49L49.5 46L48.2 43L46.9 40L45.8 37L44.6 34L43.5 31L42.5 28L41.3 25L40.2 22L39.5 9ZM29 10L29 21L28 24L26.9 27L25.8 30L24.7 33L23.6 36L22.5 39L21.3 42L19.9 45L18.5 48L17.1 50.5L18.6 49.4L20.1 48.2L21.6 46.7L23.1 44.9L24.6 42.9L26.1 40.8L27.6 38.9L29.1 37.3L30.6 36.3L32.1 36L33.6 36.4L35.1 37.5L36.6 39.1L38.1 41L39.6 43.1L41.1 45.1L42.6 46.9L44.1 48.4L45.6 49.6L46.9 50.5L45.5 48L44.1 45L42.7 42L41.5 39L40.4 36L39.3 33L38.2 30L37.1 27L36 24L35 21L35 10Z"/></svg>Blood Draw</a>
     <nav class="pages" aria-label="Pages">
       <a href="./" aria-current="page">Tutorial</a>
       <a href="examples/">Examples</a>
@@ -37,12 +37,12 @@
       <a href="lab/">Lab</a>
     </nav>
   </header>
-  <p id="broken" role="alert" hidden>Blood Lab couldn’t load the models. Try reloading the page or opening it in a recent version of Chrome, Edge, Firefox or Safari.</p>
+  <p id="broken" role="alert" hidden>Blood Draw couldn’t load the models. Try reloading the page or opening it in a recent version of Chrome, Edge, Firefox or Safari.</p>
   <div class="page">
     <nav aria-label="On this page">
       <ol>
         <li><a href="#top">Café sales</a></li>
-        <li><a href="#why">About Blood Lab</a></li>
+        <li><a href="#why">About Blood Draw</a></li>
         <li><a href="#one">Priors</a></li>
         <li><a href="#groups">Comparing cafés</a></li>
         <li><a href="#ask">What if?</a></li>
@@ -57,7 +57,7 @@
         <div class="hero">
           <h1>Your first <mark>Bayesian model</mark></h1>
           <p class="lede">Do cafés sell more coffee in weeks when they spend more on ads? Let’s look at simulated sales from six cafés. We’ve recorded ad spending in hundreds of dollars, so <code>ads = 3</code> means $300.</p>
-          <p class="note">(Blood Lab takes its name from <a href="https://blood-lang.org">Blood</a>, the programming language it’s written in. No needles involved.)</p>
+          <p class="note">(Blood Draw is written in the programming language <a href="https://blood-lang.org">Blood</a>. A <dfn>draw</dfn> is one sample from a distribution. No needles involved.)</p>
           <p><strong>Try one edit.</strong> On the <code>per_ad</code> line, change <code>5</code> to <code>0.5</code>. Watch the average for <code>per_ad</code> in the table as your browser fits the model again.</p>
           <div class="art drift" aria-hidden="true"><canvas id="grains"></canvas></div>
         </div>
@@ -75,17 +75,17 @@
       </section>
 
       <section id="why">
-        <h2>About Blood Lab</h2>
+        <h2>About Blood Draw</h2>
         <dl class="why">
           <div><dt><i class="icon" style="--at:0"></i>How do I run it?</dt><dd>The page loads everything it needs (<span id="size">a few megabytes</span>). You can edit any of the models here without installing anything or creating an account.</dd></div>
           <div><dt><i class="icon" style="--at:1"></i>Where do my files go?</dt><dd>Your files and models stay in your browser. You can open a CSV in the lab without uploading it to a server.</dd></div>
           <div><dt><i class="icon" style="--at:2"></i>How do I read the code?</dt><dd>Read <code>~</code> as “comes from”. The last line says that sales follow a bell curve centred on the prediction for that week. The value of <code>noise</code> tells you how wide that curve is.</dd></div>
-          <div><dt><i class="icon" style="--at:3"></i>What does 94% mean?</dt><dd>When Blood Lab fits a model, it samples thousands of plausible values for each unknown. Each sample is called a <dfn>draw</dfn>. The table shows the middle 94% of those values. The red band on the graph shows a different range, for individual weeks of sales.</dd></div>
+          <div><dt><i class="icon" style="--at:3"></i>What does 94% mean?</dt><dd>Each draw gives you one possible value for each unknown. The table shows the middle 94% of those values, leaving out the lowest and highest 3%. The red band on the graph shows the range of sales you might see in individual weeks.</dd></div>
           <div><dt><i class="icon" style="--at:4"></i>Can I trust the fit?</dt><dd>Check the message above the results. A warning means the estimates may be unreliable. Even when the checks pass, it’s worth asking whether the assumptions make sense. <a href="#fail">See what a warning looks like</a>.</dd></div>
           <div><dt><i class="icon" style="--at:5"></i>What makes it Bayesian?</dt><dd>You start by describing which values seem plausible before you see the data. Fitting the model updates that picture using the observations. In the next example you can see both curves on the same graph.</dd></div>
         </dl>
         <h3>How much data can I use?</h3>
-        <p>Blood Lab supports up to 200,000 rows, 500 continuous parameters and 500 discrete values. For larger models, GPU support or use in a larger program, consider Stan, PyMC or NumPyro. Blood Lab is still new, so check important results with another tool.</p>
+        <p>Blood Draw supports up to 200,000 rows, 500 continuous parameters and 500 discrete values. For larger models, GPU support or use in a larger program, consider Stan, PyMC or NumPyro. Blood Draw is still new, so check important results with another tool.</p>
       </section>
 
       <section id="one" class="wide">
@@ -175,10 +175,10 @@
       <section id="how" class="dark">
         <div class="inner">
           <h2>How it works</h2>
-          <p>How does Blood Lab get from a few lines of code to those 4,000 draws in the results? Let’s follow the model that gave each café its own baseline.</p>
+          <p>How does Blood Draw get from a few lines of code to those 4,000 draws in the results? Let’s follow the model that gave each café its own baseline.</p>
           <ol class="stages">
             <li><h3>Reading the model</h3><p>Find <code>sales</code> in the graph and follow the arrows back. Which quantities do you need to know to predict sales for one week? Rounded boxes represent random variables. A frame groups the parts that repeat for each café or each row of data.</p><div id="drawn" class="drawn" role="img" aria-label="The model with six cafes as a graph: the priors lead to a level for each shop, and those lead to sales in each row"></div></li>
-            <li><h3>Finding the slope</h3><p>Imagine nudging the estimate for Harbor up a little. Would that make the model fit better or worse? Blood Lab first calculates how well a set of values fits the data and the priors. Then it works backwards through the graph to find how sensitive that calculation is to each value. This is called <dfn>automatic differentiation</dfn>.</p>
+            <li><h3>Finding the slope</h3><p>Imagine nudging the estimate for Harbor up a little. Would that make the model fit better or worse? Blood Draw first calculates how well a set of values fits the data and the priors. Then it works backwards through the graph to find how sensitive that calculation is to each value. This is called <dfn>automatic differentiation</dfn>.</p>
               <div class="controls"><button type="button" id="pass">Run the graph both ways</button><span id="pass-now"></span></div></li>
             <li><h3>Drawing samples</h3><p>Here’s a simpler model with just two unknowns, so we can plot them together. Picture a bowl with the most plausible values at the bottom. Give a ball a push and it rolls along the slope. The No-U-Turn Sampler (<a href="https://arxiv.org/abs/1111.4246">Hoffman and Gelman, 2014</a>) follows a path like this until it starts to double back. It picks one point along the path as a draw, then starts again from there.</p>
               <div class="bowl">
@@ -189,7 +189,7 @@
               </div>
               <div class="controls"><button type="button" data-turn="0">Run it again</button><button type="button" data-turn="1" id="tilt">See it from above</button><span id="kept"></span></div>
               <p class="note">Choose “See it from above”. Each dot represents one draw. If about a quarter of the dots land in a region, the model gives that region roughly a 25% probability.</p></li>
-            <li><h3>Comparing four runs</h3><p>A sequence of draws is called a <dfn>chain</dfn>. Blood Lab runs four chains independently and compares them using a statistic called R-hat. When the chains agree, R-hat should be close to 1. Select “Two peaks” and watch the lines split into two groups. Each group gets stuck near a different peak, and R-hat climbs.</p>
+            <li><h3>Comparing four runs</h3><p>A sequence of draws is called a <dfn>chain</dfn>. Blood Draw runs four chains independently and compares them using a statistic called R-hat. When the chains agree, R-hat should be close to 1. Select “Two peaks” and watch the lines split into two groups. Each group gets stuck near a different peak, and R-hat climbs.</p>
               <figure class="meet">
                 <svg viewBox="0 0 600 300" preserveAspectRatio="none" role="img" aria-label="Where each of four chains is, step by step"><rect width="171.4" height="300" class="practice"/><path id="trace0" class="c0"/><path id="trace1" class="c1"/><path id="trace2" class="c2"/><path id="trace3" class="c3"/></svg>
                 <div class="over" aria-hidden="true"><span>warm-up</span><span>draws that are kept</span></div>
@@ -200,7 +200,7 @@
           <h3>How it runs in your browser</h3>
           <p>The code that reads your model, samples from it and plots the results is written in <a href="https://blood-lang.org">Blood</a>. It compiles to WebAssembly, which your browser can run directly. JavaScript passes along your edits and runs each chain in its own worker.</p>
           <p class="ends"><a class="go" href="inside/">Look inside the engine</a></p>
-          <p class="note">See why a sampler can struggle in narrow spaces and how Blood Lab’s WALNUTS sampler takes smaller steps to get through them.</p>
+          <p class="note">See why a sampler can struggle in narrow spaces and how Blood Draw’s WALNUTS sampler takes smaller steps to get through them.</p>
         </div>
       </section>
 
@@ -217,7 +217,7 @@
         <p class="ends"><a class="go" href="lab/">Open the lab</a> <a class="back" href="examples/">See the worked examples</a></p>
         <div class="art dunes" aria-hidden="true"></div>
       </section>
-      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Lab is an independent project written in <a href="https://blood-lang.org">Blood</a>.</p></footer>
+      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Draw is an independent project written in <a href="https://blood-lang.org">Blood</a>.</p></footer>
     </main>
   </div>
 </body>

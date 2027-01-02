@@ -1,4 +1,4 @@
-# Blood Lab
+# Blood Draw
 
 A probabilistic programming language that runs in a browser. Write a model in a few lines, and it is fitted on the visitor's own machine, with nothing to install and no data sent anywhere. It is written in [Blood](https://blood-lang.org) and compiled to WebAssembly.
 
