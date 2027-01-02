@@ -1,0 +1,151 @@
+<!doctype html>
+<!-- Written by docs-site.mjs from ppl/README.md. Change that file, not this one. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Build with Blood Draw | Blood Draw</title>
+  <meta name="description" content="Use the Blood Draw language in a program of your own. How to install the package, a first model, and what is in it.">
+  <meta name="theme-color" content="#0a0a0a">
+  <link rel="icon" href="../favicon.png" sizes="48x48">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="../apple-touch-icon.png">
+  <link rel="canonical" href="https://redam94.github.io/blood-draw/docs/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood Draw">
+  <meta property="og:title" content="Build with Blood Draw">
+  <meta property="og:description" content="Use the Blood Draw language in a program of your own. How to install the package, a first model, and what is in it.">
+  <meta property="og:url" content="https://redam94.github.io/blood-draw/docs/">
+  <meta property="og:image" content="https://redam94.github.io/blood-draw/social.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Blood Draw. Bayesian models in your browser. Beside the words, a hill of dots made by a fitted model.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="../theme.css">
+  <link rel="stylesheet" href="../tour.css">
+  <link rel="stylesheet" href="../docs/docs.css">
+  <script type="module" src="../docs/docs.js"></script>
+</head>
+<body>
+  <a class="skip" href="#doc">Skip to the text</a>
+  <header class="top">
+    <a class="brand" href="../"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M22 3H42Q44 3 44 5V7.5Q44 9.5 42 9.5H22Q20 9.5 20 7.5V5Q20 3 22 3Z"/><path fill-rule="evenodd" d="M24.5 9L23.8 22L22.7 25L21.5 28L20.5 31L19.4 34L18.2 37L17.1 40L15.8 43L14.5 46L12.9 49L11.1 52L8.8 55Q6.8 61 12.8 61H51.2Q57.2 61 55.2 55L55.2 55L52.9 52L51.1 49L49.5 46L48.2 43L46.9 40L45.8 37L44.6 34L43.5 31L42.5 28L41.3 25L40.2 22L39.5 9ZM29 10L29 21L28 24L26.9 27L25.8 30L24.7 33L23.6 36L22.5 39L21.3 42L19.9 45L18.5 48L17.1 50.5L18.6 49.4L20.1 48.2L21.6 46.7L23.1 44.9L24.6 42.9L26.1 40.8L27.6 38.9L29.1 37.3L30.6 36.3L32.1 36L33.6 36.4L35.1 37.5L36.6 39.1L38.1 41L39.6 43.1L41.1 45.1L42.6 46.9L44.1 48.4L45.6 49.6L46.9 50.5L45.5 48L44.1 45L42.7 42L41.5 39L40.4 36L39.3 33L38.2 30L37.1 27L36 24L35 21L35 10Z"/></svg>Blood Draw</a>
+    <nav class="pages" aria-label="Pages">
+      <a href="../">Tutorial</a>
+      <a href="../examples/">Examples</a>
+      <a href="../inside/">Engine</a>
+      <a href="./" aria-current="page">Docs</a>
+      <a href="../lab/">Lab</a>
+    </nav>
+  </header>
+  <div class="page">
+    <nav aria-label="Documents"><ul>
+      <li><a href="./" aria-current="page">Get started</a>
+        <ul>
+          <li><a href="#install">Install</a></li>
+          <li><a href="#what-is-in-it">What is in it</a></li>
+          <li><a href="#documents">Documents</a></li>
+          <li><a href="#options">Options</a></li>
+          <li><a href="#good-to-know">Good to know</a></li>
+          <li><a href="#work-on-it">Work on it</a></li>
+        </ul>
+      </li>
+      <li><a href="guide/">Guide</a></li>
+      <li><a href="language/">Language</a></li>
+      <li><a href="cleaning/">Cleaning data</a></li>
+      <li><a href="api/">API reference</a></li>
+    </ul></nav>
+    <main id="doc" tabindex="-1">
+      <article>
+<h1>Build with Blood Draw</h1>
+<p>A probabilistic programming language for Blood. Write a model as text, hand it a table, and get back what the data say about every unknown, with ranges and with a warning when the answer can't be trusted.</p>
+<p>It is the engine behind <a href="https://redam94.github.io/blood-draw/">Blood Draw</a>, and it has no dependencies and asks for no permissions: no files, no network, no clock.</p>
+<pre tabindex="0"><code><i class="c">/// How much did coaching raise test scores at each of eight schools? The data are real (Rubin 1981).</i>
+<i class="k">namespace</i> examples.schools
+
+<i class="k">const</i> MODEL: str = <i class="s">r#&quot;
+mu ~ normal(0, 5)
+tau ~ half_cauchy(5)
+theta[school] ~ normal(mu, tau) noncentered
+effect ~ normal(theta[school], error)
+&quot;#</i>
+
+<i class="k">const</i> DATA: str = <i class="s">r#&quot;school,effect,error
+A,28,15
+B,8,10
+C,-3,16
+D,7,11
+E,-1,9
+F,1,11
+G,18,10
+H,12,18
+&quot;#</i>
+
+<i class="k">pub</i> <i class="k">fn</i> main() <i class="k">fails</i> { std.sys.IoError, std.Malformed, <a href="api/#pplbad">ppl.Bad</a> } {
+    <i class="k">provide</i> { std.sys.Host } {
+        <i class="k">let</i> fit = <a href="api/#pplfit">ppl.fit</a>(MODEL, DATA, <a href="api/#pploptions">ppl.Options</a> {})?
+        std.sys.Stdio.write_out(fit.table())?
+        <i class="k">for</i> w <i class="k">in</i> fit.warnings() { std.sys.Stdio.write_out(<i class="s">&quot;Careful: $w\n&quot;</i>)? }
+    }
+}</code></pre>
+<pre tabindex="0"><code>quantity   mean     sd      3%     97%  R-hat  effective
+mu        4.434  3.396  -2.086  10.760  1.001       2536
+tau       3.630  3.283   0.151  11.201  1.000       1314
+theta[A]  6.290  5.726  -2.725  19.121  1.000       3045
+theta[B]  5.018  4.799  -4.018  14.189  1.000       3459
+theta[C]  3.858  5.390  -7.819  13.310  1.001       3275
+theta[D]  4.803  4.805  -4.161  13.937  1.001       2827
+theta[E]  3.641  4.730  -6.375  11.827  1.000       3366
+theta[F]  4.191  4.867  -5.875  12.978  1.001       3124
+theta[G]  6.362  5.084  -2.122  17.386  1.001       3294
+theta[H]  4.926  5.326  -4.869  15.795  1.000       2978</code></pre>
+<h2 id="install">Install <a class="here" href="#install" aria-label="Link to Install">#</a></h2>
+<p>Blood has no package registry, so a package is a Git repository and a tag:</p>
+<pre tabindex="0" class="sh"><code>blood pkg add github:redam94/blood-draw@v0.1.1 --path=belief-portfolio/ppl</code></pre>
+<p>That adds <code>ppl</code> to your <code>package.blood</code> and pins its contents in <code>package.lock</code>. A program that prints also needs <code>caps: [.Stdio]</code> there. The package itself needs none.</p>
+<p>It is written for Blood 0.0.28. Blood changes between versions, and so may this, until both reach 1.0.</p>
+<h2 id="what-is-in-it">What is in it <a class="here" href="#what-is-in-it" aria-label="Link to What is in it">#</a></h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><tbody>
+<tr><th scope="row"><a href="api/#pplfit"><code>ppl.fit</code></a></th><td>Compile, run four chains, summarise. The place to start</td></tr>
+<tr><th scope="row"><a href="api/#pplcompile"><code>ppl.compile</code></a>, <a href="api/#pplreview"><code>ppl.review</code></a></th><td>One mistake with its place, or all of them with fixes</td></tr>
+<tr><th scope="row"><code>ppl.nuts</code></th><td>NUTS, with WALNUTS, MAMS and Pathfinder as settings. Whole chains, or one step at a time</td></tr>
+<tr><th scope="row"><code>ppl.diagnose</code></th><td>R-hat and effective draws</td></tr>
+<tr><th scope="row"><code>ppl.loo</code></th><td>Which model predicts better, and how to blend them</td></tr>
+<tr><th scope="row"><code>ppl.recover</code></th><td>Can the model find a truth it made up itself?</td></tr>
+<tr><th scope="row"><code>ppl.rewrite</code></th><td>The same model in a form that is easier to sample</td></tr>
+<tr><th scope="row"><a href="api/#pplbudget"><code>ppl.budget</code></a></th><td>The best split of the same money</td></tr>
+<tr><th scope="row"><a href="api/#pplprepare"><code>ppl.prepare</code></a></th><td>Cleaning a table, in plain words</td></tr>
+</tbody></table></div>
+<h2 id="documents">Documents <a class="here" href="#documents" aria-label="Link to Documents">#</a></h2>
+<ul>
+<li><a href="guide/">Guide</a>: recipes, each with a program that runs</li>
+<li><a href="language/">The language</a>: everything a model can say</li>
+<li><a href="cleaning/">Cleaning data</a>: every step</li>
+<li><a href="api/">API reference</a>: every type and function that is supported</li>
+</ul>
+<h2 id="options">Options <a class="here" href="#options" aria-label="Link to Options">#</a></h2>
+<p><code>ppl.Options {}</code> runs four chains of 500 steps of warm-up and 1,000 draws, with automatic scaling. Change what you need:</p>
+<pre tabindex="0"><code><a href="api/#pplfit">ppl.fit</a>(model, data, <a href="api/#pploptions">ppl.Options</a> { chains: <i class="n">2</i>, prior: <i class="k">true</i> })?</code></pre>
+<p><code>prior: true</code> leaves the outcomes out, to see what the priors alone expect. <a href="api/#pplnutssettings"><code>Settings</code></a> holds the rest, such as the seed. The same seed, model and data give the same draws, and the lab's seeds are the same ones.</p>
+<h2 id="good-to-know">Good to know <a class="here" href="#good-to-know" aria-label="Link to Good to know">#</a></h2>
+<ul>
+<li><b>It fails with words.</b> Everything that can fail does so with <a href="api/#pplbad"><code>ppl.Bad</code></a>: a line, a column and what to do.</li>
+<li><b>Chains run one after another</b> in <a href="api/#pplfit"><code>ppl.fit</code></a>. The <a href="guide/#show-progress-or-run-chains-side-by-side">guide</a> shows how to split them over workers.</li>
+<li><b>It has limits</b>: 200,000 rows, 500 continuous parameters. <a href="language/#limits">All of them</a>.</li>
+<li><b>For bigger work</b>, Stan, PyMC and NumPyro are older and far more widely tested.</li>
+<li><b>It is free to use, change and sell</b>, under the <a href="https://github.com/redam94/blood-draw/blob/v0.1.1/belief-portfolio/ppl/LICENSE">MIT licence</a>. Keep the copyright notice.</li>
+</ul>
+<h2 id="work-on-it">Work on it <a class="here" href="#work-on-it" aria-label="Link to Work on it">#</a></h2>
+<pre tabindex="0" class="sh"><code>cd belief-portfolio
+blood test ppl
+node ppl/docs/build.mjs          # after changing a comment, an example or a signature
+node ppl/docs/build.mjs --check  # what a reviewer would run
+node docs-site.mjs               # the same documents as pages of the site</code></pre>
+<p>Descriptions live in the source, as <code>///</code> comments. <code>blood map 'ppl.*' --sig --docs</code> prints them in a terminal, along with the parser's own functions. Only what the API reference lists is meant to last.</p>
+<p class="ends"><a class="go" href="guide/">Next: Guide</a></p>
+      </article>
+      <footer><p>Made by <a href="https://redam94.github.io/">Matthew Reda</a>. Blood Draw is an independent project written in <a href="https://blood-lang.org">Blood</a>.</p></footer>
+    </main>
+  </div>
+</body>
+</html>
