@@ -204,7 +204,8 @@ pub fn compile_within(src: str, csv: str, prior: bool, bounds: Bounds) -> Model 
 /// The same parameters explaining the data and a second set of outcomes, which has a list for each of the model's `sites`.
 pub fn compile_twice(src: str, csv: str, move echo: Vec<Vec<f64>>, bounds: Bounds) -> Model fails { Bad } { build(src, csv, false, move echo, bounds)? }
 
-priv fn build(src: str, csv: str, prior: bool, move echo: Vec<Vec<f64>>, bounds: Bounds) -> Model fails { Bad } {
+priv fn build(src: str, csv: str, prior: bool, move echo: Vec<Vec<f64>>, asked: Bounds) -> Model fails { Bad } {
+    let bounds = asked.held()
     let (table, lent) = unpack(csv, bounds)?
     let tokens = lex(src, bounds.source)?
     let p = seed(src, move tokens, move table, prior, bounds)

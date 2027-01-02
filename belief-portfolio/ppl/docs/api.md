@@ -73,7 +73,8 @@ struct Bounds {
     pub listed: u64 = 500
     // Characters in a model.
     pub source: u64 = 20000
-    // Blank outcomes to predict. Later ones are left out of `Fit.forecasts`.
+    // Blank outcomes to predict. Later ones are left out of `Fit.forecasts`. With more blanks than this, changing it changes the
+    // simulated outcomes too, though never the draws of the parameters.
     pub predicted: u64 = 200
     // Observed values to follow one by one for `Fit.score`. With more than this there is no score.
     pub points: u64 = 5000
@@ -456,7 +457,7 @@ Source: [`outline.blood`](../src/outline.blood)
 ### ppl.review_within
 
 ```blood
-fn review_within(src: str, csv: str, bounds: Bounds) -> Review
+fn review_within(src: str, csv: str, asked: Bounds) -> Review
 ```
 
 The same, with other limits on size. See `ppl.Bounds`.

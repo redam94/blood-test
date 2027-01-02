@@ -91,6 +91,31 @@ test "hsgp explains what it can't take" {
     }
 }
 
+test "the note promises only lengths that are right at the ends of the data too" {
+    let data = "x\n0\n5\n50\n100\n"
+    for (kernel, size, says) in [
+        ("exp_quad(1, 5)", "40, 1.2", "from 2.63 to 8.13.")
+        ("exp_quad(1, 5)", "40", "from 4.38 to 31.3.")
+        ("matern52(1, 5)", "40", "from 6.63 to 24.4.")
+        ("exp_quad(1, 5)", "1", "at any length. Try 23.")
+    ] {
+        let m = ppl.compile("f[x] ~ hsgp($kernel, $size)\n", data)?
+        assert m.notes.len() == 1 && std.text.contains(m.notes[0], says)
+    }
+}
+
+test "limits without end still refuse what would not fit" {
+    let huge: u64 = 0xffffffffffffffff
+    let b = ppl.Bounds { rows: huge, columns: huge, exact: huge, parameters: huge, levels: huge, together: huge, ..ppl.Bounds.roomy() }
+    for line in ["a[18446744073709551615] ~ normal(0, 1)", "B[5000000000, 5000000000] ~ normal(0, 1)", "f[x] ~ hsgp(exp_quad(1, 2), 10000000000000000000)", "S = compound(10000000000, 0.5)", "I = identity(10000000)", "A = ar1(10000000000, 0.5)", "b[5000000000] ~ horseshoe(1, 2)"] {
+        let refused = try {
+            let _ = ppl.compile_within("$line\n", "x\n1\n2\n4\n", false, b)?
+            false
+        } catch { ppl.Bad { .. } => true }
+        assert refused
+    }
+}
+
 test "the models in docs/math.md compile" {
     let data = "x,g,y,east,north\n0,a,1,0,3\n30,b,2,1,2\n55,a,1,2,5\n80,b,3,3,1\n100,a,2,4,4\n"
     let head = "m ~ normal(0, 1)\ns ~ half_normal(1)\nl ~ lognormal(3, 0.5)\ns1 ~ half_normal(1)\ns2 ~ half_normal(1)\nl1 ~ lognormal(0, 1)\nl2 ~ lognormal(0, 1)\nnoise ~ half_normal(1)\n"

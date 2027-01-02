@@ -342,8 +342,12 @@ pub fn Parser.waves(mut p: Parser, t: Token, at: Token, move name: str, shape: u
     let half = if high > low { (high - low) / 2.0 } else { 1.0 }
     let edge = reach * half
     if named {
-        let (fine, far): (f64, f64) = if kind == "exp_quad" { (1.75, 3.2) } else if kind == "matern52" { (2.65, 4.1) } else { (3.42, 4.5) }
-        p.notes.push("$name is close to the exact curve for lengths from ${short(fine * reach * half / waves.to_f64())} to ${short(reach * half / far)}.")
+        // The paper's rules look after the middle of the data. At its ends the walls of the box take away k(twice the way to the
+        // wall) of the variance, and `near` keeps that under a twentieth.
+        let (fine, far, near): (f64, f64, f64) = if kind == "exp_quad" { (1.75, 3.2, 1.23) } else if kind == "matern52" { (2.65, 4.1, 1.33) } else { (3.42, 4.5, 1.37) }
+        let least = fine * reach * half / waves.to_f64()
+        let most = std.f64.min(reach / far, (reach - 1.0) / near) * half
+        p.notes.push(if least < most { "$name is close to the exact curve for lengths from ${short(least)} to ${short(most)}." } else { "$name has too few waves to be close to the exact curve at any length. Try ${std.f64.ceil(4.0 * fine * reach * half / most).to_u64()}." })
     }
     let sines = Vec.with_capacity<f64>(n * waves)
     for x in xs {

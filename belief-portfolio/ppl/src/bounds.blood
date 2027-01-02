@@ -26,7 +26,8 @@ pub struct Bounds {
     pub listed: u64 = 500
     /// Characters in a model.
     pub source: u64 = 20000
-    /// Blank outcomes to predict. Later ones are left out of `Fit.forecasts`.
+    /// Blank outcomes to predict. Later ones are left out of `Fit.forecasts`. With more blanks than this, changing it changes the
+    /// simulated outcomes too, though never the draws of the parameters.
     pub predicted: u64 = 200
     /// Observed values to follow one by one for `Fit.score`. With more than this there is no score.
     pub points: u64 = 5000
@@ -34,6 +35,21 @@ pub struct Bounds {
 
 /// What to say when a model needs more than `cells`.
 pub fn Bounds.heavy(b: Bounds) -> str { "This model and data together are too big: they need more than ${b.cells} numbers kept at once." }
+
+/// The same with every size held to what `cells` could ever allow, so that no size worked out from them can overflow.
+pub fn Bounds.held(b: Bounds) -> Bounds {
+    let cells = std.num.min(b.cells, 1000000000000)
+    // A small `cells` is left to speak for itself.
+    let most = std.num.clamp(cells, 1000000, 1000000000)
+    Bounds {
+        cells
+        exact: std.num.min(b.exact, std.f64.sqrt(std.num.max(cells, most).to_f64()).to_u64())
+        parameters: std.num.min(b.parameters, most)
+        levels: std.num.min(b.levels, most)
+        together: std.num.min(b.together, std.f64.sqrt(most.to_f64()).to_u64())
+        ..b
+    }
+}
 
 /// Room for a computer with a few gigabytes of memory to spare.
 pub fn Bounds.roomy() -> Bounds {

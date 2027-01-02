@@ -443,7 +443,8 @@ priv fn gaping(tokens: [Token]) -> Option<Token> {
 pub fn review(src: str, csv: str) -> Review { review_within(src, csv, Bounds {}) }
 
 /// The same, with other limits on size. See `ppl.Bounds`.
-pub fn review_within(src: str, csv: str, bounds: Bounds) -> Review {
+pub fn review_within(src: str, csv: str, asked: Bounds) -> Review {
+    let bounds = asked.held()
     let out = Review {}
     let text = src.clone()
     let (table, lent) = try { unpack(csv, bounds)? } catch { Bad { data, line, col, message } => {

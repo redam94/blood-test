@@ -121,7 +121,7 @@ ar(rho, sd)         f[1] ~ normal(0, sd / sqrt(1 - rho^2))     f[t] ~ normal(rho
 adstock(x, rate)    s[1] = x[1]          s[t] = x[t] + rate * s[t-1]
 ```
 
-The start of `ar` is its own long-run distribution. Steps are counted in the order of the column, one step to each value, whatever the gaps. `ode` is solved with fourth-order Runge-Kutta in 40 equal steps or more.
+The start of `ar` is its own long-run distribution. Steps are counted in the order of the column, one step to each value, whatever the gaps. `ode` is solved with fourth-order Runge-Kutta. No step is longer than a fortieth of the last time, and each gap between rows is cut into equal ones.
 
 ## Covariances
 
@@ -131,7 +131,7 @@ The start of `ar` is its own long-run distribution. Steps are counted in the ord
 log density = -k/2 log(2 pi) - sum of log L[i,i] - |L^-1 (y - m)|^2 / 2        S = L L'
 ```
 
-`multi_student_t(v, m, S)` takes the same `S` as its scale matrix. Its covariance is `S * v / (v - 2)` for `v` above 2. Factoring costs `k^3 / 3` multiplications, once for each matrix and not once for each row.
+`multi_student_t(v, m, S)` takes the same `S` as its scale matrix. Its covariance is `S * v / (v - 2)` for `v` above 2. Factoring takes time in proportion to `k^3`, once for each matrix and not once for each row.
 
 ### Correlations
 
@@ -172,7 +172,7 @@ Sums of covariances are covariances, and so are entry by entry products. That ma
 
 ### Three ways to fit one
 
-**The exact curve**, `f[x] ~ gp(K)`. Sampled as `f = L e`, with `L` the Cholesky factor of `K`. To keep rounding from sinking it, a millionth of the average variance is added to the diagonal. Time grows with the cube of the number of different values `n`, and memory with its square. It works with any outcome.
+**The exact curve**, `f[x] ~ gp(K)`. Sampled as `f = L e`, with `L` the Cholesky factor of `K`. To keep rounding from sinking it, a millionth of the average variance is added to the diagonal, here and wherever a `kernel` is used as a covariance. Time grows with the cube of the number of different values `n`, and memory with its square. It works with any outcome.
 
 **The curve integrated out**, for an outcome with normal noise:
 
@@ -208,15 +208,17 @@ matern52    P(w) = s^2 (400 sqrt(5) / 3) / l^5 / (5/l^2 + w^2)^3
 
 The waves depend on the data alone, so they are worked out once. Only `P` changes as the sampler moves. A step costs `n * m` where the exact curve costs `n^3`.
 
-**Choosing waves and reach.** The box has to reach past the data by more than the curve remembers, and the fastest wave has to be fast enough for the shortest wiggle. The paper's rules, for a length `l`:
+**Choosing waves and reach.** The box has to reach past the data by more than the curve remembers, and the fastest wave has to be fast enough for the shortest wiggle. For a length `l`, take the larger of the two reaches:
 
-| Kernel | Reach at least | Waves at least |
-| --- | --- | --- |
-| `exp_quad` | `3.2 l / S` | `1.75 reach S / l` |
-| `matern52` | `4.1 l / S` | `2.65 reach S / l` |
-| `matern32` | `4.5 l / S` | `3.42 reach S / l` |
+| Kernel | Reach at least, in the middle | Reach at least, at the ends | Waves at least |
+| --- | --- | --- | --- |
+| `exp_quad` | `3.2 l / S` | `1 + 1.23 l / S` | `1.75 reach S / l` |
+| `matern52` | `4.1 l / S` | `1 + 1.33 l / S` | `2.65 reach S / l` |
+| `matern32` | `4.5 l / S` | `1 + 1.37 l / S` | `3.42 reach S / l` |
 
-The reach is never below 1.2. The two pull against each other: a larger reach needs more waves. So set the reach from the longest length you expect and the waves from the shortest. For a column from 0 to 100, `S` is 50. To allow lengths from 5 to 50 with `exp_quad`, take a reach of `3.2 * 50 / 50 = 3.2` and `1.75 * 3.2 * 50 / 5 = 56` waves.
+The first and last of these are the paper's rules. The second is this package's own. The curve is held at 0 at the walls of the box, which takes `k(2 (B - S))` from its variance at the ends of the data, with `k` the kernel for an sd of 1. The rule keeps that below 5%. It matters only when the reach is small: at 1.2, a length the paper's rule allows can lose more than half the variance there.
+
+The reach is never below 1.2. Reach and waves pull against each other: a larger reach needs more waves. So set the reach from the longest length you expect and the waves from the shortest. For a column from 0 to 100, `S` is 50. To allow lengths from 5 to 50 with `exp_quad`, take a reach of `3.2 * 50 / 50 = 3.2` and `1.75 * 3.2 * 50 / 5 = 56` waves.
 
 Left out, they are 40 waves and a reach of 2. That covers these lengths, as shares of `S`:
 
@@ -226,7 +228,7 @@ Left out, they are 40 waves and a reach of 2. That covers these lengths, as shar
 | `matern52` | 0.13 | 0.49 |
 | `matern32` | 0.17 | 0.44 |
 
-Every `hsgp` adds a line to `Model.notes` with the range for your data. **After a fit, compare the length with that range.** Inside it, the curve is close to the exact one. Below it, the approximation is smoother than the kernel asks for, so add waves. Above it, raise the reach.
+Every `hsgp` adds a line to `Model.notes` with the range for your data. **After a fit, compare the length with that range.** Inside it, the curve is close to the exact one, at the ends of the data too. Below it, the approximation is smoother than the kernel asks for, so add waves. Above it, raise the reach.
 
 **A curve for each group.** `f[x, g] ~ hsgp(...)` gives every level of `g` a curve of its own, with one `s` and `l` between them. It takes `m` parameters for each group.
 
@@ -290,7 +292,7 @@ let fit = ppl.fit(model, data, ppl.Options { bounds })?
 let model = ppl.compile_within(source, data, false, bounds)?
 ```
 
-Only the limit moves. The same model, data and seed give the same draws under any of them. `Bounds.cells` is the one that guards memory: each number takes 8 bytes, and a model needs room for values and slopes. The [language](language.md#limits) lists them all.
+Only the limit moves. The same model, data and seed give the same draws under any of them. `Bounds.cells` is the one that guards memory: each number takes 8 bytes, and a model needs room for values and slopes. The [language](language.md#limits) lists the main ones, and [`ppl.Bounds`](api.md#pplbounds) all of them.
 
 ## The sampler
 

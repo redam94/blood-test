@@ -138,11 +138,11 @@ b[j] = e[j] * sd * sqrt(q[j] * R / (1 - R))</code></pre>
 <pre tabindex="0"><code>random_walk(sd)     f[1] = 0             f[t] ~ normal(f[t-1], sd)
 ar(rho, sd)         f[1] ~ normal(0, sd / sqrt(1 - rho^2))     f[t] ~ normal(rho * f[t-1], sd)
 adstock(x, rate)    s[1] = x[1]          s[t] = x[t] + rate * s[t-1]</code></pre>
-<p>The start of <code>ar</code> is its own long-run distribution. Steps are counted in the order of the column, one step to each value, whatever the gaps. <code>ode</code> is solved with fourth-order Runge-Kutta in 40 equal steps or more.</p>
+<p>The start of <code>ar</code> is its own long-run distribution. Steps are counted in the order of the column, one step to each value, whatever the gaps. <code>ode</code> is solved with fourth-order Runge-Kutta. No step is longer than a fortieth of the last time, and each gap between rows is cut into equal ones.</p>
 <h2 id="covariances">Covariances <a class="here" href="#covariances" aria-label="Link to Covariances">#</a></h2>
 <p><code>multi_normal(m, S)</code> with <code>k</code> columns has</p>
 <pre tabindex="0"><code>log density = -k/2 log(2 pi) - sum of log L[i,i] - |L^-1 (y - m)|^2 / 2        S = L L'</code></pre>
-<p><code>multi_student_t(v, m, S)</code> takes the same <code>S</code> as its scale matrix. Its covariance is <code>S * v / (v - 2)</code> for <code>v</code> above 2. Factoring costs <code>k^3 / 3</code> multiplications, once for each matrix and not once for each row.</p>
+<p><code>multi_student_t(v, m, S)</code> takes the same <code>S</code> as its scale matrix. Its covariance is <code>S * v / (v - 2)</code> for <code>v</code> above 2. Factoring takes time in proportion to <code>k^3</code>, once for each matrix and not once for each row.</p>
 <h3 id="correlations">Correlations <a class="here" href="#correlations" aria-label="Link to Correlations">#</a></h3>
 <p><code>lkj(h)</code> has a density in proportion to <code>det(C)^(h - 1)</code> (<a href="https://doi.org/10.1016/j.jmva.2009.04.008">Lewandowski, Kurowicka and Joe, 2009</a>). 1 is flat over correlation matrices, and larger values pull towards none. Each single correlation then follows a <code>beta(h - 1 + k/2, h - 1 + k/2)</code> stretched to run from -1 to 1. So <code>lkj(2)</code> is a mild pull for two columns and a stronger one for ten.</p>
 <h3 id="structures">Structures <a class="here" href="#structures" aria-label="Link to Structures">#</a></h3>
@@ -171,7 +171,7 @@ adstock(x, rate)    s[1] = x[1]          s[t] = x[t] + rate * s[t-1]</code></pre
 </tbody></table></div>
 <p><code>l</code> is in the units of the column. Note that the length in <code>periodic</code> is not: it compares with a sine, which has no units.</p>
 <h3 id="three-ways-to-fit-one">Three ways to fit one <a class="here" href="#three-ways-to-fit-one" aria-label="Link to Three ways to fit one">#</a></h3>
-<p><b>The exact curve</b>, <code>f[x] ~ gp(K)</code>. Sampled as <code>f = L e</code>, with <code>L</code> the Cholesky factor of <code>K</code>. To keep rounding from sinking it, a millionth of the average variance is added to the diagonal. Time grows with the cube of the number of different values <code>n</code>, and memory with its square. It works with any outcome.</p>
+<p><b>The exact curve</b>, <code>f[x] ~ gp(K)</code>. Sampled as <code>f = L e</code>, with <code>L</code> the Cholesky factor of <code>K</code>. To keep rounding from sinking it, a millionth of the average variance is added to the diagonal, here and wherever a <code>kernel</code> is used as a covariance. Time grows with the cube of the number of different values <code>n</code>, and memory with its square. It works with any outcome.</p>
 <p><b>The curve integrated out</b>, for an outcome with normal noise:</p>
 <pre tabindex="0"><code>y <i class="k">~</i> <i class="k">multi_normal</i>(m, kernel(x, exp_quad(s, l)) + noise^<i class="n">2</i> * identity(x))</code></pre>
 <p>The sum <code>f + noise</code> is normal too, so <code>f</code> needs no parameters at all. A step costs the same <code>n^3</code>, but there are far fewer steps, because nothing is left to sample but <code>s</code>, <code>l</code> and <code>noise</code>. Here <code>n</code> is the number of rows.</p>
@@ -187,20 +187,21 @@ f(x)   = sum over j of  sqrt(P(w[j])) * phi[j](x) * e[j]</code></pre>
 matern32    P(w) = s^2 12 sqrt(3) / l^3 / (3/l^2 + w^2)^2
 matern52    P(w) = s^2 (400 sqrt(5) / 3) / l^5 / (5/l^2 + w^2)^3</code></pre>
 <p>The waves depend on the data alone, so they are worked out once. Only <code>P</code> changes as the sampler moves. A step costs <code>n * m</code> where the exact curve costs <code>n^3</code>.</p>
-<p><b>Choosing waves and reach.</b> The box has to reach past the data by more than the curve remembers, and the fastest wave has to be fast enough for the shortest wiggle. The paper's rules, for a length <code>l</code>:</p>
-<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Kernel</th><th scope="col">Reach at least</th><th scope="col">Waves at least</th></tr></thead><tbody>
-<tr><th scope="row"><code>exp_quad</code></th><td><code>3.2 l / S</code></td><td><code>1.75 reach S / l</code></td></tr>
-<tr><th scope="row"><code>matern52</code></th><td><code>4.1 l / S</code></td><td><code>2.65 reach S / l</code></td></tr>
-<tr><th scope="row"><code>matern32</code></th><td><code>4.5 l / S</code></td><td><code>3.42 reach S / l</code></td></tr>
+<p><b>Choosing waves and reach.</b> The box has to reach past the data by more than the curve remembers, and the fastest wave has to be fast enough for the shortest wiggle. For a length <code>l</code>, take the larger of the two reaches:</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Kernel</th><th scope="col">Reach at least, in the middle</th><th scope="col">Reach at least, at the ends</th><th scope="col">Waves at least</th></tr></thead><tbody>
+<tr><th scope="row"><code>exp_quad</code></th><td><code>3.2 l / S</code></td><td><code>1 + 1.23 l / S</code></td><td><code>1.75 reach S / l</code></td></tr>
+<tr><th scope="row"><code>matern52</code></th><td><code>4.1 l / S</code></td><td><code>1 + 1.33 l / S</code></td><td><code>2.65 reach S / l</code></td></tr>
+<tr><th scope="row"><code>matern32</code></th><td><code>4.5 l / S</code></td><td><code>1 + 1.37 l / S</code></td><td><code>3.42 reach S / l</code></td></tr>
 </tbody></table></div>
-<p>The reach is never below 1.2. The two pull against each other: a larger reach needs more waves. So set the reach from the longest length you expect and the waves from the shortest. For a column from 0 to 100, <code>S</code> is 50. To allow lengths from 5 to 50 with <code>exp_quad</code>, take a reach of <code>3.2 * 50 / 50 = 3.2</code> and <code>1.75 * 3.2 * 50 / 5 = 56</code> waves.</p>
+<p>The first and last of these are the paper's rules. The second is this package's own. The curve is held at 0 at the walls of the box, which takes <code>k(2 (B - S))</code> from its variance at the ends of the data, with <code>k</code> the kernel for an sd of 1. The rule keeps that below 5%. It matters only when the reach is small: at 1.2, a length the paper's rule allows can lose more than half the variance there.</p>
+<p>The reach is never below 1.2. Reach and waves pull against each other: a larger reach needs more waves. So set the reach from the longest length you expect and the waves from the shortest. For a column from 0 to 100, <code>S</code> is 50. To allow lengths from 5 to 50 with <code>exp_quad</code>, take a reach of <code>3.2 * 50 / 50 = 3.2</code> and <code>1.75 * 3.2 * 50 / 5 = 56</code> waves.</p>
 <p>Left out, they are 40 waves and a reach of 2. That covers these lengths, as shares of <code>S</code>:</p>
 <div class="scroll" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Kernel</th><th scope="col">From</th><th scope="col">To</th></tr></thead><tbody>
 <tr><th scope="row"><code>exp_quad</code></th><td>0.088</td><td>0.63</td></tr>
 <tr><th scope="row"><code>matern52</code></th><td>0.13</td><td>0.49</td></tr>
 <tr><th scope="row"><code>matern32</code></th><td>0.17</td><td>0.44</td></tr>
 </tbody></table></div>
-<p>Every <code>hsgp</code> adds a line to <code>Model.notes</code> with the range for your data. <b>After a fit, compare the length with that range.</b> Inside it, the curve is close to the exact one. Below it, the approximation is smoother than the kernel asks for, so add waves. Above it, raise the reach.</p>
+<p>Every <code>hsgp</code> adds a line to <code>Model.notes</code> with the range for your data. <b>After a fit, compare the length with that range.</b> Inside it, the curve is close to the exact one, at the ends of the data too. Below it, the approximation is smoother than the kernel asks for, so add waves. Above it, raise the reach.</p>
 <p><b>A curve for each group.</b> <code>f[x, g] ~ hsgp(...)</code> gives every level of <code>g</code> a curve of its own, with one <code>s</code> and <code>l</code> between them. It takes <code>m</code> parameters for each group.</p>
 <p><b>Several parts.</b> <code>hsgp</code> takes one kernel. For a sum, give each part a line and add the curves:</p>
 <pre tabindex="0"><code>slow[x] <i class="k">~</i> <i class="k">hsgp</i>(exp_quad(s1, <i class="n">40</i>), <i class="n">30</i>, <i class="n">3</i>)
@@ -238,7 +239,7 @@ y <i class="k">~</i> <i class="k">normal</i>(slow[x] + fast[x], noise)</code></p
 <pre tabindex="0"><code><i class="k">let</i> bounds = <a href="../api/#pplbounds">ppl.Bounds</a> { exact: <i class="n">2000</i>, ..<a href="../api/#pplboundsroomy">ppl.Bounds.roomy</a>() }
 <i class="k">let</i> fit = <a href="../api/#pplfit">ppl.fit</a>(model, data, <a href="../api/#pploptions">ppl.Options</a> { bounds })?
 <i class="k">let</i> model = <a href="../api/#pplcompile_within">ppl.compile_within</a>(source, data, <i class="k">false</i>, bounds)?</code></pre>
-<p>Only the limit moves. The same model, data and seed give the same draws under any of them. <code>Bounds.cells</code> is the one that guards memory: each number takes 8 bytes, and a model needs room for values and slopes. The <a href="../language/#limits">language</a> lists them all.</p>
+<p>Only the limit moves. The same model, data and seed give the same draws under any of them. <code>Bounds.cells</code> is the one that guards memory: each number takes 8 bytes, and a model needs room for values and slopes. The <a href="../language/#limits">language</a> lists the main ones, and <a href="../api/#pplbounds"><code>ppl.Bounds</code></a> all of them.</p>
 <h2 id="the-sampler">The sampler <a class="here" href="#the-sampler" aria-label="Link to The sampler">#</a></h2>
 <h3 id="nuts">NUTS <a class="here" href="#nuts" aria-label="Link to NUTS">#</a></h3>
 <p>Each draw follows a path through <code>z</code> with a random push <code>p</code>, keeping the energy <code>H = -log p(z) + p' A p / 2</code> nearly constant by leapfrog steps of size <code>h</code>:</p>
