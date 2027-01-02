@@ -28,6 +28,7 @@ h1 { max-width: 24ch; font-size: clamp(28px, 3.5vw, 43px); line-height: 1.22; }
 h2 { font-family: var(--head); font-size: 23px; font-weight: 500; line-height: 1.35; letter-spacing: 0.03em; text-transform: uppercase; text-wrap: balance; }
 h3 { font-size: 15.5px; font-weight: 600; line-height: 1.25; }
 h2 + p { margin-top: 14px; }
+main > section > .after + .after { margin-top: 1em; }
 main p { text-wrap: pretty; }
 #top { padding-top: 52px; }
 .lede { margin-top: 18px; color: var(--fg-2); font-size: 15.5px; line-height: 1.5; }
