@@ -1,0 +1,24 @@
+/// Move one chain at a time and look in on the way, as a progress bar would.
+namespace examples.progress
+
+pub fn main() fails { std.sys.IoError, std.Malformed, ppl.Bad } {
+    provide { std.sys.Host } {
+        let model = ppl.compile("mu ~ normal(0, 10)\ns ~ half_normal(5)\ny ~ normal(mu, s)\n", "y\n1\n2\n3\n2\n4\n")?
+        let options = ppl.Options { chains: 2 }
+        let runs: Vec<ppl.nuts.Run> = []
+        let all = options.settings.warmup + options.settings.draws
+        for i in 0..options.chains {
+            let .Some(chain) = ppl.nuts.start(mut model, options.chain(i)) else { return }
+            let here: Vec<f64> = []
+            while chain.advance(mut model) {
+                if chain.done % 500 != 0 { continue }
+                here.clear()
+            chain.now(mut model, mut here)
+                std.sys.Stdio.write_out("chain ${i + 1}: ${chain.done} of $all, ${model.labels[0]} is now ${std.text.fmt_f64_fixed(here[0], 2)}\n")?
+            }
+            runs.push(chain.finish())
+        }
+        let fit = ppl.gather(move model, move runs)?
+        if fit.summary("mu") is .Some(s) { std.sys.Stdio.write_out("mu: ${std.text.fmt_f64_fixed(s.mean, 2)}, R-hat ${std.text.fmt_f64_fixed(s.rhat, 3)}\n")? }
+    }
+}

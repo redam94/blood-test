@@ -1,0 +1,204 @@
+/// The front door: fit a model with several chains, and read the result.
+///
+/// `ppl.fit` compiles, samples and summarises in one call. To run chains side by side, or to look in on one while it runs, do
+/// the same in steps: `ppl.compile`, then `ppl.nuts.run` with `Options.chain(i)` for each chain, then `ppl.gather`.
+namespace ppl
+
+/// How to run a fit. `ppl.Options {}` gives the lab's own defaults.
+pub struct Options {
+    /// Chains, run one after another. Use at least two, because R-hat compares them.
+    pub chains: u64 = 4
+    /// What every chain does. Its `seed` is where the chains' own seeds come from. See `Options.chain`.
+    pub settings: ppl.nuts.Settings = ppl.nuts.Settings { choose: true }
+    /// Leave the observed values out, so that only the priors speak.
+    pub prior: bool = false
+}
+
+/// The settings for chain `i`, counted from 0, each with a seed of its own.
+///
+/// The seeds are the ones Blood Draw's lab uses, so the same model, data and settings give the same draws here as there.
+pub fn Options.chain(o: Options, i: u64) -> ppl.nuts.Settings {
+    ppl.nuts.Settings { seed: ((std.num.max(o.settings.seed, 1) - 1) * 1000 + i + 1) * 7919, ..o.settings.clone() }
+}
+
+/// A finished fit: every chain, and a summary of each quantity.
+pub struct Fit {
+    /// The compiled model. Its `labels`, `notes` and `unused` say what was fitted and what was left out.
+    pub model: Model
+    /// One for each chain, in order.
+    pub runs: Vec<ppl.nuts.Run>
+    /// One for each of `model.labels`, in the same order, over all chains.
+    pub summaries: Vec<ppl.diagnose.Summary>
+}
+
+/// A blank outcome that the model predicts.
+pub struct Forecast {
+    /// The outcome's column.
+    pub name: str
+    /// Its data row, counted from 0.
+    pub row: u64
+    /// The mean of its draws.
+    pub mean: f64
+    /// Ends of the central 94% interval.
+    pub low: f64
+    pub high: f64
+}
+
+priv fn stopped(move message: str) -> Bad { Bad { data: false, line: 1, col: 1, message } }
+
+/// Compile a model, run every chain and summarise.
+///
+/// Fails with `Bad` if the model or the data can't be read, if the options make no sense, or if no starting point has a finite
+/// density. A fit that comes back is not yet a fit to trust: read `Fit.warnings` first.
+pub fn fit(src: str, csv: str, options: Options) -> Fit fails { Bad } {
+    if options.chains == 0 { fail stopped("A fit needs at least one chain.") }
+    if options.settings.draws < 4 { fail stopped("A chain needs at least 4 draws to be checked.") }
+    if !(options.settings.target > 0.0 && options.settings.target < 1.0) { fail stopped("The target acceptance has to be between 0 and 1.") }
+    let m = if options.prior { compile_prior(src, csv)? } else { compile(src, csv)? }
+    let runs: Vec<ppl.nuts.Run> = []
+    for i in 0..options.chains {
+        let .Some(r) = ppl.nuts.run(mut m, options.chain(i)) else { fail stopped("The sampler found nowhere to start. A prior or an outcome may rule out every value.") }
+        runs.push(move r)
+    }
+    gather(move m, move runs)?
+}
+
+/// Make a fit out of chains that were run elsewhere, such as one in each of several workers.
+///
+/// Every run has to come from the same model, data and number of draws. Fails if their sizes don't match.
+pub fn gather(move m: Model, move runs: Vec<ppl.nuts.Run>) -> Fit fails { Bad } {
+    if runs.len() == 0 { fail stopped("There are no chains to put together.") }
+    let width = m.labels.len()
+    let size = runs[0].draws.len()
+    if width == 0 { fail stopped("The model reports nothing, so there is nothing to summarise.") }
+    for r in runs { if r.draws.len() != size || size % width != 0 || size < 4 * width { fail stopped("These chains don't belong together: their numbers of draws differ, or come from another model.") } }
+    let out = Fit { model: move m, runs: move runs, summaries: [] }
+    for k in 0..width {
+        let s = ppl.diagnose.summarize(out.draws(k), out.runs.len())
+        out.summaries.push(s)
+    }
+    out
+}
+
+/// Where a quantity is among `model.labels`, by its full name, such as `tau` or `theta[A]`.
+pub fn Fit.find(f: Fit, label: str) -> Option<u64> {
+    for k in 0..f.model.labels.len() { if f.model.labels[k] == label { return .Some(k) } }
+    .None
+}
+
+/// Every draw of quantity `k`, one chain after another.
+pub fn Fit.draws(f: Fit, k: u64) -> Vec<f64> {
+    let width = f.model.labels.len()
+    let out: Vec<f64> = []
+    for r in f.runs { for t in 0..r.draws.len() / width { out.push(r.draws[t * width + k]) } }
+    out
+}
+
+/// The summary of one quantity, by its full name.
+pub fn Fit.summary(f: Fit, label: str) -> Option<ppl.diagnose.Summary> {
+    if f.find(label) is .Some(k) { .Some(f.summaries[k]) } else { .None }
+}
+
+/// Draws that diverged, over all chains. Any at all means a part of the posterior may have been missed.
+pub fn Fit.divergences(f: Fit) -> u64 {
+    let n: u64 = 0
+    for r in f.runs { n += r.divergences }
+    n
+}
+
+/// Reasons not to trust the numbers yet, in words. Empty if the sampler checks pass.
+///
+/// They pass when nothing diverged, every R-hat is under 1.01 and every quantity has 400 effective draws or more. That says
+/// the sampling worked. It doesn't say the model is right. After a quick look only its own check counts: a Pareto k of 0.7 or
+/// more means the approximation missed.
+pub fn Fit.warnings(f: Fit) -> Vec<str> {
+    let out: Vec<str> = []
+    let reach: f64 = 0.0
+    for r in f.runs { if !(r.reach < 0.7) { reach = if std.f64.is_nan(r.reach) { std.f64.INFINITY } else { std.f64.max(reach, r.reach) } } }
+    if reach > 0.0 {
+        out.push("The quick look missed: its Pareto k is ${std.text.fmt_f64_fixed(reach, 2)}, and it should be below 0.7. Run the full fit.")
+        return out
+    }
+    let lost = f.divergences()
+    if lost > 0 { out.push("$lost ${if lost == 1 { "draw" } else { "draws" }} diverged, so a part of the posterior may be missing. Try noncentered effects, or a target closer to 1.") }
+    let (worst, least): (f64, f64) = (0.0, std.f64.INFINITY)
+    let (apart, thin): (str, str) = ("", "")
+    for k in 0..f.summaries.len() {
+        let s = f.summaries[k]
+        if s.still { continue }
+        let label = f.model.labels[k].clone()
+        let own = std.f64.min(s.bulk, s.tail)
+        if std.f64.is_nan(s.mean) || std.f64.is_nan(s.rhat) || std.f64.is_nan(own) {
+            out.push("$label isn't a number in some draws.")
+            continue
+        }
+        if s.rhat > worst {
+            worst = s.rhat
+            apart = label.clone()
+        }
+        if own < least {
+            least = own
+            thin = label.clone()
+        }
+    }
+    if !(worst < 1.01) { out.push("The chains disagree about $apart: its R-hat is ${std.text.fmt_f64_fixed(worst, 3)}, and it should be below 1.01.") }
+    if least < 400.0 { out.push("$thin has only ${std.text.fmt_f64_fixed(least, 0)} effective draws, and it should have 400. Ask for more draws.") }
+    out
+}
+
+/// Predictions for the blank outcomes, in the order of the data, at most `MAX_PREDICTED` of them.
+pub fn Fit.forecasts(f: Fit) -> Vec<Forecast> {
+    let out: Vec<Forecast> = []
+    for s in f.model.sites { for row in s.blanks { if out.len() < MAX_PREDICTED { out.push(Forecast { name: s.name.clone(), row, mean: 0.0, low: 0.0, high: 0.0 }) } } }
+    let width = out.len()
+    for k in 0..width {
+        let xs: Vec<f64> = []
+        for r in f.runs { for t in 0..r.predictions.len() / width { xs.push(r.predictions[t * width + k]) } }
+        if xs.len() == 0 { continue }
+        let sum: f64 = 0.0
+        for x in xs { sum += x }
+        out[k].mean = sum / xs.len().to_f64()
+        std.slice.sort_f64(mut xs)
+        out[k].low = ppl.diagnose.quantile(xs, 0.03)
+        out[k].high = ppl.diagnose.quantile(xs, 0.97)
+    }
+    out
+}
+
+/// How well the fit predicts each observed value when that value is left out, for comparing models of the same outcomes.
+///
+/// Nothing when values can't be left out one at a time. `model.outline().why` then says why. Entry `i` of the score is about
+/// `model.outline().spots[i]`.
+pub fn Fit.score(f: Fit) -> Option<ppl.loo.Score> {
+    let r = f.model.outline()
+    if !r.on || r.spots.len() < 2 { return .None }
+    let all: Vec<f64> = []
+    for one in f.runs { for x in one.records { all.push(x) } }
+    if all.len() == 0 { return .None }
+    .Some(ppl.loo.score(all, r.width()))
+}
+
+/// A plain table of every quantity, for a terminal or a log.
+pub fn Fit.table(f: Fit) -> str {
+    let rows: Vec<Vec<str>> = [["quantity", "mean", "sd", "3%", "97%", "R-hat", "effective"]]
+    for k in 0..f.summaries.len() {
+        let s = f.summaries[k]
+        let row: Vec<str> = [f.model.labels[k].clone()]
+        for x in [s.mean, s.sd, s.low, s.high] { row.push(std.text.fmt_f64_fixed(x, if std.f64.abs(x) >= 100.0 { 1 } else { 3 })) }
+        row.push(if s.still { "-" } else { std.text.fmt_f64_fixed(s.rhat, 3) })
+        row.push(if s.still { "-" } else { std.text.fmt_f64_fixed(std.f64.min(s.bulk, s.tail), 0) })
+        rows.push(move row)
+    }
+    let wide: Vec<u64> = Vec.filled<u64>(7, 0)
+    for r in rows { for c in 0..7u64 { wide[c] = std.num.max(wide[c], r[c].len()) } }
+    let out = ""
+    for r in rows {
+        for c in 0..7u64 {
+            let gap = ""
+            for _ in r[c].len()..wide[c] { gap.push(" ") }
+            out.push(if c == 0 { "${r[c]}$gap" } else { "  $gap${r[c]}" })
+        }
+        out.push("\n")
+    }
+    out
+}

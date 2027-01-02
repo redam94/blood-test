@@ -6,13 +6,17 @@ namespace ppl
 
 /// A table as text, with the row of the original that each row came from.
 pub struct Sheet {
+    /// The names of the columns.
     pub names: Vec<str>
+    /// The cells as text, column by column.
     pub cells: Vec<Vec<str>>
+    /// The row of the original that each row came from, counted from 0.
     pub from: Vec<u64>
 }
 
 /// What one step did.
 pub struct Done {
+    /// Rows before the step and after it.
     pub rows_before: u64
     pub rows_after: u64
     /// Cells with other contents than before.
@@ -23,8 +27,11 @@ pub struct Done {
     pub note: str = ""
 }
 
+/// A table after its steps, and what each of them did.
 pub struct Cleaned {
+    /// The table as it stands after the last step that ran.
     pub sheet: Sheet
+    /// What each step did, in order.
     pub done: Vec<Done>
     /// Why the step after the last one in `done` couldn't run. Empty if they all did.
     pub trouble: str
@@ -54,6 +61,7 @@ pub struct Reader {
 
 priv fn wrong(move message: str) -> Bad { Bad { data: true, line: 1, col: 1, message } }
 
+/// Whether a cell holds nothing, or a word that stands for nothing.
 pub fn is_blank(s: str) -> bool { blank(s.trim()) }
 
 priv fn number_in(s: str) -> f64 {
@@ -68,12 +76,13 @@ pub fn written(x: f64) -> str {
     "$x"
 }
 
+/// Where a column is, by its exact name.
 pub fn Sheet.find(s: Sheet, name: str) -> Option<u64> {
     for i in 0..s.names.len() { if s.names[i] == name { return .Some(i) } }
     .None
 }
 
-/// The numbers of a column, or nothing if some cell is a word.
+/// The numbers of a column, with NaN for blanks. Nothing if some cell is a word.
 pub fn Sheet.numbers(s: Sheet, i: u64) -> Option<Vec<f64>> {
     let out: Vec<f64> = []
     for c in s.cells[i] {
@@ -237,7 +246,7 @@ priv fn flat(s: str) -> str {
     std.text.replace(std.text.replace(std.text.replace(s, "\r\n", " "), "\n", " "), "\r", " ")
 }
 
-/// The table as text that `Table.parse` reads back cell for cell.
+/// The table as text that `ppl.compile` reads back cell for cell.
 pub fn Sheet.csv(s: Sheet) -> str {
     let out = std.text.join(s.names, ",")
     out.push("\n")

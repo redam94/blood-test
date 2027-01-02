@@ -12,12 +12,14 @@ pub const BINS: u64 = 30
 pub const MAX_PREDICTED: u64 = 200
 /// Statements, and rows of each, whose simulated values are kept whole for drawing against the data.
 pub const FITTED: u64 = 4
+/// The most rows of one outcome kept for drawing.
 pub const MAX_FITTED: u64 = 300
 /// Simulated values each chain aims for, however many rows there are.
 const EFFORT: u64 = 100000
 
 /// One observed statement.
 pub struct Site {
+    /// Its column, and what kind of values it has.
     pub name: str
     pub support: ppl.dist.Support
     /// The observed values, without blanks.

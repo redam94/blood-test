@@ -1,0 +1,28 @@
+/// Bring your own sampler: a plain random walk that uses only the log density of the model.
+namespace examples.sampler
+
+pub fn main() fails { std.sys.IoError, std.Malformed, ppl.Bad } {
+    provide { std.sys.Host } {
+        let model = ppl.compile("mu ~ normal(0, 2)\ny ~ normal(mu, 3)\n", "y\n1\n2\n3\n2\n4\n")?
+        let rng = ppl.nuts.Rng.new(1)
+        let q = Vec.filled<f64>(model.graph.size, 0.0)
+        let slope = Vec.filled<f64>(model.graph.size, 0.0)
+        let here = model.graph.gradient(q, mut slope)
+        let values: Vec<f64> = []
+        let sum: f64 = 0.0
+        for _ in 0..20000u64 {
+            let next = q.clone()
+            for i in 0..next.len() { next[i] += 2.0 * rng.normal() }
+            let there = model.graph.gradient(next, mut slope)
+            if std.f64.ln(rng.uniform()) < there - here {
+                q = move next
+                here = there
+            }
+            // The position is on the sampler's own scale. This turns it into the model's quantities, in the order of `labels`.
+            values.clear()
+        model.report(q, mut values)
+            sum += values[0]
+        }
+        std.sys.Stdio.write_out("${model.labels[0]}: ${std.text.fmt_f64_fixed(sum / 20000.0, 2)}\n")?
+    }
+}

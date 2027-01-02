@@ -1,0 +1,13 @@
+/// Find everything wrong with a model, as an editor would.
+namespace examples.review
+
+const MODEL: str = "a ~ normall(0, 1)\ny ~ normal(a, noise)\n"
+
+pub fn main() fails { std.sys.IoError, std.Malformed, ppl.Bad } {
+    provide { std.sys.Host } {
+        for f in ppl.review(MODEL, "y\n1\n2\n").flaws {
+            std.sys.Stdio.write_out("line ${f.line}, column ${f.col}: ${f.message}\n")?
+            if f.fix.len() > 0 { std.sys.Stdio.write_out("    try: ${f.fix}\n")? }
+        }
+    }
+}

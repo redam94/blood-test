@@ -10,6 +10,7 @@ const APART: u64 = 20
 /// Draws of each refit that the truth is ranked among.
 pub const AMONG: u64 = 99
 
+/// A check that is under way. Make one with `begin`.
 pub struct Rounds {
     src: str
     csv: str
@@ -20,10 +21,12 @@ pub struct Rounds {
     done: u64 = 0
 }
 
+/// What one round found.
 pub struct Round {
     /// Where the truth fell in each quantity's draws, from 0 to 1, and last of all in the density of everything together.
     /// NaN when a quantity never moves, or for that last one when the two models can't be compared.
     pub ranks: Vec<f64>
+    /// Draws that diverged in this round's fit.
     pub diverged: u64
 }
 

@@ -20,6 +20,7 @@ pub struct Spot {
 /// What a chain records beside its draws: the log prior, the log likelihood, then one number per spot.
 @derive(std.Default)
 pub struct Record {
+    /// What each record has a number for, in order.
     pub spots: Vec<Spot> = []
     /// Why values can't be left out one at a time, when they can't.
     pub why: str = ""
@@ -29,6 +30,7 @@ pub struct Record {
     pub on: bool = false
 }
 
+/// How many numbers one record holds. 0 when nothing is recorded.
 pub fn Record.width(r: Record) -> u64 { if r.on { 2 + r.spots.len() } else { 0 } }
 
 /// Every how many draws to record one.
@@ -59,6 +61,7 @@ pub fn Site.follows(s: Site) -> bool { (s.joint != ppl.graph.NONE && s.slot > 0)
 
 pub fn Site.whole_row(s: Site, i: u64) -> bool { !std.f64.is_nan(s.values[i]) }
 
+/// What is recorded about each observed value, or why nothing is.
 pub fn Model.outline(m: Model) -> Record {
     let out = Record { prior: m.tops.len() > 0, on: m.sites.len() > 0 }
     if m.own_terms > 0 {

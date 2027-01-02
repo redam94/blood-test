@@ -1,0 +1,28 @@
+/// Which of two models predicts better? The data are simulated, from a straight line.
+namespace examples.compare
+
+const LINE: str = r#"
+a ~ normal(0, 10)
+b ~ normal(0, 10)
+s ~ half_normal(5)
+y ~ normal(a + b * x, s)
+"#
+
+const FLAT: str = r#"
+a ~ normal(0, 10)
+s ~ half_normal(5)
+y ~ normal(a, s)
+"#
+
+const DATA: str = "x,y\n1,2.1\n2,3.9\n3,6.2\n4,7.9\n5,10.1\n6,11.8\n7,14.2\n8,15.9\n"
+
+pub fn main() fails { std.sys.IoError, std.Malformed, ppl.Bad } {
+    provide { std.sys.Host } {
+        let .Some(line) = ppl.fit(LINE, DATA, ppl.Options {})?.score() else { return }
+        let .Some(flat) = ppl.fit(FLAT, DATA, ppl.Options {})?.score() else { return }
+        let (gap, error) = ppl.loo.apart(line.each, flat.each)
+        let weights = ppl.loo.stacked([line.each.clone(), flat.each.clone()])
+        std.sys.Stdio.write_out("The line is ahead by ${std.text.fmt_f64_fixed(gap, 1)}, give or take ${std.text.fmt_f64_fixed(error, 1)}.\n")?
+        std.sys.Stdio.write_out("Its share of a blend is ${std.text.fmt_f64_fixed(weights[0], 2)}.\n")?
+    }
+}

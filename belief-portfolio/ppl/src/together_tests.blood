@@ -42,7 +42,7 @@ test "gradients through correlations and blanks match finite differences" {
 /// Every pair is alike under this prior: mean 0 and variance 1 / (2 * shape + names - 1).
 test "correlations drawn from the prior have its moments" {
     for t in [("(a, b, c) ~ multi_normal(0, 1, lkj(2)) noncentered", 6u64, 3u64, 0.16666666666666666f64), ("(a, b, c, d) ~ multi_normal(0, 1, lkj(1)) noncentered", 8, 4, 0.2)] {
-        let (s, divergences) = fit(t.0, "", 0.9)?
+        let (s, divergences) = fit_four(t.0, "", 0.9)?
         assert divergences == 0
         for j in t.2..s.len() {
             assert near(s[j], 0.0)

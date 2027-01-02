@@ -1,0 +1,28 @@
+/// How much did coaching raise test scores at each of eight schools? The data are real (Rubin 1981).
+namespace examples.schools
+
+const MODEL: str = r#"
+mu ~ normal(0, 5)
+tau ~ half_cauchy(5)
+theta[school] ~ normal(mu, tau) noncentered
+effect ~ normal(theta[school], error)
+"#
+
+const DATA: str = r#"school,effect,error
+A,28,15
+B,8,10
+C,-3,16
+D,7,11
+E,-1,9
+F,1,11
+G,18,10
+H,12,18
+"#
+
+pub fn main() fails { std.sys.IoError, std.Malformed, ppl.Bad } {
+    provide { std.sys.Host } {
+        let fit = ppl.fit(MODEL, DATA, ppl.Options {})?
+        std.sys.Stdio.write_out(fit.table())?
+        for w in fit.warnings() { std.sys.Stdio.write_out("Careful: $w\n")? }
+    }
+}

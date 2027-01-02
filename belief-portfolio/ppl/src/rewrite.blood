@@ -9,7 +9,9 @@ const PILOT: u64 = 400
 const WORTH: f64 = 1.4
 const CHANGES: u64 = 12
 
+/// A model that is easier to sample, or the one that came in if no change was worth it.
 pub struct Easier {
+    /// The model to use.
     pub model: str
     /// What was changed, in words. Empty if the model is best left alone.
     pub changes: Vec<str>
@@ -73,6 +75,10 @@ priv fn turned(lines: [str], k: u64) -> Option<(str, str)> {
     .Some((std.text.join(out, "\n"), change))
 }
 
+/// Try other forms of the same model and keep the ones that sample clearly better.
+///
+/// It adds or takes away `noncentered` and `summed`, one line at a time. The posterior stays the same. It makes short runs of
+/// every form, so allow for a couple of dozen small fits.
 pub fn easier(src: str, csv: str) -> Easier {
     let best = src.clone()
     let first = worth(src, csv)

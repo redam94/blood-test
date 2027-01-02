@@ -38,6 +38,12 @@ They use the Chrome that is installed, and the Firefox and WebKit that Playwrigh
 
 Building needs Blood 0.0.28 and a clang that can target wasm32. `build.sh` looks for [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) in `~/.local/wasi-sdk`. Set `WASI_SDK`, or `BLOOD_CC` and `BLOOD_WASM_LD`, to use another.
 
+## Use the language in your own program
+
+`ppl/` is a Blood package of its own, without the page. [Its README](ppl/README.md) says how to add it, and has a guide, a language reference and an API reference beside it. `examples/` holds small programs that use it: `blood run examples.schools.main`.
+
+After changing a `///` comment, a signature or an example, run `node ppl/docs/build.mjs`. `npm test` fails if the documents are behind.
+
 ## Where things are
 
 The text is compiled once into a list of vector operations. Each gradient runs that list forward and back over fixed buffers. Once warm, neither a gradient nor a whole draw asks for memory, except with summed unknowns, learned directions, guided effects and quantiles. Each chain of the No-U-Turn sampler runs in its own web worker, with its own copy of the WebAssembly.
@@ -45,6 +51,7 @@ The text is compiled once into a list of vector operations. Each gradient runs t
 | Path | What it holds |
 | --- | --- |
 | `ppl/src/model.blood`, `lexer.blood`, `table.blood` | The language, its error messages and the data reader |
+| `ppl/src/fit.blood` | The front door for other programs: `ppl.fit` and what can be asked of a fit |
 | `ppl/src/beside.blood` | Tables beside the main one, read at their own length as `source.column` |
 | `ppl/src/matrices.blood`, `linear.blood` | Matrices, indexing, comparisons and `if`, and the linear algebra underneath |
 | `ppl/src/grand.blood` | Multivariate distributions and Gaussian processes |

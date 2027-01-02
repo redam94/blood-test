@@ -1,12 +1,14 @@
 /// Data: a comma or tab separated table with a header row.
 namespace ppl
 
-/// Where something went wrong, counted from 1, and what to do about it.
+/// Why something failed: where it went wrong, and what to do about it. Everything in the package that fails, fails with this.
 pub struct Bad {
     /// True when the fault is in the data rather than the model.
     pub data: bool
+    /// Where it went wrong, both counted from 1.
     pub line: u64
     pub col: u64
+    /// What went wrong, in plain words.
     pub message: str
 }
 

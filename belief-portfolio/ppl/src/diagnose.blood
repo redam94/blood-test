@@ -1,21 +1,25 @@
 /// Summaries and convergence checks (Vehtari, Gelman, Simpson, Carpenter and Buerkner 2021).
 namespace ppl.diagnose
 
+/// One quantity over every draw of every chain, and whether the chains agree on it.
 @derive(Copy)
 pub struct Summary {
+    /// Its mean and standard deviation.
     pub mean: f64
     pub sd: f64
     /// Ends of the central 94% interval.
     pub low: f64
     pub high: f64
+    /// How far the chains disagree. 1 is full agreement, and 1.01 or more means they haven't settled.
     pub rhat: f64
+    /// Effective draws for the middle of the distribution and for its ends. 400 of each is a good least.
     pub bulk: f64
     pub tail: f64
     /// Every draw of every chain is the same, so there is nothing to check.
     pub still: bool
 }
 
-/// Summarize one quantity. `xs` holds each chain's draws in turn.
+/// Summarize one quantity. `xs` holds each chain's draws in turn, the same number from every chain.
 pub fn summarize(xs: [f64], chains: u64) -> Summary {
     let n = xs.len()
     let sorted = xs.to_vec()
@@ -50,6 +54,7 @@ pub fn summarize(xs: [f64], chains: u64) -> Summary {
     }
 }
 
+/// The value that the share `p` of a sorted list lies below.
 pub fn quantile(sorted: [f64], p: f64) -> f64 {
     let at = p * (sorted.len() - 1).to_f64()
     let i = at.to_u64()

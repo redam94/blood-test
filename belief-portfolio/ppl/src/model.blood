@@ -71,11 +71,15 @@ priv struct Report {
     rows: Vec<u64> = []
 }
 
+/// A compiled model with its data, ready to sample. It knows nothing about chains: `ppl.nuts` moves through it.
 pub struct Model {
+    /// The log density and its slopes. `graph.size` is how many numbers the sampler moves, and `graph.gradient` scores a position.
+    /// The rest of it is the engine's own business and may change.
     pub graph: ppl.graph.Graph
     /// A name for every number a draw reports, such as `theta[Choate]`.
     pub labels: Vec<str>
     priv nodes: Vec<u64>
+    /// How many rows the main table has.
     pub rows: u64
     /// How many observed statements there are. Zero means the data is never used.
     pub observed: u64
@@ -95,14 +99,17 @@ pub struct Model {
     pub discrete: u64
     /// Places where one series runs on into the next, with a cure for each.
     pub leaks: Vec<Flaw>
-    /// What it says, statement by statement, and the functions it defines.
+    /// What it says, statement by statement, for drawing it as a graph.
     pub pieces: Vec<Piece>
+    /// The functions it defines, each with its inputs.
     pub functions: Vec<str>
     /// Why outcomes simulated from it can't stand in for the real ones, if they can't. See `ppl.recover`.
     pub lonely: str
 }
 
-/// Write the reported quantities at position `q` to the end of `out`.
+/// Write every reported quantity at position `q` to the end of `out`, in the order of `labels`.
+///
+/// `q` is on the sampler's own scale, where every number is free to go anywhere. `out` is not cleared first.
 pub fn Model.report(mut m: Model, q: [f64], mut out: Vec<f64>) {
     m.graph.evaluate(q)
     for id in m.nodes {
@@ -180,10 +187,13 @@ pub struct Parser {
     ties: Vec<u64> = []
 }
 
-/// Read a model and its data.
+/// Read a model and its data. Fails with the first thing that is wrong, and says where.
+///
+/// `csv` has names in its first row, separated by commas or tabs. Pass `""` for a model without data. Sources that the model
+/// reads at their own length go behind the main table, each wrapped by `ppl.enclose`.
 pub fn compile(src: str, csv: str) -> Model fails { Bad } { build(src, csv, false, [])? }
 
-/// The same model before it has seen any outcome. Fitting it samples the priors.
+/// Read a model and leave the observed values out, so that sampling it shows what the priors alone expect.
 pub fn compile_prior(src: str, csv: str) -> Model fails { Bad } { build(src, csv, true, [])? }
 
 /// The same parameters explaining the data and a second set of outcomes, which has a list for each of the model's `sites`.

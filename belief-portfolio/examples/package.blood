@@ -1,0 +1,9 @@
+/// Small programs that use `ppl` the way anyone else's would. Run one with `blood run examples.schools.main`.
+Package {
+    name: "examples"
+    version: "0.1.0"
+    src: "src"
+    entry: "examples.schools.main"
+    deps: [Dep { name: "ppl", caps: [] }]
+    caps: [.Stdio]
+}

@@ -1,13 +1,18 @@
 /// What a model says, statement by statement: for drawing it, and for finding everything wrong with it.
 namespace ppl
 
+/// What a quantity in a model is.
 @derive(Copy, Eq)
 pub enum Stand {
+    /// A column that is only read.
     Data,
+    /// A parameter with a prior.
     Parameter,
     /// A parameter that is a whole number.
     Whole,
+    /// An outcome.
     Observed,
+    /// Worked out from the rest.
     Derived,
     /// A likelihood of the model's own.
     Term,
@@ -15,6 +20,7 @@ pub enum Stand {
 
 /// One quantity in a model, and what it hangs on.
 pub struct Piece {
+    /// What it is called.
     pub name: str
     pub stand: Stand
     /// The name of its distribution, for something drawn at random.
@@ -26,6 +32,7 @@ pub struct Piece {
     pub copies: u64 = 1
     /// The size of each one, if it is a vector or a matrix.
     pub size: str = ""
+    /// The line it is on, and the names it depends on.
     pub line: u64 = 0
     pub from: Vec<str> = []
 }
@@ -41,8 +48,11 @@ pub struct Flaw {
     pub fix: str = ""
 }
 
+/// Everything there is to say about a model that may not compile.
 pub struct Review {
+    /// What could be read of the model.
     pub pieces: Vec<Piece> = []
+    /// What is wrong with it, up to 12 at once.
     pub flaws: Vec<Flaw> = []
     /// The model's own functions, with their inputs.
     pub functions: Vec<str> = []

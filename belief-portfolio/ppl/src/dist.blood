@@ -11,8 +11,21 @@ pub enum Dist {
     Point,
 }
 
+/// What kind of values a distribution gives.
 @derive(Copy, Eq)
-pub enum Support { Real, Positive, Unit, Range, Binary, Count,
+pub enum Support {
+    /// Any number.
+    Real,
+    /// Above zero.
+    Positive,
+    /// Between 0 and 1.
+    Unit,
+    /// Between two given numbers.
+    Range,
+    /// 0 or 1.
+    Binary,
+    /// Whole numbers from 0 up.
+    Count,
     /// Choices numbered from 1.
     Category,
 }

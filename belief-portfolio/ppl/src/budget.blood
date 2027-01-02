@@ -12,6 +12,7 @@ pub const CURVE: u64 = 13
 const TWICE: f64 = 2.0
 const TRIES: u64 = 80
 
+/// A fit that is ready to plan spending with. Make one with `ppl.budget`.
 pub struct Budget {
     m: Model
     /// Where the fit has been, then room for one dial for each channel.
@@ -24,12 +25,15 @@ pub struct Budget {
     seed: u64
 }
 
+/// A way to spend the money, and what the model expects of it.
 pub struct Spend {
     /// What to multiply each channel's spend by.
     pub dials: Vec<f64>
-    /// The outcome's total as things were, and how much the plan adds to it: on average, and the ends of the 94% range.
+    /// The outcome's total as things were.
     pub before: f64
+    /// How much the plan adds to that total, on average.
     pub gain: f64
+    /// The ends of the 94% range of what it adds.
     pub low: f64
     pub high: f64
     /// The chance that the plan is an improvement.
@@ -78,7 +82,11 @@ pub fn expected(src: str, name: str) -> Option<str> {
     .None
 }
 
-/// Fit the model with one chain and get ready to plan. Fails with the reason when it can't be done.
+/// Fit the model with one chain and get ready to split the spend better.
+///
+/// `name` is the outcome's column and `channels` are the columns of spend. Fails with the reason when it can't be done, and is
+/// nothing when the sampler can't start. Spend moves by the same share in every row, and carryover after the last row isn't
+/// counted. The plan is only as good as what the model says causes what.
 pub fn budget(src: str, csv: str, name: str, channels: [str], plan: ppl.nuts.Settings) -> Option<Budget> fails { Bad } {
     let .Some(mean) = expected(src, name) else { fail bad_plan("The lab can't tell what $name is expected to be from its line.") }
     let m = compile(src, csv)?

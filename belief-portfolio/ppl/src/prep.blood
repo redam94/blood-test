@@ -230,7 +230,10 @@ pub fn live_steps(recipe: str) -> Vec<str> {
     out
 }
 
-/// Carry out steps on the original, at most `upto` of them.
+/// Clean a table: read `raw` and carry out at most `upto` steps, in order.
+///
+/// A step is a line of plain words, such as `treat -999 as blank in temp` or `sales_log = log(sales)`. Nothing fails: when a step
+/// can't be done, `Cleaned.trouble` says why, and the steps after it are not run.
 pub fn prepare(raw: str, steps: [str], upto: u64) -> Cleaned { prepare_with(raw, steps, upto, []) }
 
 /// The same, with other tables at hand for the steps that need them.
@@ -264,9 +267,10 @@ pub fn is_reading(step: str) -> bool {
     try { reading(step, mut how)? } catch { Bad { .. } => step.starts_with("skip") || step.starts_with("pad") }
 }
 
-/// Do one more step. After trouble the sheet may be half changed, so nobody may use it then.
+/// Do one more step. Look at `trouble` afterwards: if it isn't empty, the table may be half changed and must not be used.
 pub fn Cleaned.further(mut c: Cleaned, step: str) { c.further_with(step, []) }
 
+/// The same, with other tables at hand for `join` and `add rows of`.
 pub fn Cleaned.further_with(mut c: Cleaned, step: str, tables: [Other]) {
     if c.trouble.len() > 0 { return }
     let before = c.sheet.from.len()
@@ -862,8 +866,9 @@ pub fn Sheet.stack(mut s: Sheet, mut r: Reader) fails { Bad } {
 pub struct Concern {
     /// The column it is about, or one past the last for the whole table.
     pub column: u64
+    /// What is the matter, in plain words.
     pub message: str
-    /// What each button says, and the step it adds.
+    /// Ways to deal with it: what to call each, and the step to add.
     pub cures: Vec<(str, str)>
 }
 

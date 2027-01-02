@@ -1,6 +1,6 @@
 namespace ppl
 
-priv fn fit(src: str, csv: str, target: f64) -> (Vec<ppl.diagnose.Summary>, u64) fails { Bad } {
+priv fn fit_four(src: str, csv: str, target: f64) -> (Vec<ppl.diagnose.Summary>, u64) fails { Bad } {
     let out: Vec<ppl.diagnose.Summary> = []
     let divergences: u64 = 0
     let all: Vec<Vec<f64>> = []
@@ -28,7 +28,7 @@ priv fn near(s: ppl.diagnose.Summary, want: f64) -> bool { std.f64.abs(s.mean - 
 
 test "a normal mean matches its exact posterior" {
     // Prior precision 1/4, data precision 5/9: mean (12/9) / (1/4 + 5/9), variance 1 / (1/4 + 5/9).
-    let (s, divergences) = fit("mu ~ normal(0, 2)\ny ~ normal(mu, 3)\n", "y\n1\n2\n3\n2\n4\n", 0.8)?
+    let (s, divergences) = fit_four("mu ~ normal(0, 2)\ny ~ normal(mu, 3)\n", "y\n1\n2\n3\n2\n4\n", 0.8)?
     let v = 1.0 / (0.25 + 5.0 / 9.0)
     assert near(s[0], 12.0 / 9.0 * v)
     assert std.f64.abs(s[0].sd / std.f64.sqrt(v) - 1.0) < 0.05
@@ -42,7 +42,7 @@ test "priors alone come back with their own moments, so every transform carries 
         ("x ~ beta(2, 5)", 0.2857142857142857), ("x ~ uniform(-1, 5)", 2.0), ("x ~ lognormal(0, 0.5)", 1.1331484530668263), ("x ~ laplace(1, 2)", 1.0),
     ]
     for t in cases {
-        let (s, _) = fit(t.0, "", 0.9)?
+        let (s, _) = fit_four(t.0, "", 0.9)?
         assert near(s[0], t.1)
         assert s[0].rhat < 1.01
     }
@@ -51,9 +51,9 @@ test "priors alone come back with their own moments, so every transform carries 
 test "a centered funnel is reported and a noncentered one is not" {
     let head = "v ~ normal(0, 3)\ns = exp(v / 2)\n"
     let csv = "g\na\nb\nc\nd\ne\nf\n"
-    let (_, bad) = fit("${head}x[g] ~ normal(0, s)\n", csv, 0.8)?
+    let (_, bad) = fit_four("${head}x[g] ~ normal(0, s)\n", csv, 0.8)?
     assert bad > 0
-    let (s, good) = fit("${head}x[g] ~ normal(0, s) noncentered\n", csv, 0.8)?
+    let (s, good) = fit_four("${head}x[g] ~ normal(0, s) noncentered\n", csv, 0.8)?
     assert good == 0
     assert near(s[0], 0.0)
     assert std.f64.abs(s[0].sd / 3.0 - 1.0) < 0.06

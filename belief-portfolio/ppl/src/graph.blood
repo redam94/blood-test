@@ -118,6 +118,7 @@ pub struct Held {
 }
 
 @derive(std.Default)
+/// A model as a list of steps, with the slopes worked out backwards. Only `size` and `gradient` are for use from outside.
 pub struct Graph {
     pub nodes: Vec<Node> = []
     pub v: Vec<Vec<f64>> = []
@@ -689,7 +690,7 @@ pub fn Graph.evaluate(mut g: Graph, q: [f64]) {
     }
 }
 
-/// The log density at `q`, with its gradient written to `grad`.
+/// The log density at position `q`, up to a constant, with its slopes left in `grad`. Both lists are `size` long.
 pub fn Graph.gradient(mut g: Graph, q: [f64], mut grad: [f64]) -> f64 {
     if g.held.len() == 1 && g.held[0].summed { return g.summed(q, mut grad) }
     for i in 0..g.hot.len() {

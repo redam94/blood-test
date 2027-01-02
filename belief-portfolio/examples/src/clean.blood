@@ -1,0 +1,27 @@
+/// Clean a table in plain words, then fit it.
+namespace examples.clean
+
+const RAW: str = "store,temp,sales\nNorth,-999,120\nnorth,14,150\nSouth,18,190\nsouth,21,230\nSouth,24,250\nnorth,11,130\n"
+
+const MODEL: str = r#"
+temp ~ normal(15, 10)
+base ~ normal(100, 50)
+warm ~ normal(0, 20)
+noise ~ half_normal(30)
+sales ~ normal(base + warm * (temp - 15), noise)
+"#
+
+pub fn main() fails { std.sys.IoError, std.Malformed, ppl.Bad } {
+    provide { std.sys.Host } {
+        // What looks wrong with the table, and a step that would deal with it.
+        for c in ppl.prepare(RAW, [], 0).sheet.concerns() {
+            std.sys.Stdio.write_out("${c.message}\n    ${c.cures[0].1}\n")?
+        }
+        let clean = ppl.prepare(RAW, ["treat -999 as blank in temp", "tidy store"], 2)
+        if clean.trouble.len() > 0 {
+            std.sys.Stdio.write_out("Step ${clean.done.len() + 1}: ${clean.trouble}\n")?
+            return
+        }
+        std.sys.Stdio.write_out(ppl.fit(MODEL, clean.sheet.csv(), ppl.Options {})?.table())?
+    }
+}

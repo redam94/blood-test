@@ -3,6 +3,7 @@ namespace ppl
 
 /// A table beside the main one, to join to it.
 pub struct Other {
+    /// What steps call it, and its cells.
     pub name: str
     pub sheet: Sheet
     /// Why it can't be used yet. Empty if it can.

@@ -1,0 +1,111 @@
+namespace ppl
+
+const EIGHT_DATA: str = "school,effect,error\nA,28,15\nB,8,10\nC,-3,16\nD,7,11\nE,-1,9\nF,1,11\nG,18,10\nH,12,18\n"
+const EIGHT_MODEL: str = "mu ~ normal(0, 5)\ntau ~ half_cauchy(5)\ntheta[school] ~ normal(mu, tau) noncentered\neffect ~ normal(theta[school], error)\n"
+
+test "a fit has every chain, a summary of every quantity, and nothing to warn about" {
+    let f = fit(EIGHT_MODEL, EIGHT_DATA, Options {})?
+    assert f.runs.len() == 4
+    assert f.model.labels.len() == 10 && f.summaries.len() == 10
+    assert f.warnings().len() == 0 && f.divergences() == 0
+    let .Some(tau) = f.summary("tau") else { assert false }
+    // The exact mean, by integrating over mu and tau.
+    assert std.f64.abs(tau.mean - 3.60) < 0.3
+    assert f.summary("theta[A]").is_some() && f.summary("theta[Z]").is_none()
+    let .Some(k) = f.find("tau") else { assert false }
+    assert f.draws(k).len() == 4000
+    assert std.text.lines(f.table()).len() == 11
+}
+
+test "chains run by hand and gathered are the fit, draw for draw" {
+    let o = Options { chains: 2 }
+    let whole = fit(EIGHT_MODEL, EIGHT_DATA, o)?
+    let m = compile(EIGHT_MODEL, EIGHT_DATA)?
+    let runs: Vec<ppl.nuts.Run> = []
+    for i in 0..2u64 { if ppl.nuts.run(mut m, o.chain(i)) is .Some(r) { runs.push(move r) } }
+    let apart = gather(move m, move runs)?
+    assert apart.draws(1) == whole.draws(1)
+    assert whole.runs[0].draws != whole.runs[1].draws
+}
+
+test "the seeds are the lab's" {
+    assert Options {}.chain(0).seed == 7919 && Options {}.chain(3).seed == 4 * 7919
+    assert Options { settings: ppl.nuts.Settings { seed: 2 } }.chain(0).seed == 1001 * 7919
+}
+
+priv fn refused(src: str, csv: str, o: Options) -> str { try { "fitted ${fit(src, csv, o)?.runs.len()}" } catch { Bad { message, .. } => message } }
+
+test "what can't be fitted says why" {
+    let plain = "mu ~ normal(0, 1)\ny ~ normal(mu, 1)"
+    assert std.text.contains(refused(plain, "y\n1\n2\n", Options { chains: 0 }), "at least one chain")
+    assert std.text.contains(refused(plain, "y\n1\n2\n", Options { settings: ppl.nuts.Settings { draws: 3 } }), "at least 4 draws")
+    assert std.text.contains(refused(plain, "y\n1\n2\n", Options { settings: ppl.nuts.Settings { target: 1.0 } }), "between 0 and 1")
+    assert std.text.contains(refused("mu ~ normall(0, 1)", "", Options {}), "normall")
+    assert std.text.contains(refused("x ~ normal(0, 1)\nlog_density(log(0 - square(x) - 1))", "", Options {}), "nowhere to start")
+}
+
+test "chains of different lengths can't be gathered" {
+    let m = compile("mu ~ normal(0, 1)", "")?
+    let runs: Vec<ppl.nuts.Run> = []
+    for n in [100u64, 200] { if ppl.nuts.run(mut m, ppl.nuts.Settings { draws: n }) is .Some(r) { runs.push(move r) } }
+    let said = try { "gathered ${gather(move m, move runs)?.runs.len()}" } catch { Bad { message, .. } => message }
+    assert std.text.contains(said, "don't belong together")
+}
+
+test "a funnel is warned about, by name" {
+    let f = fit("s ~ normal(0, 3)\nx[9] ~ normal(0, exp(s / 2))", "", Options {})?
+    let all = std.text.join(f.warnings(), " ")
+    assert f.divergences() > 0
+    assert std.text.contains(all, "diverged")
+}
+
+test "blank outcomes are forecast, in the order of the data" {
+    let f = fit("a ~ normal(0, 10)\nb ~ normal(0, 10)\ns ~ half_normal(1)\ny ~ normal(a + b * x, s)", "x,y\n1,2.1\n2,3.9\n3,6.2\n4,7.9\n5,\n6,\n", Options {})?
+    let all = f.forecasts()
+    assert all.len() == 2
+    assert all[0].name == "y" && all[0].row == 4 && all[1].row == 5
+    assert std.f64.abs(all[0].mean - 10.0) < 0.5 && std.f64.abs(all[1].mean - 12.0) < 0.7
+    assert all[0].low < all[0].mean && all[0].mean < all[0].high
+}
+
+test "the better model scores higher on rows it has not seen" {
+    let csv = "x,y\n1,2.1\n2,3.9\n3,6.2\n4,7.9\n5,10.1\n6,11.8\n7,14.2\n8,15.9\n"
+    let .Some(line) = fit("a ~ normal(0, 10)\nb ~ normal(0, 10)\ns ~ half_normal(5)\ny ~ normal(a + b * x, s)", csv, Options {})?.score() else { assert false }
+    let .Some(flat) = fit("a ~ normal(0, 10)\ns ~ half_normal(5)\ny ~ normal(a, s)", csv, Options {})?.score() else { assert false }
+    assert line.each.len() == 8
+    assert line.total > flat.total + 4.0
+}
+
+test "priors alone ignore the outcomes" {
+    let .Some(mu) = fit("mu ~ normal(0, 1)\ny ~ normal(mu, 0.1)", "y\n50\n51\n", Options { prior: true })?.summary("mu") else { assert false }
+    assert std.f64.abs(mu.mean) < 0.2
+}
+
+test "every step in docs/cleaning.md runs" {
+    let raw = "store,week,day,temp,price,tv,ads,sales\nNorth,1,2024-01-01,-999,$1.50,1,2,10\nnorth,2,2024-01-08,12,$2.00,2,3,20\nSouth,1,2024-01-01,,$1.00,3,1,1500\nN,2,2024-01-08,15,$1.20,2,2,30\n"
+    let prices = Other { name: "prices", sheet: prepare("store,cost\nNorth,1\nSouth,2\n", [], 0).sheet }
+    let february = Other { name: "february", sheet: prepare(raw, [], 0).sheet }
+    for s in [
+        "pad short rows", "number repeated names", "keep rows where sales > 0 and store = \"North\"", "remove rows where sales > 1000",
+        "remove rows with blanks in sales", "remove rows with blanks", "remove duplicate rows", "remove repeats of store, week", "sort by store, week descending",
+        "treat -999 as blank in temp", "fill blanks in temp with median", "fill blanks in temp with mean", "fill blanks in temp with previous",
+        "fill blanks in temp with most common", "fill blanks in temp with 3", "replace N with North in store", "tidy store", "merge rare values of store under 2 as other",
+        "read price as number", "read day as date", "limit sales between 0 and 500", "sales_log = log(sales)", "rename temp to warmth", "drop price",
+        "keep columns store, sales", "summarise by store: total = sum(sales)", "stack tv, ads into channel, spend", "join prices by store", "add rows of february",
+    ] {
+        let c = prepare_with(raw, [s.clone()], 1, [prices.clone(), february.clone()])
+        if c.trouble.len() > 0 { assert "$s: ${c.trouble}" == "" }
+    }
+    assert prepare("a title\nand more\nx,y\n1,2\n", ["skip first 2 lines"], 1).trouble == ""
+    assert prepare("week,channel,spend\n1,tv,3\n1,ads,4\n2,tv,5\n2,ads,6\n", ["spread spend by channel"], 1).trouble == ""
+}
+
+test "the model that opens docs/language.md compiles, with a power, a comparison and a statement over two lines" {
+    let m = compile("# Each shop has its own usual level, near a shared one.\ntypical ~ normal(50, 20)\nspread ~ half_normal(10)\nlevel[shop] ~ normal(typical, spread)\nnoise ~ half_normal(10)\nsales ~ normal(level[shop],\n    noise)\nsquared = typical ^ 2 + (spread >= 1)\n", "shop,sales\na,1\nb,2\n")?
+    assert m.labels == ["typical", "spread", "level[a]", "level[b]", "noise", "squared"]
+}
+
+test "a second table is read at its own length" {
+    let m = compile("effect[region] ~ normal(0, 1)\ny ~ normal(effect[region], 1)\ntests.lift ~ normal(effect[tests.region], tests.error)\n", "region,y\na,1\nb,2\na,3\n${enclose("tests", "region,lift,error\na,1,0.5\n", "")}")?
+    assert m.sites.len() == 2 && m.sites[1].seen.len() == 1
+}

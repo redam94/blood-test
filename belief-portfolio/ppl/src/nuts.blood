@@ -13,60 +13,76 @@ const SMOOTH: f64 = 0.8
 /// An energy error this large means the trajectory has left the posterior.
 const LOST: f64 = 1000.0
 
+/// What one chain does. The defaults are plain NUTS: 500 steps of warm-up, then 1,000 draws.
+///
+/// `ppl.Options {}` also turns on `choose`, as the lab does.
 pub struct Settings {
+    /// Where the chain's random numbers come from. The same seed, model and data give the same draws. Give every chain its own.
     pub seed: u64 = 1
+    /// Transitions spent finding the posterior and tuning the steps. They are thrown away.
     pub warmup: u64 = 500
+    /// Draws kept after warm-up.
     pub draws: u64 = 1000
+    /// The share of steps to accept, between 0 and 1. Closer to 1 takes smaller steps: slower, with fewer divergences.
     pub target: f64 = 0.9
-    /// Let the step shrink where the path gets rough, as WALNUTS does. See `Chain.stride`.
+    /// Use WALNUTS: let the step shrink where the path gets rough. Worth trying on a funnel that can't be rewritten.
     pub local: bool = false
     /// Learn directions the posterior is long or thin in, as well as a scale for each coordinate.
     pub joint: bool = false
     /// Start with a scale for each coordinate, and go over to directions if they prove better on the way.
     pub choose: bool = false
-    /// Keep one speed and only change direction, as MAMS does. See `Chain.glide`.
+    /// Use MAMS: keep one speed and only change direction. An experiment, and rarely the better choice here.
     pub micro: bool = false
-    /// Skip the sampling and draw from the closest normal instead. See `ppl.path`.
+    /// Skip the sampling and draw from the closest normal instead (Pathfinder). See `Run.reach` for whether it can be trusted.
+    /// It works only for models without sampled discrete parameters.
     pub quick: bool = false
     /// Doublings allowed for each path, up to 10. Each one can double its length.
     pub depth: u64 = DEPTH
-    /// Transitions after warm-up whose whole path is kept.
+    /// How many transitions after warm-up to keep the whole path of, for drawing. See `Run.path`.
     pub traced: u64 = 0
 }
 
+/// One finished chain. Its lists are flat: whole rows, one after another.
 pub struct Run {
-    /// One row per draw, one column per reported quantity.
+    /// The draws: a row for each, with a number for each of `Model.labels`. Draw `t` of quantity `k` is at `t * labels.len() + k`.
     pub draws: Vec<f64>
+    /// Draws whose path ran into trouble. Any at all means a part of the posterior may be missing.
     pub divergences: u64
     /// Which draws those were, counted from 0.
     pub lost: Vec<f64>
     /// Draws whose trajectory was cut off at the longest allowed.
     pub capped: u64
+    /// Gradients worked out, warm-up included. This is what the time goes on.
     pub gradients: u64
+    /// The step size that warm-up settled on.
     pub step: f64
-    /// With `quick`, the Pareto tail shape of its weights.
+    /// With `quick`, the Pareto k of its weights. Below 0.7 the quick look can be trusted. Without `quick` it is 0.
     pub reach: f64 = 0.0
     /// With `choose`, whether this chain went over to directions.
     pub turned: bool = false
-    /// For each simulated data set, what `Site.measure` makes of every observed statement in turn.
+    /// For each simulated data set, `ppl.STATS + ppl.BINS` numbers for every entry of `Model.sites` in turn. See `Site.measure`.
     pub checks: Vec<f64>
-    /// One row per draw, one column per predicted blank, up to `MAX_PREDICTED` of them.
+    /// Draws for the blank outcomes: a row for each draw, with a number for each blank, up to `ppl.MAX_PREDICTED` of them.
     pub predictions: Vec<f64>
-    /// Simulated outcomes row by row, for drawing. See `ppl.Watch`.
+    /// Simulated outcomes, for drawing the fit: for each simulated data set, the rows `Site.shown` names of the first
+    /// `ppl.FITTED` entries of `Model.sites`.
     pub fits: Vec<f64>
-    /// Log prior, log likelihood and each observed value's share, every few draws. See `ppl.Model.tell`.
+    /// Rows of `Model.outline().width()` numbers, one every few draws: the log prior, the log likelihood, then each observed
+    /// value's share of it. This is what `ppl.loo.score` reads. Empty where `Model.outline().on` is false.
     pub records: Vec<f64>
     /// Every position the traced transitions passed through on the way to their draws.
     pub path: Vec<f64>
 }
 
-/// Splitmix64.
+/// Random numbers that can be repeated (splitmix64).
 @derive(Copy)
 pub struct Rng { state: u64 }
 
+/// A stream of its own for every seed.
 pub fn Rng.new(seed: u64) -> Rng { Rng { state: seed } }
 
 @overflow(wrap)
+/// A number between 0 and 1.
 pub fn Rng.uniform(mut r: Rng) -> f64 {
     r.state = r.state + 0x9e3779b97f4a7c15
     let z = r.state
@@ -76,6 +92,7 @@ pub fn Rng.uniform(mut r: Rng) -> f64 {
     (z >> 11).to_f64() / 9007199254740992.0
 }
 
+/// A number from the standard normal.
 pub fn Rng.normal(mut r: Rng) -> f64 {
     let a = r.uniform()
     let b = r.uniform()
@@ -525,6 +542,7 @@ pub struct Sampler {
     new: Spread
     s: Settings
     watch: ppl.Watch
+    /// What the chain has gathered so far. `Sampler.finish` hands it over.
     pub out: Run
     /// With `choose`, whether the directions have been taken up, and the diverged steps since.
     pub turned: bool = false
@@ -535,10 +553,12 @@ pub struct Sampler {
     pub done: u64 = 0
 }
 
-/// Where the chain is now, on the scale the sampler moves on.
+/// Where the chain is now, on the scale the sampler moves on. `Model.report` turns it into quantities.
 pub fn Sampler.place(a: Sampler) -> Vec<f64> { a.chain.here.q.clone() }
 
-/// Returns nothing if no starting point has a finite density.
+/// Get one chain ready without running it. Nothing if no starting point has a finite density, or if a quick look isn't possible.
+///
+/// Call `Sampler.advance` until it returns false, then `Sampler.finish`.
 pub fn start(mut m: ppl.Model, move s: Settings) -> Option<Sampler> {
     let n = m.graph.size
     m.graph.shake(s.seed)
@@ -681,12 +701,13 @@ priv fn Sampler.settle(mut a: Sampler) {
 @overflow(wrap)
 priv fn Sampler.dice(a: Sampler, i: u64) -> u64 { (a.s.seed ^ 0x2545f4914f6cdd1d) + (i + 1) * 0xd1342543de82ef95 }
 
-/// What the chain reports where it stands now.
+/// Write what the chain reports where it stands now to the end of `out`, in the order of `Model.labels`. `out` is not cleared first.
 pub fn Sampler.now(a: Sampler, mut m: ppl.Model, mut out: Vec<f64>) { m.report(a.chain.here.q, mut out) }
 
 /// Slopes worked out so far, warm-up included.
 pub fn Sampler.worked(a: Sampler) -> u64 { a.chain.gradients }
 
+/// The finished chain. Call it once `Sampler.advance` has returned false.
 pub fn Sampler.finish(move a: Sampler) -> Run {
     std.mem.swap(mut a.out.checks, mut a.watch.checks)
     std.mem.swap(mut a.out.predictions, mut a.watch.predictions)
@@ -698,7 +719,7 @@ pub fn Sampler.finish(move a: Sampler) -> Run {
     a.out
 }
 
-/// Run one chain from start to end.
+/// Run one chain from start to end. Nothing for the reasons `start` gives.
 pub fn run(mut m: ppl.Model, move s: Settings) -> Option<Run> {
     let .Some(a) = start(mut m, move s) else { return .None }
     while a.advance(mut m) {}

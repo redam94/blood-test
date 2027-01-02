@@ -1,0 +1,20 @@
+/// Fill in blank outcomes. The last two weeks have no sales yet. The data are simulated.
+namespace examples.forecast
+
+const MODEL: str = r#"
+start ~ normal(0, 50)
+growth ~ normal(0, 10)
+noise ~ half_normal(5)
+sales ~ normal(start + growth * week, noise)
+"#
+
+const DATA: str = "week,sales\n1,12\n2,15\n3,17\n4,21\n5,22\n6,26\n7,\n8,\n"
+
+pub fn main() fails { std.sys.IoError, std.Malformed, ppl.Bad } {
+    provide { std.sys.Host } {
+        let fit = ppl.fit(MODEL, DATA, ppl.Options {})?
+        for f in fit.forecasts() {
+            std.sys.Stdio.write_out("Row ${f.row + 1}: ${std.text.fmt_f64_fixed(f.mean, 1)} (${std.text.fmt_f64_fixed(f.low, 1)} to ${std.text.fmt_f64_fixed(f.high, 1)})\n")?
+        }
+    }
+}

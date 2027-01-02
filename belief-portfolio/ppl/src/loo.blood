@@ -125,6 +125,7 @@ pub struct Score {
     pub shapes: Vec<f64> = []
     /// How much better each value is predicted when it has been seen.
     pub gains: Vec<f64> = []
+    /// The sum of `each`, and its standard error. Higher is better, and only between models of the same values.
     pub total: f64 = 0.0
     pub error: f64 = 0.0
     /// Effective number of parameters.

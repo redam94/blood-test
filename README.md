@@ -68,6 +68,17 @@ The [engine page](https://redam94.github.io/blood-draw/inside/) explains each of
 - It is tested in Chrome, Firefox and WebKit on a desktop. Safari itself and real phones have not been tested.
 - A model that passes every check can still be wrong about what causes what.
 
+## Build with the language
+
+The language is a Blood package of its own. One call fits a model and says whether to trust it:
+
+```blood
+let fit = ppl.fit(model, csv, ppl.Options {})?
+std.sys.Stdio.write_out(fit.table())?
+```
+
+[How to add it](belief-portfolio/ppl/README.md) · [Guide](belief-portfolio/ppl/docs/guide.md) · [Language reference](belief-portfolio/ppl/docs/language.md) · [API reference](belief-portfolio/ppl/docs/api.md)
+
 ## Build it yourself
 
 You need [Blood](https://blood-lang.org) 0.0.28 and [wasi-sdk](https://github.com/WebAssembly/wasi-sdk), which `build.sh` looks for in `~/.local/wasi-sdk`. Set `WASI_SDK` to use another place.
@@ -91,6 +102,7 @@ cd tests && npm install && npm test     # the pages, in three browsers
 | Path | What it holds |
 | --- | --- |
 | [`belief-portfolio/ppl`](belief-portfolio/ppl) | The language: parser, derivatives, distributions, samplers, diagnostics and data cleaning |
+| [`belief-portfolio/examples`](belief-portfolio/examples) | Small programs that use the language as a package |
 | [`belief-portfolio/lab`](belief-portfolio/lab) | The pages' state, words, charts, examples and lessons |
 | [`belief-portfolio/lab-web`](belief-portfolio/lab-web) | The edge between Blood and the browser |
 | [`belief-portfolio/site`](belief-portfolio/site) | HTML, CSS, JavaScript, fonts and art |
