@@ -50,8 +50,8 @@ article .source code { padding: 0; background: none; }
 #find output { color: var(--fg-2); }
 #index { columns: 15rem; column-gap: 36px; margin-top: 20px; font-size: 13.5px; }
 #index section { break-inside: avoid; padding-bottom: 20px; }
-#index h3 { font-size: 13.5px; }
-#index h3 a { color: var(--fg); text-decoration: none; }
+#index p { font-weight: 600; }
+#index p a { color: var(--fg); text-decoration: none; }
 #index ul { margin: 4px 0 0; padding: 0; list-style: none; }
 #index li { padding-block: 2px; }
 #index li a { text-decoration: none; }

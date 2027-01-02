@@ -173,7 +173,7 @@ function page({ dir, file, name, h1, about }) {
   let body = out.join('\n');
   if (isApi) {
     const find = `<form id="find" role="search"><label for="find-word">Find a type or function</label> <input id="find-word" type="search" autocomplete="off" spellcheck="false" placeholder="warnings"> <output for="find-word"></output></form>`;
-    const all = index.map((s) => `<section><h3><a href="#${s.at}">${esc(s.words)}</a></h3>\n<ul>\n${s.items.map((n) => `<li><a href="#${n.at}"><code>${esc(n.words.replace(/^ppl\./, ''))}</code></a> <span>${esc(n.about)}</span></li>`).join('\n')}\n</ul></section>`).join('\n');
+    const all = index.map((s) => `<section><p><a href="#${s.at}">${esc(s.words)}</a></p>\n<ul>\n${s.items.map((n) => `<li><a href="#${n.at}"><code>${esc(n.words.replace(/^ppl\./, ''))}</code></a> <span>${esc(n.about)}</span></li>`).join('\n')}\n</ul></section>`).join('\n');
     body = body.replace('<!-- index -->', () => `${find}\n<div id="index">\n${all}\n</div>`);
   }
   const site = dir ? '../../' : '../';

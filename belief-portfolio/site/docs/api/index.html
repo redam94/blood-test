@@ -66,7 +66,7 @@
 <p>Every type and function you can rely on, written from the source. Anything else that is public is there for the package's own files and may change without notice.</p>
 <form id="find" role="search"><label for="find-word">Find a type or function</label> <input id="find-word" type="search" autocomplete="off" spellcheck="false" placeholder="warnings"> <output for="find-word"></output></form>
 <div id="index">
-<section><h3><a href="#fit-a-model">Fit a model</a></h3>
+<section><p><a href="#fit-a-model">Fit a model</a></p>
 <ul>
 <li><a href="#pplfit"><code>fit</code></a> <span>Compile a model, run every chain and summarise.</span></li>
 <li><a href="#pploptions"><code>Options</code></a> <span>How to run a fit.</span></li>
@@ -84,7 +84,7 @@
 <li><a href="#pplgather"><code>gather</code></a> <span>Make a fit out of chains that were run elsewhere, such as one in each of several workers.</span></li>
 <li><a href="#pplbad"><code>Bad</code></a> <span>Why something failed: where it went wrong, and what to do about it.</span></li>
 </ul></section>
-<section><h3><a href="#compile-a-model">Compile a model</a></h3>
+<section><p><a href="#compile-a-model">Compile a model</a></p>
 <ul>
 <li><a href="#pplcompile"><code>compile</code></a> <span>Read a model and its data.</span></li>
 <li><a href="#pplcompile_prior"><code>compile_prior</code></a> <span>Read a model and leave the observed values out, so that sampling it shows what the priors alone expect.</span></li>
@@ -98,7 +98,7 @@
 <li><a href="#pplenclose"><code>enclose</code></a> <span>The text to put behind the main table's for a source, or for one that can't be read yet and why.</span></li>
 <li><a href="#pplsources_of"><code>sources_of</code></a> <span>The names of the sources a model reads from, whether or not they exist.</span></li>
 </ul></section>
-<section><h3><a href="#check-and-describe-a-model">Check and describe a model</a></h3>
+<section><p><a href="#check-and-describe-a-model">Check and describe a model</a></p>
 <ul>
 <li><a href="#pplreview"><code>review</code></a> <span>Read a model that doesn't compile, and list what is wrong with it.</span></li>
 <li><a href="#pplreview-1"><code>Review</code></a> <span>Everything there is to say about a model that may not compile.</span></li>
@@ -110,7 +110,7 @@
 <li><a href="#pplnearest"><code>nearest</code></a> <span>The word most like this one, if any is close enough to be what was meant.</span></li>
 <li><a href="#pplfind_word"><code>find_word</code></a> <span>Where a word is: its line, and where it starts and ends there.</span></li>
 </ul></section>
-<section><h3><a href="#run-chains">Run chains</a></h3>
+<section><p><a href="#run-chains">Run chains</a></p>
 <ul>
 <li><a href="#pplnutssettings"><code>nuts.Settings</code></a> <span>What one chain does.</span></li>
 <li><a href="#pplnutsrun"><code>nuts.run</code></a> <span>Run one chain from start to end.</span></li>
@@ -127,18 +127,18 @@
 <li><a href="#pplnutsrnguniform"><code>nuts.Rng.uniform</code></a> <span>A number between 0 and 1.</span></li>
 <li><a href="#pplnutsrngnormal"><code>nuts.Rng.normal</code></a> <span>A number from the standard normal.</span></li>
 </ul></section>
-<section><h3><a href="#bring-your-own-sampler">Bring your own sampler</a></h3>
+<section><p><a href="#bring-your-own-sampler">Bring your own sampler</a></p>
 <ul>
 <li><a href="#pplgraphgraph"><code>graph.Graph</code></a> <span>A model as a list of steps, with the slopes worked out backwards.</span></li>
 <li><a href="#pplgraphgraphgradient"><code>graph.Graph.gradient</code></a> <span>The log density at position q, up to a constant, with its slopes left in grad.</span></li>
 </ul></section>
-<section><h3><a href="#summaries-and-convergence">Summaries and convergence</a></h3>
+<section><p><a href="#summaries-and-convergence">Summaries and convergence</a></p>
 <ul>
 <li><a href="#ppldiagnosesummarize"><code>diagnose.summarize</code></a> <span>Summarize one quantity.</span></li>
 <li><a href="#ppldiagnosesummary"><code>diagnose.Summary</code></a> <span>One quantity over every draw of every chain, and whether the chains agree on it.</span></li>
 <li><a href="#ppldiagnosequantile"><code>diagnose.quantile</code></a> <span>The value that the share p of a sorted list lies below.</span></li>
 </ul></section>
-<section><h3><a href="#check-the-model-against-the-data">Check the model against the data</a></h3>
+<section><p><a href="#check-the-model-against-the-data">Check the model against the data</a></p>
 <ul>
 <li><a href="#pplsite"><code>Site</code></a> <span>One observed statement.</span></li>
 <li><a href="#pplsitemeasure"><code>Site.measure</code></a> <span>Add the numbers kept for one data set to out.</span></li>
@@ -155,7 +155,7 @@
 <li><a href="#pplrecoverround"><code>recover.Round</code></a> <span>What one round found.</span></li>
 <li><a href="#pplrecoverwhy"><code>recover.why</code></a> <span>Why a model can't be checked this way, if it can't.</span></li>
 </ul></section>
-<section><h3><a href="#compare-models">Compare models</a></h3>
+<section><p><a href="#compare-models">Compare models</a></p>
 <ul>
 <li><a href="#ppllooscore"><code>loo.score</code></a> <span>records holds one row per draw, width numbers wide, as ppl.Model.tell writes them.</span></li>
 <li><a href="#ppllooscore-1"><code>loo.Score</code></a> <span>How well a fit predicts rows it has not seen.</span></li>
@@ -165,13 +165,13 @@
 <li><a href="#pplloosensitivity"><code>loo.sensitivity</code></a> <span>How much one quantity moves when a part of the model is nudged.</span></li>
 <li><a href="#pplmax_points"><code>MAX_POINTS</code></a> <span>Observed values followed one by one.</span></li>
 </ul></section>
-<section><h3><a href="#find-an-easier-form">Find an easier form</a></h3>
+<section><p><a href="#find-an-easier-form">Find an easier form</a></p>
 <ul>
 <li><a href="#pplrewriteeasier"><code>rewrite.easier</code></a> <span>Try other forms of the same model and keep the ones that sample clearly better.</span></li>
 <li><a href="#pplrewriteeasier-1"><code>rewrite.Easier</code></a> <span>A model that is easier to sample, or the one that came in if no change was worth it.</span></li>
 <li><a href="#pplrewriteworth"><code>rewrite.worth</code></a> <span>Effective draws for each thousand gradients in a short run, less for every sign of trouble.</span></li>
 </ul></section>
-<section><h3><a href="#plan-spending">Plan spending</a></h3>
+<section><p><a href="#plan-spending">Plan spending</a></p>
 <ul>
 <li><a href="#pplbudget"><code>budget</code></a> <span>Fit the model with one chain and get ready to split the spend better.</span></li>
 <li><a href="#pplbudget-1"><code>Budget</code></a> <span>A fit that is ready to plan spending with.</span></li>
@@ -181,7 +181,7 @@
 <li><a href="#pplcurve"><code>CURVE</code></a> <span>Points on each curve, from nothing to twice the spend.</span></li>
 <li><a href="#pplexpected"><code>expected</code></a> <span>What the outcome name is expected to be, written in the model's own language.</span></li>
 </ul></section>
-<section><h3><a href="#clean-data">Clean data</a></h3>
+<section><p><a href="#clean-data">Clean data</a></p>
 <ul>
 <li><a href="#pplprepare"><code>prepare</code></a> <span>Clean a table: read raw and carry out at most upto steps, in order.</span></li>
 <li><a href="#pplprepare_with"><code>prepare_with</code></a> <span>The same, with other tables at hand for the steps that need them.</span></li>

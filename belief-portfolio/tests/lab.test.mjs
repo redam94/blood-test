@@ -1330,6 +1330,8 @@ for (const name of (process.env.BROWSERS ?? "chrome,firefox,webkit").split(","))
           await page.goto(site.url + path);
           ids.set(new URL(site.url + path).pathname, new Set(await page.locator("[id]").evaluateAll(all => all.map(e => e.id))));
           links.push(...(await page.locator("a").evaluateAll(all => all.map(a => a.href))).filter(href => href.startsWith(site.url)).map(href => [path, new URL(href)]));
+          const levels = await page.locator("h1, h2, h3, h4").evaluateAll(all => all.map(e => +e.localName[1]));
+          assert.ok(levels[0] === 1 && levels.every((n, i) => !i || n <= levels[i - 1] + 1), `${path} skips a heading level`);
           for (const width of [1440, 1000, 820, 390, 320]) {
             await page.setViewportSize({ width, height: 800 });
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${path} at ${width}`);
