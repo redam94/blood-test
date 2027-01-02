@@ -61,3 +61,42 @@ mark::before { content: ""; position: absolute; inset: 0.04em 0; z-index: -1; ba
   .pages a { padding-inline: 8px; }
 }
 @media (max-width: 359px) { .pages a { padding-inline: 4px; } }
+
+/* The fit over the data. White is what happened and red is what the model expects, in every way of drawing it. */
+.views { display: inline-flex; flex-wrap: wrap; gap: 2px; margin: 0 0 12px; padding: 3px; background: var(--field); }
+h2 + .views { margin-top: 14px; }
+.views button { min-height: 32px; padding: 4px 14px; border: 0; background: none; color: var(--fg); font: 400 13.5px/1.4 var(--mono); cursor: pointer; }
+.views button:hover { background: var(--raise); }
+.views [aria-pressed="true"], .views [aria-pressed="true"]:hover { background: var(--stamp); color: var(--on-stamp); font-weight: 600; }
+.chart .reach { fill: var(--accent); fill-opacity: 0.22; stroke: none; }
+.chart .reach.inner { fill-opacity: 0.34; }
+.chart .reach.ahead { fill: var(--ahead); }
+.chart .midline { stroke-width: 1.5; }
+.chart .midline.ahead { stroke: var(--ahead); stroke-opacity: 1; }
+.chart .found { stroke: var(--fg); stroke-width: 2; stroke-linejoin: miter; }
+.chart .even { stroke: var(--edge); stroke-width: 1; }
+.chart .span.wide { stroke-width: 12; }
+.chart .seen.wide { stroke-width: 8; }
+.note + .key { margin-top: 8px; }
+.key { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0 0 12px; color: var(--fg-2); font-size: 13px; }
+.key span { display: inline-flex; align-items: center; gap: 8px; }
+.key .data { width: 8px; height: 8px; border-radius: 50%; background: var(--fg); }
+.key .data.thin { width: 16px; height: 2px; border-radius: 0; }
+.key :is(.reach, .inner, .blank) { width: 14px; height: 14px; border-radius: 0; background: var(--accent); opacity: 0.34; }
+.key .inner { opacity: 0.7; }
+.key .blank { background: var(--ahead); opacity: 0.6; }
+.reading { margin: 14px 0 0; padding: 12px 18px; background: var(--field); font-size: 14px; }
+.reading summary { min-height: 24px; color: var(--fg); font-weight: 600; cursor: pointer; }
+.reading p { max-width: 74ch; margin: 10px 0 0; color: var(--fg-2); font-size: 14px; line-height: 1.6; }
+.reading b { color: var(--fg); }
+.sketches { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px 28px; margin-top: 14px; }
+.sketch { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px; align-items: center; }
+.sketch p { margin: 0; }
+.sketch svg { display: block; width: 100%; background: var(--bg); }
+.sketch path { fill: none; stroke: none; stroke-linecap: round; }
+.sketch .reach { fill: var(--accent); fill-opacity: 0.4; }
+.sketch .bars { stroke: var(--accent); stroke-opacity: 0.55; stroke-width: 8; stroke-linecap: butt; }
+.sketch .found { stroke: var(--fg); stroke-width: 1.5; }
+.sketch .even { stroke: var(--edge); }
+.sketch .speck { stroke: var(--fg); stroke-width: 5; }
+.sketch .odd { stroke: var(--bad); }

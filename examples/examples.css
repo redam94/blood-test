@@ -44,6 +44,8 @@ main > section > :is(.two, #fitted) { max-width: 1240px; }
 #result[data-level] :is(.scene, #hill-tools) { display: none; }
 #fitted { margin-top: 18px; }
 #fitted .chart svg { height: 300px; }
+#fitted > .chart { grid-template-columns: fit-content(110px) minmax(0, 1fr); }
+#fitted .up .axis { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #fitted h4 { margin: 0 0 6px; font-size: 13.5px; font-weight: 400; color: var(--fg-2); }
 .split { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 18px 24px; }
 #fitted .split svg { height: 130px; }

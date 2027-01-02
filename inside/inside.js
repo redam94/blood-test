@@ -298,10 +298,16 @@ function hold(tip) {
 /** Keep a linked section in view while the figures above it fill in, until the visitor takes over. */
 function arrive() {
   const there = location.hash && document.getElementById(location.hash.slice(1));
-  if (!there) return;
+  // The page starts without smooth scrolling. WebKit would begin to glide to the section before this runs, and end up
+  // where the section used to be.
+  const glide = () => (document.documentElement.style.scrollBehavior = "");
+  if (!there) return glide();
   const watch = new ResizeObserver(() => there.scrollIntoView({ behavior: "instant" }));
   watch.observe(document.querySelector("main"));
-  const done = () => watch.disconnect();
+  const done = () => {
+    watch.disconnect();
+    glide();
+  };
   for (const taken of ["wheel", "touchstart", "pointerdown", "keydown"]) addEventListener(taken, done, { once: true, passive: true });
   setTimeout(done, 4000);
 }

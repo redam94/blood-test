@@ -204,6 +204,13 @@ try {
   }
   $("#pick").addEventListener("change", e => (location.hash = e.target.value));
   $("#change").addEventListener("click", () => open(at, !changed));
+  $("#fitted").addEventListener("click", e => {
+    const way = e.target.closest("[data-act='fit-view']");
+    if (!way || "busy" in $("#example").dataset) return;
+    call("lab_cases_view", cases, Number(way.dataset.n));
+    // The buttons were drawn again, so the one that was pressed needs the focus back.
+    document.getElementById(way.id)?.focus();
+  });
   addEventListener("hashchange", follow);
   follow();
 } catch (error) {
