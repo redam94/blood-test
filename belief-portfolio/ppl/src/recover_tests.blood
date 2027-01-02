@@ -56,7 +56,7 @@ test "both sets of outcomes count, whatever kind of line they are in" {
         // The same outcomes again should count the data twice, so take one from the other and the priors are left.
         let echo: Vec<Vec<f64>> = []
         for s in once.sites { echo.push(s.values.clone()) }
-        let twice = ppl.compile_twice(t.0, TABLE, move echo)?
+        let twice = ppl.compile_twice(t.0, TABLE, move echo, ppl.Bounds {})?
         let prior = ppl.compile_prior(t.0, TABLE)?
         assert twice.graph.size == once.graph.size && twice.labels.len() == once.labels.len()
         let n = once.graph.size

@@ -22,15 +22,14 @@ priv fn Parser.counted(p: Parser) -> bool { p.peek().kind == .Number && (marks(p
 /// A count as the side of a square matrix.
 pub fn Parser.side(mut p: Parser, usage: str) -> u64 fails { Bad } {
     let t = p.next()
-    if !(t.number >= 1.0 && t.number <= MAX_EXACT.to_f64() && t.number == std.f64.floor(t.number)) { fail bad_at(t, "The size must be a whole number from 1 to $MAX_EXACT, as in $usage.") }
+    if !(t.number >= 1.0 && t.number <= p.most.exact.to_f64() && t.number == std.f64.floor(t.number)) { fail bad_at(t, "The size must be a whole number from 1 to ${p.most.exact}, as in $usage.") }
     t.number.to_u64()
 }
 
 /// Refuse a matrix too big to factor at every step, before it is built.
 priv fn Parser.roomy(mut p: Parser, t: Token, n: u64) fails { Bad } {
-    if n > MAX_EXACT { fail bad_at(t, "This matrix would be $n by $n, and a structured covariance goes up to $MAX_EXACT by $MAX_EXACT.") }
-    p.cells += 6 * n * n
-    if p.cells > MAX_CELLS { fail bad_at(t, "This model and data together are too big for the browser.") }
+    if n > p.most.exact { fail bad_at(t, "This matrix would be $n by $n, and a structured covariance goes up to ${p.most.exact} by ${p.most.exact}.") }
+    p.claim(t, 6 * n * n)?
 }
 
 /// A single correlation. A fixed one is checked here, and a parameter that strays is rejected by the sampler.

@@ -47,7 +47,7 @@ priv fn word(src: str, t: Token) -> str { src[t.at..t.end] }
 
 /// What the outcome `name` is expected to be, written in the model's own language. Nothing if there is no saying.
 pub fn expected(src: str, name: str) -> Option<str> {
-    let read = try { Option.Some<Vec<Token>>(lex(src)?) } catch { Bad { .. } => Option.None<Vec<Token>> }
+    let read = try { Option.Some<Vec<Token>>(lex(src, Bounds.roomy().source)?) } catch { Bad { .. } => Option.None<Vec<Token>> }
     let .Some(ts) = read else { return .None }
     let start: u64 = 0
     while ts[start].kind != .End {
@@ -87,9 +87,12 @@ pub fn expected(src: str, name: str) -> Option<str> {
 /// `name` is the outcome's column and `channels` are the columns of spend. Fails with the reason when it can't be done, and is
 /// nothing when the sampler can't start. Spend moves by the same share in every row, and carryover after the last row isn't
 /// counted. The plan is only as good as what the model says causes what.
-pub fn budget(src: str, csv: str, name: str, channels: [str], plan: ppl.nuts.Settings) -> Option<Budget> fails { Bad } {
+pub fn budget(src: str, csv: str, name: str, channels: [str], plan: ppl.nuts.Settings) -> Option<Budget> fails { Bad } { budget_within(src, csv, name, channels, plan, Bounds {})? }
+
+/// The same, with other limits on size. See `ppl.Bounds`.
+pub fn budget_within(src: str, csv: str, name: str, channels: [str], plan: ppl.nuts.Settings, bounds: Bounds) -> Option<Budget> fails { Bad } {
     let .Some(mean) = expected(src, name) else { fail bad_plan("The lab can't tell what $name is expected to be from its line.") }
-    let m = compile(src, csv)?
+    let m = compile_within(src, csv, false, bounds)?
     if m.graph.held.len() > 0 { fail bad_plan("The model has discrete parameters that are sampled, and a plan can't be drawn from those yet.") }
     let more = ""
     let sets = ""
@@ -97,8 +100,8 @@ pub fn budget(src: str, csv: str, name: str, channels: [str], plan: ppl.nuts.Set
         more.push("zz_dial_$i ~ normal(1, 1)\n")
         sets.push("${channels[i]} = ${channels[i]} * zz_dial_$i, ")
     }
-    let wide = compile("$src\n${more}zz_total = sum(do($sets$mean))\nlog_density(zz_total)\n", csv)?
-    let (table, _) = unpack(csv)?
+    let wide = compile_within("$src\n${more}zz_total = sum(do($sets$mean))\nlog_density(zz_total)\n", csv, false, bounds)?
+    let (table, _) = unpack(csv, bounds)?
     let shares: Vec<f64> = []
     let all: f64 = 0.0
     for c in channels {

@@ -32,8 +32,11 @@ pub struct Round {
 
 /// Fit the model once. Each round then takes its truth from further along that chain.
 /// Fails with the reason when the model is not one this can check, and is nothing when the sampler can't start.
-pub fn begin(src: str, csv: str, plan: ppl.nuts.Settings, rounds: u64) -> Option<Rounds> fails { ppl.Bad } {
-    let m = ppl.compile(src, csv)?
+pub fn begin(src: str, csv: str, plan: ppl.nuts.Settings, rounds: u64) -> Option<Rounds> fails { ppl.Bad } { begin_within(src, csv, plan, rounds, ppl.Bounds {})? }
+
+/// The same, with other limits on size. See `ppl.Bounds`.
+pub fn begin_within(src: str, csv: str, plan: ppl.nuts.Settings, rounds: u64, bounds: ppl.Bounds) -> Option<Rounds> fails { ppl.Bad } {
+    let m = ppl.compile_within(src, csv, false, bounds)?
     if why(m) is .Some(w) { fail ppl.Bad { data: false, line: 1, col: 1, message: w } }
     let .Some(chain) = ppl.nuts.start(mut m, ppl.nuts.Settings { draws: rounds * APART, ..plan.clone() }) else { return .None }
     for _ in 0..plan.warmup { let _ = chain.advance(mut m) }
@@ -60,7 +63,7 @@ pub fn Rounds.next(mut r: Rounds) -> Option<Round> {
         // Blank in the data, blank here.
         for i in r.m.sites[k].holes() { sets[k][i] = std.f64.NAN }
     }
-    let made = try { Option.Some<ppl.Model>(ppl.compile_twice(r.src, r.csv, move sets)?) } catch { ppl.Bad { .. } => Option.None<ppl.Model> }
+    let made = try { Option.Some<ppl.Model>(ppl.compile_twice(r.src, r.csv, move sets, r.m.bounds)?) } catch { ppl.Bad { .. } => Option.None<ppl.Model> }
     let .Some(m) = made else { return .None }
     let .Some(a) = ppl.nuts.start(mut m, ppl.nuts.Settings { seed: r.plan.seed + 1000003 * r.done, ..r.plan.clone() }) else { return .None }
     // The same coordinates mean the same thing in both, unless effects were worked out exactly in one of them.

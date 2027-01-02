@@ -327,7 +327,7 @@ pub fn Watch.add(mut w: Watch, m: Model, t: u64) {
     let shown: u64 = 0
     for s in m.sites {
         for row in s.blanks {
-            if shown == MAX_PREDICTED { break }
+            if shown == m.bounds.predicted { break }
             w.predictions.push(s.one(m.graph, row, mut w.rng))
             shown += 1
         }

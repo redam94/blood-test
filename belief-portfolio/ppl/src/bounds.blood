@@ -1,0 +1,41 @@
+/// How big a model and its data may be.
+namespace ppl
+
+/// The sizes a model and its data are allowed, so that a slip is refused with a message instead of running out of memory.
+///
+/// `ppl.Bounds {}` is what a browser tab can carry, and what `ppl.compile` uses. `ppl.Bounds.roomy()` is what `ppl.fit` uses.
+/// To go further, set a field: `ppl.Bounds { exact: 2000, ..ppl.Bounds.roomy() }`.
+@derive(Copy)
+pub struct Bounds {
+    /// Rows in a table.
+    pub rows: u64 = 200000
+    /// Columns in a table.
+    pub columns: u64 = 200
+    /// Numbers the model may keep at once, its values for every row included. Each takes 8 bytes, and 8 more for its slope.
+    pub cells: u64 = 20000000
+    /// The side of a covariance matrix that is factored at every step, and so the distinct inputs of `gp` and `kernel`. The
+    /// time grows with its cube.
+    pub exact: u64 = 100
+    /// Parameters the sampler moves. Discrete ones are counted apart and have the same limit.
+    pub parameters: u64 = 500
+    /// Groups in a column, and the length of a vector or a list.
+    pub levels: u64 = 500
+    /// Columns or effects in one `multi_normal`, and the side of an `lkj`, `wishart` or `inv_wishart` matrix.
+    pub together: u64 = 10
+    /// Entries a worked-out quantity may have and still be listed among the results.
+    pub listed: u64 = 500
+    /// Characters in a model.
+    pub source: u64 = 20000
+    /// Blank outcomes to predict. Later ones are left out of `Fit.forecasts`.
+    pub predicted: u64 = 200
+    /// Observed values to follow one by one for `Fit.score`. With more than this there is no score.
+    pub points: u64 = 5000
+}
+
+/// What to say when a model needs more than `cells`.
+pub fn Bounds.heavy(b: Bounds) -> str { "This model and data together are too big: they need more than ${b.cells} numbers kept at once." }
+
+/// Room for a computer with a few gigabytes of memory to spare.
+pub fn Bounds.roomy() -> Bounds {
+    Bounds { rows: 5000000, columns: 2000, cells: 200000000, exact: 1000, parameters: 20000, levels: 10000, together: 30, listed: 5000, source: 200000, predicted: 5000, points: 50000 }
+}

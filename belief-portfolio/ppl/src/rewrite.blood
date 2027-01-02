@@ -21,8 +21,10 @@ pub struct Easier {
 }
 
 /// Effective draws for each thousand gradients in a short run, less for every sign of trouble.
-pub fn worth(src: str, csv: str) -> f64 {
-    let made = try { Option.Some<ppl.Model>(ppl.compile(src, csv)?) } catch { ppl.Bad { .. } => Option.None<ppl.Model> }
+pub fn worth(src: str, csv: str) -> f64 { worth_within(src, csv, ppl.Bounds {}) }
+
+priv fn worth_within(src: str, csv: str, bounds: ppl.Bounds) -> f64 {
+    let made = try { Option.Some<ppl.Model>(ppl.compile_within(src, csv, false, bounds)?) } catch { ppl.Bad { .. } => Option.None<ppl.Model> }
     let .Some(m) = made else { return -1.0 }
     let least = std.f64.INFINITY
     let gradients: u64 = 0
@@ -79,9 +81,12 @@ priv fn turned(lines: [str], k: u64) -> Option<(str, str)> {
 ///
 /// It adds or takes away `noncentered` and `summed`, one line at a time. The posterior stays the same. It makes short runs of
 /// every form, so allow for a couple of dozen small fits.
-pub fn easier(src: str, csv: str) -> Easier {
+pub fn easier(src: str, csv: str) -> Easier { easier_within(src, csv, ppl.Bounds {}) }
+
+/// The same, with other limits on size. See `ppl.Bounds`.
+pub fn easier_within(src: str, csv: str, bounds: ppl.Bounds) -> Easier {
     let best = src.clone()
-    let first = worth(src, csv)
+    let first = worth_within(src, csv, bounds)
     let now = first
     let changes: Vec<str> = []
     let tried: u64 = 0
@@ -90,11 +95,11 @@ pub fn easier(src: str, csv: str) -> Easier {
         let current = std.text.split(best, "\n")
         if turned(current, k) is .Some((model, change)) {
             // Lines the word doesn't belong on don't compile, and cost nothing.
-            let compiles = try { ppl.compile(model, csv)?.labels.len() > 0 } catch { ppl.Bad { .. } => false }
+            let compiles = try { ppl.compile_within(model, csv, false, bounds)?.labels.len() > 0 } catch { ppl.Bad { .. } => false }
             if !compiles { continue }
             tried += 1
             if tried > CHANGES { break }
-            let score = worth(model, csv)
+            let score = worth_within(model, csv, bounds)
             if score > 0.0 && score > WORTH * now {
                 now = score
                 best = model

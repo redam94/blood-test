@@ -62,7 +62,7 @@ pub struct Run {
     pub turned: bool = false
     /// For each simulated data set, `ppl.STATS + ppl.BINS` numbers for every entry of `Model.sites` in turn. See `Site.measure`.
     pub checks: Vec<f64>
-    /// Draws for the blank outcomes: a row for each draw, with a number for each blank, up to `ppl.MAX_PREDICTED` of them.
+    /// Draws for the blank outcomes: a row for each draw, with a number for each blank, up to `ppl.Bounds.predicted` of them.
     pub predictions: Vec<f64>
     /// Simulated outcomes, for drawing the fit: for each simulated data set, the rows `Site.shown` names of the first
     /// `ppl.FITTED` entries of `Model.sites`.

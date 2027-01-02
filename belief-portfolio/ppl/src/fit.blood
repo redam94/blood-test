@@ -12,6 +12,8 @@ pub struct Options {
     pub settings: ppl.nuts.Settings = ppl.nuts.Settings { choose: true }
     /// Leave the observed values out, so that only the priors speak.
     pub prior: bool = false
+    /// How big the model and its data may be.
+    pub bounds: Bounds = Bounds.roomy()
 }
 
 /// The settings for chain `i`, counted from 0, each with a seed of its own.
@@ -54,11 +56,11 @@ pub fn fit(src: str, csv: str, options: Options) -> Fit fails { Bad } {
     if options.chains == 0 { fail stopped("A fit needs at least one chain.") }
     if options.settings.draws < 4 { fail stopped("A chain needs at least 4 draws to be checked.") }
     if !(options.settings.target > 0.0 && options.settings.target < 1.0) { fail stopped("The target acceptance has to be between 0 and 1.") }
-    let m = if options.prior { compile_prior(src, csv)? } else { compile(src, csv)? }
+    let m = compile_within(src, csv, options.prior, options.bounds)?
     let runs: Vec<ppl.nuts.Run> = []
     for i in 0..options.chains {
         // A model remembers a little of the chain before, so each starts from a new one.
-        if i > 0 { m = if options.prior { compile_prior(src, csv)? } else { compile(src, csv)? } }
+        if i > 0 { m = compile_within(src, csv, options.prior, options.bounds)? }
         let .Some(r) = ppl.nuts.run(mut m, options.chain(i)) else { fail stopped("The sampler found nowhere to start. A prior or an outcome may rule out every value.") }
         runs.push(move r)
     }
@@ -148,10 +150,10 @@ pub fn Fit.warnings(f: Fit) -> Vec<str> {
     out
 }
 
-/// Predictions for the blank outcomes, in the order of the data, at most `MAX_PREDICTED` of them.
+/// Predictions for the blank outcomes, in the order of the data, at most `Bounds.predicted` of them.
 pub fn Fit.forecasts(f: Fit) -> Vec<Forecast> {
     let out: Vec<Forecast> = []
-    for s in f.model.sites { for row in s.blanks { if out.len() < MAX_PREDICTED { out.push(Forecast { name: s.name.clone(), row, mean: 0.0, low: 0.0, high: 0.0 }) } } }
+    for s in f.model.sites { for row in s.blanks { if out.len() < f.model.bounds.predicted { out.push(Forecast { name: s.name.clone(), row, mean: 0.0, low: 0.0, high: 0.0 }) } } }
     let width = out.len()
     for k in 0..width {
         let xs: Vec<f64> = []

@@ -132,7 +132,7 @@ pub fn Parser.owned(p: Parser, name: str) -> Option<u64> {
 pub fn Parser.apply(mut p: Parser, t: Token, which: u64, values: [Val]) -> Val fails { Bad } {
     let name = p.owns[which].name.clone()
     p.calls += 1
-    if p.calls > MAX_CALLS || p.g.nodes.len() > MAX_STEPS { fail bad_at(t, "This takes too many steps for the browser. Use fewer rows or a simpler function.") }
+    if p.calls > MAX_CALLS || p.g.nodes.len() > MAX_STEPS { fail bad_at(t, "This takes too many steps. Use fewer rows or a simpler function.") }
     if which >= p.ceiling { fail bad_at(t, "$name can only use functions from lines above it.") }
     if values.len() != p.owns[which].inputs.len() { fail bad_at(t, "$name takes ${p.owns[which].inputs.len()} inputs, but this gives ${values.len()}.") }
     let back = (p.i, p.ceiling, p.frame, p.plate, p.wide)
@@ -520,7 +520,7 @@ pub fn Parser.guided(mut p: Parser, t: Token, move name: str, shape: u64, exact:
     // With the priors alone there is no outcome to work them out from, so they are sampled.
     let drawn = exact && !p.prior && p.echo.len() == 0
     let n = p.size(shape)
-    if !drawn && p.g.size + n > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE parameters.") }
+    if !drawn && p.g.size + n > p.most.parameters { fail bad_at(t, "That is more than ${p.most.parameters} parameters.") }
     let outcome = p.symbols[i].val
     p.inspect(column, y, outcome, l)?
     let groups = p.groups[shape - GROUPS].index.clone()

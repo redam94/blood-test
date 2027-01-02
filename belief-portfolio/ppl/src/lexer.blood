@@ -15,12 +15,11 @@ priv struct Token {
     col: u64
 }
 
-const MAX_SOURCE: u64 = 20000
 
 priv fn bad_at(t: Token, move message: str) -> Bad { Bad { data: false, line: t.line, col: t.col, message } }
 
 /// Split a model into tokens. A line break inside brackets, or after an operator, does not end a statement.
-priv fn lex(src: str) -> Vec<Token> fails { Bad } {
+priv fn lex(src: str, most: u64) -> Vec<Token> fails { Bad } {
     let out: Vec<Token> = []
     let owned = std.bytes.of_str(src)
     let s = owned.view_of()
@@ -28,7 +27,7 @@ priv fn lex(src: str) -> Vec<Token> fails { Bad } {
     let line: u64 = 1
     let start: u64 = 0
     let depth: u64 = 0
-    if s.len() > MAX_SOURCE { fail Bad { data: false, line: 1, col: 1, message: "The model is too long. The limit is $MAX_SOURCE characters." } }
+    if s.len() > most { fail Bad { data: false, line: 1, col: 1, message: "The model is too long. The limit is $most characters." } }
     while i < s.len() {
         let c = s[i]
         let t = Token { kind: .Mark, mark: c, at: i, end: i + 1, line, col: i - start + 1 }

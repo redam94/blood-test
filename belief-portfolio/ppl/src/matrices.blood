@@ -23,7 +23,7 @@ pub fn Parser.literal(mut p: Parser, open: Token) -> Val fails { Bad } {
             shape = v.shape
         }
         parts.push(v)
-        if parts.len() > MAX_SIZE { fail bad_at(open, "A list can hold up to $MAX_SIZE entries.") }
+        if parts.len() > p.most.levels { fail bad_at(open, "A list can hold up to ${p.most.levels} entries.") }
         if !marks(p.peek(), 44) { break }
         let _ = p.next()
     }
@@ -36,7 +36,7 @@ pub fn Parser.literal(mut p: Parser, open: Token) -> Val fails { Bad } {
 pub fn Parser.stacked(mut p: Parser, t: Token, parts: [Val], shape: u64) -> Val fails { Bad } {
     let k = PLAIN + parts.len()
     let n = p.size(shape)
-    if parts.len() * n > MAX_CELLS { fail bad_at(t, "This model and data together are too big for the browser.") }
+    if parts.len() * n > p.most.cells { fail bad_at(t, p.most.heavy()) }
     let ids: Vec<u64> = []
     for v in parts { ids.push(if v.shape == shape { v.node } else { p.g.lookup(v.node, Vec.filled<u64>(n, 0)) }) }
     let node = p.g.gather_of(.Stack, move ids)
@@ -56,7 +56,7 @@ pub fn Parser.multiply(mut p: Parser, t: Token, a: Val, b: Val) -> Val fails { B
     if inner != b.shape && !(k == p.size(b.shape) && (inner >= PLAIN || b.shape >= PLAIN)) {
         fail bad_at(t, "For @, the columns on the left must match the rows on the right. The left side is ${p.form(a)}, and the right side is ${p.form(b)}.")
     }
-    if p.size(rows) * p.size(b.cols) > MAX_CELLS { fail bad_at(t, "This model and data together are too big for the browser.") }
+    if p.size(rows) * p.size(b.cols) > p.most.cells { fail bad_at(t, p.most.heavy()) }
     let node = p.g.matrix(.Multiply, a.node, b.node, k)
     // A row times a matrix is a vector again.
     if rows == ONE && b.cols != ONE && a.cols == ONE { return p.made(t, node, b.cols)? }
@@ -125,7 +125,7 @@ pub fn Parser.entries(mut p: Parser, open: Token, name: str, v: Val) -> Val fail
         if p.g.nodes[row.node].live { fail bad_at(open, "To index by a parameter, give both a row and a column: $name[row, column].") }
         if row.shape == v.shape && v.shape < PLAIN { return v }
         let cells: Vec<u64> = []
-        if p.g.len(row.node) * k > MAX_CELLS { fail bad_at(open, "This model and data together are too big for the browser.") }
+        if p.g.len(row.node) * k > p.most.cells { fail bad_at(open, p.most.heavy()) }
         for i in 0..p.g.len(row.node) {
             for j in 0..k { cells.push((p.g.v[row.node][i].to_u64() - 1) * k + j) }
         }
@@ -191,7 +191,7 @@ pub fn Parser.worked(mut p: Parser, t: Token, name: str) -> Val fails { Bad } {
         let x = p.sum()?
         let n = p.g.len(x.node)
         if x.shape == ONE || x.cols != ONE || p.g.nodes[x.node].live { fail bad_at(at, "kernel starts with a column to measure distance along, as in kernel(week, exp_quad(sd, length)).") }
-        if n > MAX_EXACT { fail bad_at(at, "This has $n values, and kernel takes up to $MAX_EXACT. f[week] ~ fast_gp(sd, length) can take more.") }
+        if n > p.most.exact { fail bad_at(at, "This has $n values, and kernel takes up to ${p.most.exact}. f[week] ~ hsgp(exp_quad(sd, length)) can take more.") }
         p.eat(44, "and a kernel, as in kernel(week, exp_quad(sd, length))")?
         let xs = p.g.v[x.node].clone()
         let k = p.kernels(xs)?
@@ -206,13 +206,13 @@ pub fn Parser.worked(mut p: Parser, t: Token, name: str) -> Val fails { Bad } {
             let _ = p.group(size)?
             p.eat(41, "to close identity")?
             let n = p.table.rows
-            if n > MAX_EXACT { fail bad_at(size, "There are $n data rows, and identity(${p.text(size)}) takes up to $MAX_EXACT.") }
+            if n > p.most.exact { fail bad_at(size, "There are $n data rows, and identity(${p.text(size)}) takes up to ${p.most.exact}.") }
             let xs = Vec.filled<f64>(n * n, 0.0)
             for i in 0..n { xs[i * n + i] = 1.0 }
             let node = p.g.fixed(move xs)
             return p.matrix(t, node, ROWS, ROWS)?
         }
-        if size.kind != .Number || !(size.number >= 1.0 && size.number <= 100.0 && size.number == std.f64.floor(size.number)) { fail bad_at(size, "Write identity(3), with a whole number up to 100.") }
+        if size.kind != .Number || !(size.number >= 1.0 && size.number <= p.most.exact.to_f64() && size.number == std.f64.floor(size.number)) { fail bad_at(size, "Write identity(3), with a whole number up to ${p.most.exact}.") }
         p.eat(41, "to close identity")?
         let n = size.number.to_u64()
         let xs = Vec.filled<f64>(n * n, 0.0)
@@ -245,7 +245,7 @@ pub fn Parser.worked(mut p: Parser, t: Token, name: str) -> Val fails { Bad } {
     if name == "diag" {
         if a.shape == ONE || a.cols != ONE { fail bad_at(at, "diag needs a vector to put on the diagonal.") }
         let n = p.size(a.shape)
-        if n * n > MAX_CELLS { fail bad_at(t, "This model and data together are too big for the browser.") }
+        if n * n > p.most.cells { fail bad_at(t, p.most.heavy()) }
         let node = p.g.matrix(.Diagonal, a.node, none, n)
         return p.matrix(t, node, a.shape, a.shape)?
     }

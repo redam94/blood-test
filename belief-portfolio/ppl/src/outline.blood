@@ -102,6 +102,7 @@ pub fn words() -> Vec<(str, str, bool)> {
         ("wishart(df, scale)", "an inverse covariance", true),
         ("inv_wishart(df, scale)", "a covariance", true),
         ("fast_gp(sd, length)", "a smooth curve, quickly", true),
+        ("hsgp(kernel, waves, reach)", "a curve with a kernel of your choice, quickly", true),
         ("gp(kernel)", "a smooth curve, exactly", true),
         ("random_walk(sd)", "a level that drifts", true),
         ("ar(rho, sd)", "a level that is pulled back", true),
@@ -158,7 +159,7 @@ pub fn words() -> Vec<(str, str, bool)> {
         ("matern32(sd, length)", "a kernel for rough curves", false),
         ("matern52(sd, length)", "a kernel in between", false),
         ("periodic(sd, length, period)", "a kernel that repeats", false),
-        ("linear(sd)", "a kernel for straight lines", false),
+        ("linear(sd, center)", "a kernel for straight lines", false),
         ("white(sd)", "a kernel for noise", false),
     ]
 }
@@ -439,22 +440,25 @@ priv fn gaping(tokens: [Token]) -> Option<Token> {
 
 /// Read a model that doesn't compile, and list what is wrong with it. A line that builds on a broken one
 /// is passed over, so that each mistake is told once.
-pub fn review(src: str, csv: str) -> Review {
+pub fn review(src: str, csv: str) -> Review { review_within(src, csv, Bounds {}) }
+
+/// The same, with other limits on size. See `ppl.Bounds`.
+pub fn review_within(src: str, csv: str, bounds: Bounds) -> Review {
     let out = Review {}
     let text = src.clone()
-    let (table, lent) = try { unpack(csv)? } catch { Bad { data, line, col, message } => {
+    let (table, lent) = try { unpack(csv, bounds)? } catch { Bad { data, line, col, message } => {
         out.flaws.push(flaw(src, data, line, col, message))
         return out
     } }
-    if src.len() > MAX_SOURCE {
-        out.flaws.push(flaw(src, false, 1, 1, "The model is too long. The limit is $MAX_SOURCE characters."))
+    if src.len() > bounds.source {
+        out.flaws.push(flaw(src, false, 1, 1, "The model is too long. The limit is ${bounds.source} characters."))
         return out
     }
     let lost: Vec<str> = []
     let tokens: Vec<Token> = []
     loop {
         let bad = try {
-            tokens = lex(text)?
+            tokens = lex(text, bounds.source)?
             Option.None<Flaw>
         } catch { Bad { line, col, message, .. } => Option.Some<Flaw>(flaw(text, false, line, col, message)) }
         if bad.is_none() {
@@ -467,7 +471,7 @@ pub fn review(src: str, csv: str) -> Review {
         out.flaws.push(f)
         if out.flaws.len() >= MOST { return out }
     }
-    let p = seed(src, move tokens, move table, false)
+    let p = seed(src, move tokens, move table, false, bounds)
     p.borrow(move lent)
     let columns = p.table.columns.len() + p.borrowed.len()
     while p.peek().kind != .End && out.flaws.len() < MOST {

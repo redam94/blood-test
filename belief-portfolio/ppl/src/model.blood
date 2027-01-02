@@ -26,11 +26,7 @@ const GROUPS: u64 = 2
 const PLAIN: u64 = 1000000
 
 const MAX_DEPTH: u64 = 100
-const MAX_SIZE: u64 = 500
-const MAX_CELLS: u64 = 20000000
-const MAX_TOGETHER: u64 = 10
 /// Cells of a matrix worth listing among the results.
-const MAX_LISTED: u64 = 500
 const TOGETHER: str = "multi_normal((mean, mean), (sd, sd), lkj(shape))"
 
 @derive(Copy)
@@ -105,6 +101,8 @@ pub struct Model {
     pub functions: Vec<str>
     /// Why outcomes simulated from it can't stand in for the real ones, if they can't. See `ppl.recover`.
     pub lonely: str
+    /// The sizes it was compiled with.
+    pub bounds: Bounds = Bounds {}
 }
 
 /// Write every reported quantity at position `q` to the end of `out`, in the order of `labels`.
@@ -129,6 +127,8 @@ pub struct Parser {
     i: u64 = 0
     depth: u64 = 0
     table: Table
+    /// How big everything may be.
+    most: Bounds = Bounds {}
     g: ppl.graph.Graph = ppl.graph.Graph.new()
     symbols: Vec<Symbol> = []
     groups: Vec<Group> = []
@@ -191,18 +191,23 @@ pub struct Parser {
 ///
 /// `csv` has names in its first row, separated by commas or tabs. Pass `""` for a model without data. Sources that the model
 /// reads at their own length go behind the main table, each wrapped by `ppl.enclose`.
-pub fn compile(src: str, csv: str) -> Model fails { Bad } { build(src, csv, false, [])? }
+pub fn compile(src: str, csv: str) -> Model fails { Bad } { build(src, csv, false, [], Bounds {})? }
 
 /// Read a model and leave the observed values out, so that sampling it shows what the priors alone expect.
-pub fn compile_prior(src: str, csv: str) -> Model fails { Bad } { build(src, csv, true, [])? }
+pub fn compile_prior(src: str, csv: str) -> Model fails { Bad } { build(src, csv, true, [], Bounds {})? }
+
+/// Read a model with other limits on its size. `prior` leaves the observed values out, as `ppl.compile_prior` does.
+///
+/// See `ppl.Bounds`. Nothing else about the model changes: with the same seed it gives the same draws under any limits.
+pub fn compile_within(src: str, csv: str, prior: bool, bounds: Bounds) -> Model fails { Bad } { build(src, csv, prior, [], bounds)? }
 
 /// The same parameters explaining the data and a second set of outcomes, which has a list for each of the model's `sites`.
-pub fn compile_twice(src: str, csv: str, move echo: Vec<Vec<f64>>) -> Model fails { Bad } { build(src, csv, false, move echo)? }
+pub fn compile_twice(src: str, csv: str, move echo: Vec<Vec<f64>>, bounds: Bounds) -> Model fails { Bad } { build(src, csv, false, move echo, bounds)? }
 
-priv fn build(src: str, csv: str, prior: bool, move echo: Vec<Vec<f64>>) -> Model fails { Bad } {
-    let (table, lent) = unpack(csv)?
-    let tokens = lex(src)?
-    let p = seed(src, move tokens, move table, prior)
+priv fn build(src: str, csv: str, prior: bool, move echo: Vec<Vec<f64>>, bounds: Bounds) -> Model fails { Bad } {
+    let (table, lent) = unpack(csv, bounds)?
+    let tokens = lex(src, bounds.source)?
+    let p = seed(src, move tokens, move table, prior, bounds)
     p.borrow(move lent)
     p.echo = move echo
     while p.peek().kind != .End {
@@ -230,7 +235,7 @@ priv fn build(src: str, csv: str, prior: bool, move echo: Vec<Vec<f64>>) -> Mode
         if p.g.strays(z, low, high) { fail bad_at(t, "Another prior, outcome or log_density depends on ${p.text(t)}, so it can't be worked out from this line alone. Write guided instead of integrated, which samples it.") }
     }
     p.g.finish()
-    let m = Model { graph: std.mem.take(mut p.g), labels: [], nodes: [], rows: p.table.rows, observed: p.observed, unused: [], notes: std.mem.take(mut p.notes), sites: std.mem.take(mut p.sites), joints: std.mem.take(mut p.joints), tops: std.mem.take(mut p.tops), prior, own_terms: p.own_terms, discrete: p.discrete, leaks: std.mem.take(mut p.leaks), pieces: std.mem.take(mut p.pieces), functions: p.signatures(), lonely: p.lonely.clone() }
+    let m = Model { graph: std.mem.take(mut p.g), labels: [], nodes: [], rows: p.table.rows, observed: p.observed, unused: [], notes: std.mem.take(mut p.notes), sites: std.mem.take(mut p.sites), joints: std.mem.take(mut p.joints), tops: std.mem.take(mut p.tops), prior, own_terms: p.own_terms, discrete: p.discrete, leaks: std.mem.take(mut p.leaks), pieces: std.mem.take(mut p.pieces), functions: p.signatures(), lonely: p.lonely.clone(), bounds }
     for i in 0..p.table.columns.len() {
         if !p.symbols[i].used { m.unused.push(p.symbols[i].name.clone()) }
     }
@@ -336,8 +341,8 @@ priv fn Parser.alone(mut p: Parser, start: u64, sites: u64) {
 }
 
 /// A parser that knows the columns and has read nothing yet.
-priv fn seed(src: str, move tokens: Vec<Token>, move table: Table, prior: bool) -> Parser {
-    let p = Parser { src: src.clone(), tokens, table, prior }
+priv fn seed(src: str, move tokens: Vec<Token>, move table: Table, prior: bool, most: Bounds) -> Parser {
+    let p = Parser { src: src.clone(), tokens, table, prior, most }
     for i in 0..p.table.columns.len() {
         let numbers = p.table.columns[i].numbers.clone()
         let node = if numbers.len() > 0 { p.g.fixed(move numbers) } else { ppl.graph.NONE }
@@ -438,7 +443,7 @@ pub fn Parser.group(mut p: Parser, t: Token) -> u64 fails { Bad } {
             g.levels.push(s.clone())
         }
     }
-    if g.levels.len() > MAX_SIZE { fail bad_at(t, "$name has ${g.levels.len()} different values. The limit is $MAX_SIZE.") }
+    if g.levels.len() > p.most.levels { fail bad_at(t, "$name has ${g.levels.len()} different values. The limit is ${p.most.levels}.") }
     p.groups.push(move g)
     GROUPS + p.groups.len() - 1
 }
@@ -446,9 +451,14 @@ pub fn Parser.group(mut p: Parser, t: Token) -> u64 fails { Bad } {
 /// Accept a new node, unless data alone already makes it break.
 pub fn Parser.made(mut p: Parser, t: Token, node: u64, shape: u64) -> Val fails { Bad } { p.matrix(t, node, shape, ONE)? }
 
+/// Count numbers that are about to be kept, and refuse them while they are still only a plan.
+pub fn Parser.claim(mut p: Parser, t: Token, cells: u64) fails { Bad } {
+    p.cells += cells
+    if p.cells > p.most.cells { fail bad_at(t, p.most.heavy()) }
+}
+
 pub fn Parser.matrix(mut p: Parser, t: Token, node: u64, shape: u64, cols: u64) -> Val fails { Bad } {
-    p.cells += p.g.len(node)
-    if p.cells > MAX_CELLS { fail bad_at(t, "This model and data together are too big for the browser.") }
+    p.claim(t, p.g.len(node))?
     if !p.g.nodes[node].live {
         for i in 0..p.g.len(node) {
             if !std.f64.is_finite(p.g.v[node][i]) && !(p.endless && !std.f64.is_nan(p.g.v[node][i])) {
@@ -538,7 +548,7 @@ pub fn Parser.brackets(p: Parser) -> u64 {
 pub fn Parser.along(mut p: Parser) -> u64 fails { Bad } {
     let t = p.next()
     if t.kind != .Number { return p.group(t)? }
-    if !(t.number >= 1.0 && t.number <= MAX_SIZE.to_f64() && t.number == std.f64.floor(t.number)) { fail bad_at(t, "A length is a whole number from 1 to $MAX_SIZE.") }
+    if !(t.number >= 1.0 && t.number <= p.most.levels.to_f64() && t.number == std.f64.floor(t.number)) { fail bad_at(t, "A length is a whole number from 1 to ${p.most.levels}.") }
     PLAIN + t.number.to_u64()
 }
 
@@ -561,7 +571,7 @@ pub fn Parser.derived(mut p: Parser, t: Token, move name: str, shape: u64, index
     }
     if indexed && v.shape == ONE { fail bad_at(t, "This gives a single number, so write $name without the brackets.") }
     if v.shape != ROWS && v.cols != ROWS && p.g.nodes[v.node].live {
-        if p.g.len(v.node) <= MAX_LISTED { p.reports.push(Report { name: name.clone(), val: v }) } else { p.notes.push("$name has ${p.g.len(v.node)} entries, so it isn't listed.") }
+        if p.g.len(v.node) <= p.most.listed { p.reports.push(Report { name: name.clone(), val: v }) } else { p.notes.push("$name has ${p.g.len(v.node)} entries, so it isn't listed.") }
     }
     p.symbols.push(Symbol { name, val: v, role: .Derived })
 }
@@ -854,7 +864,7 @@ pub fn Parser.rising(mut p: Parser, t: Token, move name: str, shape: u64) fails 
     p.eat(41, "to close ordered")?
     if c.info.support != .Real || c.parts != ppl.graph.NONE || c.limits.form != .Plain || c.info.dist == .Point { fail bad_at(at, "ordered takes a distribution over all numbers, such as normal(0, 2).") }
     let n = p.size(shape)
-    if p.g.size + n > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE parameters.") }
+    if p.g.size + n > p.most.parameters { fail bad_at(t, "That is more than ${p.most.parameters} parameters.") }
     let z = p.g.input(n)
     let node = z
     if n > 1 {
@@ -936,7 +946,7 @@ pub fn Parser.latent(mut p: Parser, t: Token, at: Token, name: str, c: Call, n: 
         if c.limits.form != .Plain { fail bad_at(at, "${c.usage()} works for data here, not for a parameter.") }
         if c.parts != ppl.graph.NONE { fail bad_at(at, "A mixture of counts works for data, not for a parameter.") }
         p.discrete += n
-        if p.discrete > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE discrete values.") }
+        if p.discrete > p.most.parameters { fail bad_at(t, "That is more than ${p.most.parameters} discrete values.") }
         let low: f64 = if s == .Category { 1.0 } else { 0.0 }
         let high: f64 = if s == .Category { c.k.to_f64() } else if s == .Binary { 1.0 } else { std.f64.INFINITY }
         let ends = c.info.dist == .UniformInt
@@ -970,13 +980,13 @@ pub fn Parser.latent(mut p: Parser, t: Token, at: Token, name: str, c: Call, n: 
 
 pub fn Parser.parameter(mut p: Parser, t: Token, move name: str, shape: u64) fails { Bad } {
     let at = p.peek()
-    if p.wide != ONE && p.size(shape) * p.size(p.wide) > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE parameters.") }
+    if p.wide != ONE && p.size(shape) * p.size(p.wide) > p.most.parameters { fail bad_at(t, "That is more than ${p.most.parameters} parameters.") }
     if at.kind == .Name && grand(p.text(at)) && marks(p.look(1), 40) { return p.grandly(t, at, move name, shape)? }
     if at.kind == .Name && (p.text(at) == "guided" || p.text(at) == "integrated") && marks(p.look(1), 40) { return p.guided(t, move name, shape, p.text(at) == "integrated")? }
     if at.kind == .Name && p.text(at) == "ordered" && marks(p.look(1), 40) { return p.rising(t, move name, shape)? }
     let c = p.call(shape, name)?
     let n = p.size(shape) * p.size(p.wide)
-    if p.g.size + n > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE parameters.") }
+    if p.g.size + n > p.most.parameters { fail bad_at(t, "That is more than ${p.most.parameters} parameters.") }
     let (a, b) = (c.args[0], c.args[1])
     let free = p.peek()
     let summed = free.kind == .Name && p.text(free) == "summed"
@@ -1153,7 +1163,7 @@ pub fn Parser.fill(mut p: Parser, t: Token, at: Token, i: u64, c: Call) -> u64 f
     let name = p.symbols[i].name.clone()
     let gaps = p.table.columns[i].gaps.clone()
     let n = gaps.len()
-    if p.g.size + n > MAX_SIZE { fail bad_at(t, "$name is blank in ${rows_of(n)}, and each one needs a parameter. The limit is $MAX_SIZE.") }
+    if p.g.size + n > p.most.parameters { fail bad_at(t, "$name is blank in ${rows_of(n)}, and each one needs a parameter. The limit is ${p.most.parameters}.") }
     let x = if counts(c.info.support) || c.info.support == .Category {
         p.latent(t, at, name, c, n)?
     } else {
@@ -1279,7 +1289,7 @@ pub fn Parser.together(mut p: Parser) fails { Bad } {
     p.eat(41, "after the names")?
     p.eat(126, "after the names")?
     let count = names.len()
-    if count > MAX_TOGETHER { fail bad_at(first, "That is more than $MAX_TOGETHER names together.") }
+    if count > p.most.together { fail bad_at(first, "That is more than ${p.most.together} names together.") }
     let d = p.next()
     if d.kind != .Name || p.text(d) != "multi_normal" { fail bad_at(d, "Several names together need $TOGETHER. For columns in the data, [y1, y2] ~ takes other multivariate distributions.") }
     p.plate = if data { ONE } else { shape }
@@ -1307,7 +1317,7 @@ pub fn Parser.together(mut p: Parser) fails { Bad } {
 
     let n = if shape < GROUPS { 1u64 } else { p.size(shape) }
     let more = count * (count - 1) / 2 + (if data { 0 } else { count * n })
-    if p.g.size + more > MAX_SIZE { fail bad_at(first, "That is more than $MAX_SIZE parameters.") }
+    if p.g.size + more > p.most.parameters { fail bad_at(first, "That is more than ${p.most.parameters} parameters.") }
     if p.again == ppl.graph.NONE { p.ties = p.correlation(count, eta.node) }
     let factor = p.ties.clone()
     let zero = p.g.number(0.0)
@@ -1692,7 +1702,7 @@ priv fn Parser.summary(mut p: Parser, t: Token, name: str, x: Val) -> Val fails 
     }
     if x.shape != ROWS || x.cols != ONE { fail bad_at(t, "To summarise by ${p.text(c)}, $name needs one value for each row, but this is ${p.form(x)}.") }
     let many = p.size(by)
-    if many > MAX_SUMMARIES { fail bad_at(c, "${p.text(c)} has $many groups. $name can summarise up to $MAX_SUMMARIES.") }
+    if many > std.num.max(MAX_SUMMARIES, p.most.levels) { fail bad_at(c, "${p.text(c)} has $many groups. $name can summarise up to ${std.num.max(MAX_SUMMARIES, p.most.levels)}.") }
     let rows: Vec<Vec<u64>> = []
     for _ in 0..many { rows.push([]) }
     for i in 0..p.table.rows { rows[p.groups[by - GROUPS].index[i]].push(i) }

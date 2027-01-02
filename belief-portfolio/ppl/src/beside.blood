@@ -69,10 +69,10 @@ pub fn word_end(s: [u8], at: u64) -> u64 {
 priv fn before_dot(name: str) -> str { if std.text.contains(name, ".") { std.text.split(name, ".")[0].clone() } else { "" } }
 
 /// Take the main table and the sources apart.
-priv fn unpack(csv: str) -> (Table, Vec<Lent>) fails { Bad } {
-    if !std.text.contains(csv, FENCE) { return (Table.parse(csv)?, []) }
+priv fn unpack(csv: str, most: Bounds) -> (Table, Vec<Lent>) fails { Bad } {
+    if !std.text.contains(csv, FENCE) { return (Table.parse_within(csv, most)?, []) }
     let parts = std.text.split(csv, FENCE)
-    let table = Table.parse(parts[0])?
+    let table = Table.parse_within(parts[0], most)?
     let lent: Vec<Lent> = []
     for i in 1..parts.len() {
         let cut = try { parts[i].find("\n")? } catch { std.NotFound { .. } => continue }
@@ -83,7 +83,7 @@ priv fn unpack(csv: str) -> (Table, Vec<Lent>) fails { Bad } {
             continue
         }
         lent.push(try {
-            let t = Table.parse(rest)?
+            let t = Table.parse_within(rest, most)?
             Lent { name: name.clone(), trouble: "", columns: t.columns.clone(), rows: t.rows }
         } catch { Bad { line, message, .. } => Lent { name: name.clone(), trouble: "Line $line: $message", columns: [], rows: 0 } })
     }

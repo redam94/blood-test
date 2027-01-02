@@ -1,0 +1,86 @@
+namespace ppl
+
+/// What compiling under these limits says, or "fine".
+priv fn outcome_of(src: str, csv: str, bounds: Bounds) -> str {
+    try {
+        let _ = compile_within(src, csv, false, bounds)?
+        "fine"
+    } catch { Bad { message, .. } => message }
+}
+
+/// A column of `n` different numbers, and an outcome.
+priv fn long_table(n: u64) -> str {
+    let out = "x,y\n"
+    for i in 0..n { out.push("$i,${i % 5}\n") }
+    out
+}
+
+priv fn broad(n: u64) -> str {
+    let (a, b) = ("", "")
+    for i in 0..n {
+        a.push("${if i > 0 { "," } else { "" }}c$i")
+        b.push("${if i > 0 { "," } else { "" }}${i % 3}")
+    }
+    "$a\n$b\n"
+}
+
+// What a browser tab is allowed. The lab relies on every one of these numbers and on the words.
+test "without other limits everything stops where it always did" {
+    let top = "a ~ normal(0, 1)\n"
+    let free = Bounds {}
+    let names = ""
+    for i in 0..11u64 { names.push("${if i > 0 { ", " } else { "" }}b$i") }
+    let ones = "1"
+    for _ in 1..11u64 { ones.push(", 1") }
+    for (src, csv, want) in [
+        ("$top", broad(200), "fine"), ("$top", broad(201), "That is more than 200 columns."),
+        ("a[500] ~ normal(0, 1)", long_table(3), "fine"), ("a[501] ~ normal(0, 1)", long_table(3), "A length is a whole number from 1 to 500."), ("a[500] ~ normal(0, 1)\nb ~ normal(0, 1)", long_table(3), "That is more than 500 parameters."),
+        ("a[x] ~ normal(0, 1)", long_table(500), "fine"), ("a[x] ~ normal(0, 1)", long_table(501), "x has 501 different values. The limit is 500."),
+        ("f[x] ~ gp(exp_quad(1, 2))", long_table(100), "fine"), ("f[x] ~ gp(exp_quad(1, 2))", long_table(101), "x has 101 different values, and gp takes up to 100. Use hsgp(exp_quad(sd, length)), which is an approximation."),
+        ("y ~ multi_normal(0, kernel(x, exp_quad(1, 2) + white(1)))\n$top", long_table(101), "This has 101 values, and kernel takes up to 100. f[week] ~ hsgp(exp_quad(sd, length)) can take more."),
+        ("${top}b = a * sum(identity(101))", long_table(3), "Write identity(3), with a whole number up to 100."),
+        ("${top}b = a * sum(compound(101, 0.5))", long_table(3), "The size must be a whole number from 1 to 100, as in compound(3, rho) or compound(store, rho)."),
+        ("($names) ~ multi_normal(($ones), ($ones), lkj(2))", long_table(3), "That is more than 10 names together."),
+        ("$top#${std.text.repeat("x", 20000)}", long_table(3), "The model is too long. The limit is 20000 characters."),
+    ] {
+        let got = outcome_of(src, csv, free)
+        if got != want { let _ = dbg("${std.text.split(src, "\n")[0]} says $got") }
+        assert got == want
+    }
+}
+
+test "the same models fit once there is room" {
+    let room = Bounds.roomy()
+    for (src, csv) in [
+        ("a ~ normal(0, 1)", broad(201)), ("a[501] ~ normal(0, 1)", long_table(3)), ("a[x] ~ normal(0, 1)\ny ~ normal(a[x], 1)", long_table(2000)), ("f[x] ~ gp(exp_quad(1, 2))", long_table(150)),
+        ("a ~ normal(0, 1)\ny ~ multi_normal(a, kernel(x, exp_quad(1, 2) + white(1)))", long_table(150)), ("f[x] ~ hsgp(matern32(1, 200), 50)\ny ~ normal(f[x], 1)", long_table(5000)),
+    ] {
+        let got = outcome_of(src, csv, room)
+        if got != "fine" { let _ = dbg("$src says $got") }
+        assert got == "fine"
+    }
+    assert outcome_of("a[11] ~ normal(0, 1)", long_table(3), Bounds { levels: 10 }) == "A length is a whole number from 1 to 10."
+    assert outcome_of("a[x] ~ normal(0, 1)\ny ~ normal(a[x], 1)", long_table(50), Bounds { cells: 20 }) == "This model and data together are too big: they need more than 20 numbers kept at once."
+    assert outcome_of("a ~ normal(0, 1)", long_table(5), Bounds { rows: 4 }) == "That is more than 4 rows."
+}
+
+test "limits change nothing about a model that fits them" {
+    let all: Vec<Vec<f64>> = []
+    for b in [Bounds {}, Bounds.roomy()] {
+        let m = compile_within("a[x] ~ normal(0, 1)\ns ~ half_normal(1)\ny ~ normal(a[x], s)", long_table(30), false, b)?
+        let .Some(r) = ppl.nuts.run(mut m, ppl.nuts.Settings { seed: 3, warmup: 100, draws: 50 }) else { assert false }
+        all.push(r.draws)
+    }
+    assert all[0] == all[1]
+}
+
+test "a package fit forecasts and scores more than a browser tab" {
+    let csv = "t,y\n"
+    for i in 0..600u64 { csv.push("$i,${if i < 300 { "${i % 7}" } else { "" }}\n") }
+    let plan = ppl.nuts.Settings { warmup: 100, draws: 50 }
+    let model = "m ~ normal(3, 2)\ny ~ normal(m, 2)"
+    assert fit(model, csv, Options { chains: 2, settings: plan.clone() })?.forecasts().len() == 300
+    assert fit(model, csv, Options { chains: 2, settings: plan.clone(), bounds: Bounds {} })?.forecasts().len() == 200
+    assert prepare_within("a,b\n1,2\n3,4\n", ["stack a, b into k, v"], 9, [], Bounds { rows: 3 }).trouble == "That would make more than 3 rows."
+    assert review_within("a[11] ~ normal(0, 1)", "", Bounds { levels: 10 }).flaws.len() == 1
+}

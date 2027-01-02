@@ -71,9 +71,9 @@ pub fn Model.outline(m: Model) -> Record {
     }
     let total: u64 = 0
     for s in m.sites { total += s.values.len() }
-    if total > MAX_POINTS {
+    if total > m.bounds.points {
         out.on = false
-        out.why = "There are more than $MAX_POINTS observed values, and following each one would be slow."
+        out.why = "There are more than ${m.bounds.points} observed values, and following each one would be slow."
         return out
     }
     for k in 0..m.sites.len() {

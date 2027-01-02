@@ -24,7 +24,7 @@ pub fn Parser.shrunk(mut p: Parser, t: Token, move name: str, shape: u64, horses
     if p.wide != ONE { fail bad_at(t, "$word is for one coefficient in each place, as in b[20] ~ $usage.") }
     let n = p.size(shape)
     if n < 2 { fail bad_at(t, "$word compares coefficients with each other, so it needs at least two.") }
-    if p.g.size + 2 * n + 2 > MAX_SIZE { fail bad_at(t, "$word needs two parameters for each coefficient, and that is more than $MAX_SIZE.") }
+    if p.g.size + 2 * n + 2 > p.most.parameters { fail bad_at(t, "$word needs two parameters for each coefficient, and that is more than ${p.most.parameters}.") }
     let zero = p.g.number(0.0)
     let one = p.g.number(1.0)
     let first = p.single(if horseshoe { .Positive } else { .Unit }, usage)?

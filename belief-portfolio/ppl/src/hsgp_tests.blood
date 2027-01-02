@@ -1,0 +1,105 @@
+namespace ppl
+
+/// 21 places from 0 to 10, each with two groups.
+priv fn two_lines() -> str {
+    let out = "x,g,y\n"
+    for i in 0..21u64 { for g in ["a", "b"] { out.push("${i.to_f64() / 2.0},$g,0\n") } }
+    out
+}
+
+/// The covariance of a curve that is linear in its coordinates, whose standard deviations are `sds`.
+priv fn hsgp_covariance(src: str, shown: u64, sd: f64) -> Vec<f64> fails { Bad } {
+    let m = compile(src, two_lines())?
+    let n = m.graph.size
+    let out = Vec.filled<f64>(shown * shown, 0.0)
+    for j in 0..n {
+        let q = Vec.filled<f64>(n, 0.0)
+        q[j] = 1.0
+        let f: Vec<f64> = []
+        m.report(q, mut f)
+        assert f.len() == shown
+        // The first ten waves share half of `sd`, on a log scale, with their prior.
+        let own = if j < 10 { sd } else { 1.0 }
+        for a in 0..shown { for b in 0..shown { out[a * shown + b] += own * f[a] * f[b] } }
+    }
+    out
+}
+
+test "hsgp has the covariance of the exact kernel" {
+    for (kernel, own) in [("exp_quad", 0u64), ("matern32", 1), ("matern52", 2)] {
+        for sd in [1.0f64, 2.0] {
+            let got = hsgp_covariance("f[x] ~ hsgp($kernel($sd, 1.5), 60, 2)", 21, sd)?
+            let worst: f64 = 0.0
+            for a in 0..21u64 { for b in 0..21u64 {
+                let d = std.f64.abs(a.to_f64() - b.to_f64()) / 2.0 / 1.5
+                let r = std.f64.sqrt(if own == 1 { 3.0 } else { 5.0 }) * d
+                let want = sd * sd * (if own == 0 { std.f64.exp(-0.5 * d * d) } else if own == 1 { (1.0 + r) * std.f64.exp(-r) } else { (1.0 + r + r * r / 3.0) * std.f64.exp(-r) })
+                worst = std.f64.max(worst, std.f64.abs(got[a * 21 + b] - want) / (sd * sd))
+            } }
+            if !(worst < 0.01) { let _ = dbg("$kernel is off by $worst") }
+            assert worst < 0.01
+        }
+    }
+}
+
+test "exp_quad with the usual waves is fast_gp, draw for draw" {
+    let plan = ppl.nuts.Settings { seed: 4, warmup: 100, draws: 50 }
+    let tail = "\ny ~ normal(f[x], 1)"
+    let head = "s ~ half_normal(1)\nl ~ lognormal(0, 0.5)\n"
+    let all: Vec<Vec<f64>> = []
+    for way in ["fast_gp(s, l)", "hsgp(exp_quad(s, l))", "hsgp(exp_quad(s, l), 40, 2)"] {
+        let m = compile("${head}f[x] ~ $way$tail", two_lines())?
+        let .Some(r) = ppl.nuts.run(mut m, plan.clone()) else { assert false }
+        all.push(r.draws)
+    }
+    assert all[0] == all[1]
+    assert all[0] == all[2]
+}
+
+test "a curve for each group is that many separate curves" {
+    let one = hsgp_covariance("f[x] ~ hsgp(matern52(1, 1.5), 9, 2)", 21, 1.0)?
+    let two = hsgp_covariance("f[x, g] ~ hsgp(matern52(1, 1.5), 9, 2)", 42, 1.0)?
+    for a in 0..42u64 { for b in 0..42u64 {
+        let want = if a % 2 == b % 2 { one[a / 2 * 21 + b / 2] } else { 0.0 }
+        assert std.f64.abs(two[a * 42 + b] - want) < 0.000000000001
+    } }
+}
+
+test "hsgp says which lengths it suits" {
+    let m = compile("l ~ lognormal(0, 1)\nf[x] ~ hsgp(matern52(1, l), 40, 2)\ny ~ normal(f[x], 1)", two_lines())?
+    // 2.65 * 2 * 5 / 40 and 2 * 5 / 4.1
+    assert std.text.contains(std.text.join(m.notes, " "), "f is close to the exact curve for lengths from 0.662 to 2.44.") || std.text.contains(std.text.join(m.notes, " "), "lengths from 0.663 to 2.44.")
+    assert compile("l ~ lognormal(0, 1)\nf[x] ~ fast_gp(1, l)\ny ~ normal(f[x], 1)", two_lines())?.notes.len() == 0
+}
+
+test "hsgp explains what it can't take" {
+    for (src, want) in [
+        ("f[x] ~ hsgp(periodic(1, 1, 7))", "hsgp has no periodic. It takes exp_quad, matern32 or matern52. gp takes the others."),
+        ("f[x] ~ hsgp(exp_quad(1, 1) + white(1))", "hsgp takes one kernel. For a sum, give each part a line of its own and add the curves."),
+        ("f[x] ~ hsgp(1, 1)", "Expected a kernel here: exp_quad(sd, length), matern32(sd, length) or matern52(sd, length)."),
+        ("f[x] ~ hsgp(exp_quad(1, 1), 2.5)", "The number of waves is a whole number, as in hsgp(exp_quad(sd, length), 40)."),
+        ("f[x] ~ hsgp(exp_quad(1, 1), 40, 1)", "The reach says how far the box goes, in half-ranges of the column. It is a number from 1.2 to 100, as in hsgp(exp_quad(sd, length), 40, 2)."),
+        ("f[x] ~ hsgp(exp_quad(1, 1), 501)", "The number of waves is a whole number from 1 to 500, as in hsgp(exp_quad(sd, length), 40)."),
+        ("f[x, g] ~ hsgp(exp_quad(1, 1), 300)", "That is more than 500 parameters."),
+        ("f[3] ~ hsgp(exp_quad(1, 1))", "A Gaussian process runs along one column, as in f[week] ~ hsgp(matern52(sd, length)). For a curve in each group, write f[week, store]."),
+        ("f[g] ~ hsgp(exp_quad(1, 1))", "A Gaussian process needs numbers to measure distance with, and g isn't all numbers (see data line 2)."),
+    ] {
+        let got = try { let _ = compile(src, two_lines())?
+            "nothing" } catch { Bad { message, .. } => message }
+        if got != want { let _ = dbg("$src says $got") }
+        assert got == want
+    }
+}
+
+test "the models in docs/math.md compile" {
+    let data = "x,g,y,east,north\n0,a,1,0,3\n30,b,2,1,2\n55,a,1,2,5\n80,b,3,3,1\n100,a,2,4,4\n"
+    let head = "m ~ normal(0, 1)\ns ~ half_normal(1)\nl ~ lognormal(3, 0.5)\ns1 ~ half_normal(1)\ns2 ~ half_normal(1)\nl1 ~ lognormal(0, 1)\nl2 ~ lognormal(0, 1)\nnoise ~ half_normal(1)\n"
+    for body in [
+        "y ~ multi_normal(m, kernel(x, exp_quad(s, l)) + noise^2 * identity(x))"
+        "f[x] ~ hsgp(matern52(s, l), 60, 1.5)\ny ~ normal(f[x], noise)"
+        "f[x, g] ~ hsgp(exp_quad(s, l))\ny ~ normal(f[x, g], noise)"
+        "slow[x] ~ hsgp(exp_quad(s1, 40), 30, 3)\nfast[x] ~ hsgp(matern32(s2, 8), 90, 1.5)\ny ~ normal(slow[x] + fast[x], noise)"
+        "y ~ multi_normal(m, s^2 * kernel(east, exp_quad(1, l1)) * kernel(north, exp_quad(1, l2)) + noise^2 * identity(east))"
+        "f[x] ~ gp(linear(s, 2) + periodic(s1, l1, 12) + white(s2))\ny ~ normal(f[x], noise)"
+    ] { let _ = ppl.compile("$head$body\n", data)? }
+}

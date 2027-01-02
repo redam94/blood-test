@@ -12,6 +12,8 @@ pub struct Sheet {
     pub cells: Vec<Vec<str>>
     /// The row of the original that each row came from, counted from 0.
     pub from: Vec<u64>
+    /// How big it may get.
+    pub most: Bounds = Bounds {}
 }
 
 /// What one step did.
@@ -190,14 +192,14 @@ priv fn cut(raw: str, skip: u64) -> (Vec<Vec<str>>, Vec<u64>) {
 }
 
 /// Read the original. The first few kinds of step say how.
-priv fn opened(raw: str, skip: u64, pad: bool, number: bool) -> Sheet fails { Bad } {
+priv fn opened(raw: str, skip: u64, pad: bool, number: bool, most: Bounds) -> Sheet fails { Bad } {
     // Where quotes are involved there is more than one way to read a line. A model without steps gets what
     // `Table.parse` makes of it, so if that can read the original, the steps start from the same cells.
     if skip == 0 && std.text.contains(raw, "\"") {
-        let same = try { Option.Some<Table>(Table.parse(raw)?) } catch { Bad { .. } => Option.None<Table> }
+        let same = try { Option.Some<Table>(Table.parse_within(raw, most)?) } catch { Bad { .. } => Option.None<Table> }
         if same is .Some(t) {
             if t.columns.len() > 0 {
-                let out = Sheet { names: [], cells: [], from: [] }
+                let out = Sheet { names: [], cells: [], from: [], most }
                 for c in t.columns {
                     out.names.push(c.name.clone())
                     out.cells.push(c.text.clone())
@@ -224,8 +226,8 @@ priv fn opened(raw: str, skip: u64, pad: bool, number: bool) -> Sheet fails { Ba
         }
         names.push(name)
     }
-    if names.len() > MAX_COLUMNS { fail wrong("That is more than $MAX_COLUMNS columns.") }
-    if rows.len() - 1 > MAX_ROWS { fail wrong("That is more than $MAX_ROWS rows.") }
+    if names.len() > most.columns { fail wrong("That is more than ${most.columns} columns.") }
+    if rows.len() - 1 > most.rows { fail wrong("That is more than ${most.rows} rows.") }
     let cells: Vec<Vec<str>> = []
     for _ in names { cells.push([]) }
     let from: Vec<u64> = []
@@ -237,7 +239,7 @@ priv fn opened(raw: str, skip: u64, pad: bool, number: bool) -> Sheet fails { Ba
         from.push(r)
     }
     if from.len() == 0 { fail wrong("The table has a header but no rows.") }
-    Sheet { names, cells, from }
+    Sheet { names, cells, from, most }
 }
 
 /// A cell on one line.

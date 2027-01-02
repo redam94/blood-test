@@ -34,7 +34,7 @@ pub fn Parser.series(mut p: Parser, t: Token, at: Token, move name: str, shape: 
     let one = p.g.number(1.0)
     if n < 2 { fail bad_at(t, "$usage needs at least two steps.") }
     let free = if walk { n - 1 } else { n }
-    if p.g.size + free * m > MAX_SIZE { fail bad_at(t, "That is more than $MAX_SIZE parameters.") }
+    if p.g.size + free * m > p.most.parameters { fail bad_at(t, "That is more than ${p.most.parameters} parameters.") }
     let rho = one
     if !walk {
         rho = p.single(.Any, usage)?
@@ -286,7 +286,7 @@ priv fn Table.panels(t: Table) -> Option<(u64, u64)> {
     if whens.len() == 0 { return .None }
     for g in 0..t.columns.len() {
         if yearly(t.columns[g]) { continue }
-        let .Some((group, many)) = ranks(t.columns[g], std.num.min(MAX_SIZE, t.rows / SHORTEST)) else { continue }
+        let .Some((group, many)) = ranks(t.columns[g], std.num.min(t.most.levels, t.rows / SHORTEST)) else { continue }
         if many < 2 { continue }
         let number = dated(t.columns[g])
         for w in whens {

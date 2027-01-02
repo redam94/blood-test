@@ -179,7 +179,7 @@ priv fn Sheet.put(mut s: Sheet, name: str, v: Vals) -> (u64, u64) fails { Bad } 
         s.cells[i] = move col
         return (changed, if holes > had { holes - had } else { 0 })
     }
-    if s.names.len() >= MAX_COLUMNS { fail wrong("That would make more than $MAX_COLUMNS columns.") }
+    if s.names.len() >= s.most.columns { fail wrong("That would make more than ${s.most.columns} columns.") }
     let n = col.len()
     s.names.push(name.clone())
     s.cells.push(move col)
@@ -237,7 +237,10 @@ pub fn live_steps(recipe: str) -> Vec<str> {
 pub fn prepare(raw: str, steps: [str], upto: u64) -> Cleaned { prepare_with(raw, steps, upto, []) }
 
 /// The same, with other tables at hand for the steps that need them.
-pub fn prepare_with(raw: str, steps: [str], upto: u64, tables: [Other]) -> Cleaned {
+pub fn prepare_with(raw: str, steps: [str], upto: u64, tables: [Other]) -> Cleaned { prepare_within(raw, steps, upto, tables, Bounds {}) }
+
+/// The same, with other limits on rows and columns. See `ppl.Bounds`.
+pub fn prepare_within(raw: str, steps: [str], upto: u64, tables: [Other], bounds: Bounds) -> Cleaned {
     let out = Cleaned { sheet: Sheet { names: [], cells: [], from: [] }, done: [], trouble: "" }
     let how = Reading {}
     let first: u64 = 0
@@ -251,7 +254,7 @@ pub fn prepare_with(raw: str, steps: [str], upto: u64, tables: [Other]) -> Clean
         if !is_one { break }
         first += 1
     }
-    out.sheet = try { opened(raw, how.skip, how.pad, how.number)? } catch { Bad { message, .. } => {
+    out.sheet = try { opened(raw, how.skip, how.pad, how.number, bounds)? } catch { Bad { message, .. } => {
         out.trouble = message
         return out
     } }
@@ -817,7 +820,7 @@ pub fn Sheet.summarise(mut s: Sheet, mut r: Reader) fails { Bad } {
         if !r.take(",") { break }
     }
     r.finish()?
-    if names.len() > MAX_COLUMNS { fail wrong("That would make more than $MAX_COLUMNS columns.") }
+    if names.len() > s.most.columns { fail wrong("That would make more than ${s.most.columns} columns.") }
     let from: Vec<u64> = []
     for i in firsts { from.push(s.from[i]) }
     s.names = move names
@@ -843,7 +846,7 @@ pub fn Sheet.stack(mut s: Sheet, mut r: Reader) fails { Bad } {
         names.push(s.names[k].clone())
         rest.push(k)
     }
-    if s.from.len() * of.len() > MAX_ROWS { fail wrong("That would make more than $MAX_ROWS rows.") }
+    if s.from.len() * of.len() > s.most.rows { fail wrong("That would make more than ${s.most.rows} rows.") }
     let cells: Vec<Vec<str>> = []
     for _ in 0..rest.len() + 2 { cells.push([]) }
     let from: Vec<u64> = []

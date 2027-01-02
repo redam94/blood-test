@@ -77,6 +77,8 @@ test "every new operation has the right derivatives" {
         "s ~ half_normal(1)\nl ~ half_normal(2)\nf[t] ~ gp(exp_quad(s, l))\ny ~ normal(f[t], 1)", "l ~ half_normal(2)\nf[t] ~ gp(matern32(1, l) * periodic(2, l, 1 + l) + matern52(l, 2) + linear(1, l))\ny ~ normal(f[t], 1)",
         "a ~ normal(0, 1)\ns ~ half_normal(1)\nl ~ half_normal(2)\ny ~ multi_normal(a, kernel(t, exp_quad(s, l) + white(s + 0.3)))", "s ~ half_normal(1)\ny ~ multi_student_t(5, s * z, diag(square(w) + s) + z @ transpose(z))",
         "s ~ half_normal(1)\nl ~ half_normal(2)\nf[t] ~ fast_gp(s, l)\ny ~ normal(f[t], 1)",
+        "s ~ half_normal(1)\nl ~ half_normal(2)\nf[t] ~ hsgp(exp_quad(s, l), 12, 1.5)\ny ~ normal(f[t], 1)", "s ~ half_normal(1)\nl ~ half_normal(2)\nf[t] ~ hsgp(matern32(s, l), 12)\ny ~ normal(f[t], 1)",
+        "s ~ half_normal(1)\nl ~ half_normal(2)\nf[t] ~ hsgp(matern52(s, l), 12, 3)\ny ~ normal(f[t], 1)", "s ~ half_normal(1)\nl ~ half_normal(2)\nf[t, g] ~ hsgp(matern52(s, l), 11, 3)\ny ~ normal(f[t, g], 1)",
         "q ~ bernoulli(0.4)\na ~ normal(0, 1)\ny ~ normal(if(q == 1, a, a * a), exp(a + q))", "c ~ uniform_int(1, 4)\na ~ normal(0, 1)\ny ~ normal(if(t > c, a, 0), 1)",
     ] {
         try { let _ = slopes(t)? } catch { Bad { message, line, .. } => {

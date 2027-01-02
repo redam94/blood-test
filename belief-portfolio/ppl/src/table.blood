@@ -25,10 +25,9 @@ pub struct Column {
 pub struct Table {
     pub columns: Vec<Column>
     pub rows: u64
+    /// How big it was allowed to be.
+    pub most: Bounds = Bounds {}
 }
-
-const MAX_ROWS: u64 = 200000
-const MAX_COLUMNS: u64 = 200
 
 priv fn bad_data(line: u64, move message: str) -> Bad { Bad { data: true, line, col: 1, message } }
 
@@ -95,8 +94,11 @@ priv fn Table.blank_row(mut t: Table) {
     t.rows += 1
 }
 
-pub fn Table.parse(csv: str) -> Table fails { Bad } {
-    let table = Table { columns: [], rows: 0 }
+pub fn Table.parse(csv: str) -> Table fails { Bad } { Table.parse_within(csv, Bounds {})? }
+
+/// The same, with other limits on size.
+pub fn Table.parse_within(csv: str, most: Bounds) -> Table fails { Bad } {
+    let table = Table { columns: [], rows: 0, most }
     // Some old spreadsheets end their lines with a bare carriage return.
     let old = std.text.contains(csv, "\r") && !std.text.contains(csv, "\n")
     let csv = if old { std.text.replace(csv, "\r", "\n") } else { csv.clone() }
@@ -121,14 +123,14 @@ pub fn Table.parse(csv: str) -> Table fails { Bad } {
                 }
                 table.columns.push(Column { name, text: [], numbers: [], odd: 0, gaps: [] })
             }
-            if table.columns.len() > MAX_COLUMNS { fail bad_data(number, "That is more than $MAX_COLUMNS columns.") }
+            if table.columns.len() > most.columns { fail bad_data(number, "That is more than ${most.columns} columns.") }
             continue
         }
         let parts = fields(line, sep)
         if parts.len() != table.columns.len() {
             fail bad_data(number, "This row has ${parts.len()} values, but the header names ${table.columns.len()} columns.")
         }
-        if table.rows + held >= MAX_ROWS { fail bad_data(number, "That is more than $MAX_ROWS rows.") }
+        if table.rows + held >= most.rows { fail bad_data(number, "That is more than ${most.rows} rows.") }
         for _ in 0..held { table.blank_row() }
         held = 0
         table.rows += 1

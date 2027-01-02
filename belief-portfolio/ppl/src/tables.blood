@@ -141,7 +141,7 @@ pub fn Sheet.join(mut s: Sheet, mut r: Reader, tables: [Other]) -> str fails { B
     }
     for j in 0..other.names.len() {
         if theirs.contains(j) { continue }
-        if s.names.len() >= MAX_COLUMNS { fail wrong("That would make more than $MAX_COLUMNS columns.") }
+        if s.names.len() >= s.most.columns { fail wrong("That would make more than ${s.most.columns} columns.") }
         let col: Vec<str> = []
         for i in to { col.push(if i == NOWHERE { "" } else { other.cells[j][i].clone() }) }
         let named = free_name(s.names, other.names[j], name)
@@ -180,11 +180,11 @@ pub fn Sheet.append(mut s: Sheet, mut r: Reader, tables: [Other]) -> str fails {
     for n in other.names { if s.find(n).is_some() { shared += 1 } }
     if shared == 0 { fail wrong("$name has none of the same columns. It has ${listed(other.names)}.") }
     let (had, more) = (s.from.len(), other.from.len())
-    if had + more > MAX_ROWS { fail wrong("That would make more than $MAX_ROWS rows.") }
+    if had + more > s.most.rows { fail wrong("That would make more than ${s.most.rows} rows.") }
     let extra: Vec<str> = []
     for n in other.names {
         if s.find(n).is_some() { continue }
-        if s.names.len() >= MAX_COLUMNS { fail wrong("That would make more than $MAX_COLUMNS columns.") }
+        if s.names.len() >= s.most.columns { fail wrong("That would make more than ${s.most.columns} columns.") }
         extra.push(n.clone())
         s.names.push(n.clone())
         s.cells.push(Vec.filled<str>(had, ""))
@@ -225,7 +225,7 @@ pub fn Sheet.spread(mut s: Sheet, mut r: Reader) fails { Bad } {
         let c = s.cells[by][i].clone()
         if c.trim().len() == 0 { fail wrong("${s.names[by]} is blank in row ${s.from[i]}, so its value has no column to go to.") }
         if which.get_cloned(c) is .Some(j) { col.push(j) } else {
-            if rest.len() + (labels.len() + 1) * values.len() > MAX_COLUMNS { fail wrong("${s.names[by]} has so many different values that this would make more than $MAX_COLUMNS columns.") }
+            if rest.len() + (labels.len() + 1) * values.len() > s.most.columns { fail wrong("${s.names[by]} has so many different values that this would make more than ${s.most.columns} columns.") }
             which.insert(c.clone(), labels.len())
             col.push(labels.len())
             labels.push(c)
