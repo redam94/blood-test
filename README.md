@@ -2,7 +2,7 @@
 
 **Bayesian models in your browser.** Write a model in a few lines, bring a CSV, and get answers that come with a range. There is nothing to install, and your data never leaves your machine.
 
-[**Open the lab**](https://redam94.github.io/blood-lab/lab/) · [Tutorial](https://redam94.github.io/blood-lab/) · [Examples](https://redam94.github.io/blood-lab/examples/) · [How the engine works](https://redam94.github.io/blood-lab/inside/)
+[**Open the lab**](https://redam94.github.io/blood-draw/lab/) · [Tutorial](https://redam94.github.io/blood-draw/) · [Examples](https://redam94.github.io/blood-draw/examples/) · [How the engine works](https://redam94.github.io/blood-draw/inside/)
 
 ![A media mix model in the lab: the code on the left, and the graph of how its parts depend on each other on the right](docs/images/model.png)
 
@@ -51,15 +51,15 @@ effect ~ normal(theta[school], error)
 | **MAMS** | A newer sampler, here as an experiment ([paper](https://arxiv.org/abs/2503.01707)) |
 | **Pathfinder** | A quick look that says when it has missed ([paper](https://arxiv.org/abs/2108.03782)) |
 
-The [engine page](https://redam94.github.io/blood-lab/inside/) explains each of these with figures you can push around.
+The [engine page](https://redam94.github.io/blood-draw/inside/) explains each of these with figures you can push around.
 
 ![Two paths into a funnel: with one size of step the path flies off, and with steps that adapt it gets into the neck](docs/images/walnuts.png)
 
 ## Start here
 
-- **New to this?** The [tutorial](https://redam94.github.io/blood-lab/) has four short lessons with models that run as you edit them.
-- **Want to see what is possible?** There are [27 worked examples](https://redam94.github.io/blood-lab/examples/), from a straight line to supernovae. Each gives the question, how the model answers it, and one change to try.
-- **Have data?** [Open the lab](https://redam94.github.io/blood-lab/lab/) and drop a CSV on the page.
+- **New to this?** The [tutorial](https://redam94.github.io/blood-draw/) has four short lessons with models that run as you edit them.
+- **Want to see what is possible?** There are [27 worked examples](https://redam94.github.io/blood-draw/examples/), from a straight line to supernovae. Each gives the question, how the model answers it, and one change to try.
+- **Have data?** [Open the lab](https://redam94.github.io/blood-draw/lab/) and drop a CSV on the page.
 
 ## Know the limits
 
@@ -73,8 +73,8 @@ The [engine page](https://redam94.github.io/blood-lab/inside/) explains each of 
 You need [Blood](https://blood-lang.org) 0.0.28 and [wasi-sdk](https://github.com/WebAssembly/wasi-sdk), which `build.sh` looks for in `~/.local/wasi-sdk`. Set `WASI_SDK` to use another place.
 
 ```sh
-git clone https://github.com/redam94/blood-lab.git
-cd blood-lab/belief-portfolio
+git clone https://github.com/redam94/blood-draw.git
+cd blood-draw/belief-portfolio
 ./build.sh
 python3 -m http.server 5199 --bind 127.0.0.1 --directory dist
 ```

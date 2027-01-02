@@ -1278,8 +1278,8 @@ for (const name of (process.env.BROWSERS ?? "chrome,firefox,webkit").split(","))
           const said = name => page.locator(`meta[property="${name}"]`).getAttribute("content");
           assert.equal(await said("og:site_name"), "Blood Draw");
           assert.match(await said("og:image:alt"), /^Blood Draw\./);
-          assert.ok((await said("og:url")).endsWith("/blood-lab/" + path));
-          const picture = (await said("og:image")).split("/blood-lab/")[1];
+          assert.ok((await said("og:url")).endsWith("/blood-draw/" + path));
+          const picture = (await said("og:image")).split("/blood-draw/")[1];
           const size = await page.evaluate(src => new Promise(done => { const i = new Image(); i.onload = () => done([i.naturalWidth, i.naturalHeight]); i.onerror = () => done(null); i.src = src; }), site.url + picture);
           assert.deepEqual(size, [1200, 630]);
         }
